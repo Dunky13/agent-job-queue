@@ -13,8 +13,8 @@ public partial class App
 {
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, revisited, elapsedStarted;
-    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane;
-    private bool changeStarted, detailStarted, paneStarted;
+    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof;
+    private bool changeStarted, detailStarted, paneStarted, systemStarted;
 
     private void ShowRecordedStartup(string state)
     {
@@ -74,6 +74,7 @@ public partial class App
             }
             if (options.Revisit && (window.QueueLoads < 2 || !window.QueueListening)) return;
             if (options.Revisit && !RunProofs()) return;
+            if (options.ProveSystem && !RunSystemProof()) return;
             if (options.AwaitStartup && supervisor is not { Startup: Startup.Ready or Startup.Failed }) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
@@ -104,6 +105,11 @@ public partial class App
                 ["detail"] = detail,
                 ["pane"] = pane,
                 ["hiddenTimer"] = hiddenTimer,
+                ["system"] = window.SystemShown(),
+                ["systemProof"] = systemProof,
+                ["systemListening"] = window.SystemListening,
+                ["queueNotes"] = window.QueueNotes(),
+                ["queueMeters"] = window.QueueMeters(),
                 ["startup"] = supervisor?.Startup.ToString(),
                 ["startupMessage"] = supervisor?.Message,
                 ["startupDiagnostic"] = supervisor?.Diagnostic,
@@ -126,6 +132,30 @@ public partial class App
                 ["error"] = monitor.Error,
                 ["jobs"] = monitor.Latest?.Jobs.Select(j => new { j.Id, List = j.List.ToString(), j.Kind, j.State }),
             }));
+    }
+
+    // The System page's proof, asynchronous like the detail's: it starts once the page is on screen, runs once and is waited for.
+    private bool RunSystemProof()
+    {
+        if (systemProof is not null) return true;
+        if (!systemStarted && window!.ProveSystemAsync() is { } proving)
+        {
+            systemStarted = true;
+            Fault.Run(async () =>
+            {
+                try
+                {
+                    var proof = await proving;
+                    systemProof = new { proof.Checks, proof.Seen, proof.Error };
+                }
+                catch (Exception error)
+                {
+                    // A proof that cannot finish says where, in the report, instead of ending the app before it writes one.
+                    systemProof = new { Error = error.ToString() };
+                }
+            });
+        }
+        return false;
     }
 
     // Runs the proofs in order, one per timer tick where they need the real timers to run in between. True when all are done.

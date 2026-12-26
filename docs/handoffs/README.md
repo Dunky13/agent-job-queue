@@ -109,5 +109,6 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [WP9: Linux app scaffold](wp9-linux-app-scaffold.md)
 - [WP8 supervisor follow-up](wp8-supervisor.md)
 - [WP10, Linux: the Queue row group](wp10-linux-queue.md)
+- [WP10, Windows: the System row group](wp10-windows-system.md)
 - [WP12: Windows packaging](wp12-windows-packaging.md)
 - [PR 223: lint, vulnerability scan and tooling tests on Linux](pr223-linux-source-checks.md)

@@ -63,7 +63,7 @@ public partial class App : Application, IDisposable
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         IQueueBackend backend = options.StatusFixture is { } fixture
-            ? new FixtureBackend(fixture)
+            ? new FixtureBackend(fixture, options.AdviceFixture)
 #if TEST_HOOKS
             : options.StartupFixture is not null ? new PendingBackend()
 #endif

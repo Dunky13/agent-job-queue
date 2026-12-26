@@ -19,6 +19,8 @@ public sealed record QueueCommand
 
     // A snapshot is a read; accepted changes keep the 25-second default.
     public static QueueCommand Status { get; } = new() { Arguments = ["status", "--json"], Timeout = TimeSpan.FromSeconds(8) };
+    /// <summary>The queue-length advice, a read like the status.</summary>
+    public static QueueCommand Advice { get; } = new() { Arguments = ["advice", "--json"], Timeout = TimeSpan.FromSeconds(8) };
     public static QueueCommand Version { get; } = new() { Arguments = ["version", "--json"] };
     /// <summary>The operator's Stop draining: it keeps the queue paused and answers with the sentence to show.</summary>
     public static QueueCommand UndrainKeepPaused { get; } = new() { Arguments = ["undrain", "--keep-paused", "--json"] };

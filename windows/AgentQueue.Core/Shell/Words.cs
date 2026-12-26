@@ -26,8 +26,39 @@ public static class Words
         return minor == 0 ? major + units[first] : major + units[first] + " " + minor + units[first + 1];
     }
 
-    public static string Gibibytes(double bytes) =>
-        Math.Round(bytes / 1_073_741_824, 2, MidpointRounding.AwayFromZero).ToString("0.##", CultureInfo.InvariantCulture) + " GiB";
+    /// <summary>"1.25 GiB": up to two decimals, rounded away from zero (the Mac's <c>resourceBytes</c>), in the culture's own number format.</summary>
+    public static string Gibibytes(double bytes, CultureInfo culture) =>
+        Math.Round(bytes / 1_073_741_824, 2, MidpointRounding.AwayFromZero).ToString("0.##", culture) + " GiB";
+
+    /// <summary>The busy cores of the machine's total, "2.5/8 cores": one decimal, rounded away from zero (the Mac's <c>cpuLoad</c>).</summary>
+    public static string CpuLoad(double busy, double cores, CultureInfo culture) =>
+        $"{Math.Round(busy, 1, MidpointRounding.AwayFromZero).ToString("0.0", culture)}/{((long)cores).ToString(culture)} cores";
+
+    /// <summary>"9%": a share from 0 to 1 in whole percents, halves away from zero, in the culture's own percent format (the Mac's <c>percent</c>).</summary>
+    public static string Percent(double share, CultureInfo culture) =>
+        Math.Round(share, 2, MidpointRounding.AwayFromZero).ToString("P0", culture);
+
+    /// <summary>"1 kill", "3 kills": the Mac's <c>learningPlural</c>; <paramref name="plural"/> is the word for more than one.</summary>
+    public static string Plural(long count, string word, string plural, CultureInfo culture) => $"{count.ToString("N0", culture)} {(count == 1 ? word : plural)}";
+
+    /// <summary>Fills a shared-copy template: each <c>{}</c> in turn takes the next argument, as the Mac's <c>\(...)</c> interpolations do.</summary>
+    public static string Fill(string template, params string[] arguments)
+    {
+        var parts = template.Split("{}");
+        var text = new System.Text.StringBuilder(parts[0]);
+        for (var i = 1; i < parts.Length; i++) text.Append(i - 1 < arguments.Length ? arguments[i - 1] : "{}").Append(parts[i]);
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// The Mac's words for the machine and what every other platform says in their place (<c>platformWords</c> in the shared copy; Go words
+    /// its own sentences the same way, so the pairs are the same).
+    /// </summary>
+    public static readonly IReadOnlyList<(string Mac, string Other)> PlatformPairs =
+        [("This Mac", "This computer"), ("this Mac", "this computer"), ("The Mac", "The computer"), ("the Mac", "the computer")];
+
+    /// <summary>The Mac's static copy in this platform's words.</summary>
+    public static string Platform(string text) => PlatformPairs.Aggregate(text, (current, pair) => current.Replace(pair.Mac, pair.Other, StringComparison.Ordinal));
 
     public static string MoreWaiting(int count) => $"Show {count} more waiting";
 

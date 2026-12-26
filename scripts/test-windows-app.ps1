@@ -30,6 +30,22 @@ $fixture = $shifted
 $recorded = Get-Content -Raw $fixture | ConvertFrom-Json
 $started = [datetimeoffset]::Parse(($recorded.jobs | Where-Object { $_.list -eq 'running' } | Select-Object -First 1).startedAt, [System.Globalization.CultureInfo]::InvariantCulture)
 $fixedNow = $started.AddSeconds(95).ToString('o')
+# The System page and the Queue page's meters read the status Go writes for a Windows host (native/tests/fixtures/status-windows.json, pinned
+# by TestStatusContractGolden), shifted to today the same way, with its own clock pin, and the advice Go writes (learning-advice.json).
+$windowsShifted = Join-Path ([System.IO.Path]::GetTempPath()) "status-windows-$PID.json"
+$windowsText = Get-Content -Raw (Join-Path $root 'native/tests/fixtures/status-windows.json')
+$windowsUpdated = [datetimeoffset]::Parse(([regex]::Match($windowsText, '"updatedAt":\s*"([^"]+)"')).Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture)
+$windowsOffset = [datetimeoffset]::UtcNow - $windowsUpdated
+$windowsText = [regex]::Replace($windowsText, '"(submittedAt|startedAt|finishedAt|updatedAt)":\s*"([^"]+)"', {
+    param($m)
+    $moment = [datetimeoffset]::Parse($m.Groups[2].Value, [System.Globalization.CultureInfo]::InvariantCulture) + $windowsOffset
+    '"' + $m.Groups[1].Value + '": "' + $moment.ToUniversalTime().ToString('o') + '"'
+  })
+[System.IO.File]::WriteAllText($windowsShifted, $windowsText)
+$windowsRecorded = Get-Content -Raw $windowsShifted | ConvertFrom-Json
+$windowsStarted = [datetimeoffset]::Parse(($windowsRecorded.jobs | Where-Object { $_.list -eq 'running' } | Select-Object -First 1).startedAt, [System.Globalization.CultureInfo]::InvariantCulture)
+$windowsNow = $windowsStarted.AddSeconds(95).ToString('o')
+$advice = Join-Path $root 'native/tests/fixtures/learning-advice.json'
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 $Output = Resolve-Path $Output
 
@@ -197,13 +213,15 @@ try {
   Write-Host 'frame check self-test: blank, still-changing and duplicate frames do not settle, a drawn unchanged one does.'
 } finally { $probe.Dispose() }
 
-function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false) {
+# $Prove is the page proof the case asserts: 'system' (the System page's) or 'meters' (the Queue page's meters and notes). $FixturePath and $Now
+# replace the Mac's recorded queue and its clock pin; $Jobs and $Rows are what that recording holds.
+function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false, [string]$Prove = '', [string]$FixturePath = '', [string]$Now = '', [int]$Jobs = 3, [int]$Rows = 3) {
   $report = Join-Path $Output "$Name.json"
   Remove-Item -ErrorAction SilentlyContinue $report
   # (PowerShell names are case-insensitive: this list must not be called $arguments beside the parameter $Arguments.)
   $launch = @()
-  if (-not $NoFixture) { $launch += @('--status-fixture', $fixture) }
-  $launch += @('--smoke-report', $report, '--fixed-now', $fixedNow, '--culture', 'en-US')
+  if (-not $NoFixture) { $launch += @('--status-fixture', $(if ($FixturePath) { $FixturePath } else { $fixture })) }
+  $launch += @('--smoke-report', $report, '--fixed-now', $(if ($Now) { $Now } else { $fixedNow }), '--culture', 'en-US')
   $launch += $Arguments
   $process = Start-Process -FilePath $exe -ArgumentList $launch -PassThru
   try {
@@ -226,8 +244,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That (-not $result.errorBarOpen) 'the Queue page shows an error.'
     }
     if (-not $NoFixture) {
-      Assert-That ($result.queueStatusWord -eq 'Running' -and $result.jobs -eq 3) 'the Queue page did not read the fixture.'
-      Assert-That ($result.renderedRows -eq 3) "the Queue page drew $($result.renderedRows) job rows, expected 3."
+      Assert-That ($result.queueStatusWord -eq 'Running' -and $result.jobs -eq $Jobs) 'the Queue page did not read the fixture.'
+      Assert-That ($result.renderedRows -eq $Rows) "the Queue page drew $($result.renderedRows) job rows, expected $Rows."
     }
     Assert-That (-not $result.overflowHintShown) 'the first-run hint showed over the recorded status.'
     if ($StartupBar) { Assert-That ($result.startupBar -eq $StartupBar) "the window's startup bar says '$($result.startupBar)', expected '$StartupBar'." }
@@ -346,6 +364,54 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ($names.Count -eq 3 -and -not ($names | Where-Object { [string]::IsNullOrWhiteSpace($_) })) "rows have no accessible name: '$($moves.RowNames)'."
       Assert-That ($names -contains 'Build API and run unit tests, Running, example-api, feature/search') "the running row's name is not its title, status word and tags: '$($moves.RowNames)'."
     }
+    if ($Prove -eq 'system') {
+      $proof = $result.systemProof
+      Assert-That ($null -ne $proof) 'the System page proof did not run.'
+      # A proof that stopped keeps what had passed before it, so the first failing run shows how far the page got. Under strict mode a member
+      # that is not there throws, so the error is read first and the checks only when they exist.
+      $checks = if ($proof.PSObject.Properties['Checks']) { @($proof.Checks.PSObject.Properties) } else { @() }
+      if ($proof.PSObject.Properties['Error'] -and $proof.Error) {
+        $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
+        $seenText = if ($proof.PSObject.Properties['Seen']) { $proof.Seen | ConvertTo-Json -Compress } else { '' }
+        throw "${Name}: the System page proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
+      }
+      # A proof that quietly checks nothing proves nothing: the page has this many named checks.
+      Assert-That ($checks.Count -ge 50) "the System page proof ran $($checks.Count) checks, expected at least 50."
+      $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
+      if ($failed.Count -gt 0) { throw "${Name}: the System page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.system | ConvertTo-Json -Compress)" }
+      Assert-That ([bool]$result.systemListening) 'the System page is not listening to the monitor.'
+      # What a screen reader sees from outside the process: two progress bars with a name and a read-only value, and the hogs as a list of items.
+      $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Meters) | ConvertFrom-Json
+      if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read of the System page failed." }
+      Write-Host "$Name UIA: $($uia | ConvertTo-Json -Depth 8 -Compress)"
+      $bars = @($uia.meters)
+      Assert-That ($bars.Count -eq 2) "UI Automation found $($bars.Count) progress bars on the System page, expected 2 (Memory and CPU)."
+      Assert-That ($bars[0].name -eq 'Memory. Pressure high. Queue jobs 1 GiB · other apps 13.8 GiB · 1.2 GiB free of 16 GiB. Headroom 10%') "the memory meter is named '$($bars[0].name)'."
+      Assert-That ($bars[1].name -eq 'CPU. Queue jobs 1.5 CPU cores · other apps 1 CPU core · 8 cores. Headroom 10%') "the CPU meter is named '$($bars[1].name)'."
+      foreach ($bar in $bars) { Assert-That ([bool]$bar.readOnly -and $bar.minimum -eq 0 -and $bar.maximum -eq 1) "the '$($bar.name)' meter is not a read-only value from 0 to 1." }
+      Assert-That ([math]::Abs($bars[0].value - 0.925) -lt 0.001 -and [math]::Abs($bars[1].value - 0.3125) -lt 0.001) "the meters read $($bars[0].value) and $($bars[1].value), expected 0.925 and 0.3125."
+      $hogList = @($uia.lists | Where-Object { $_.name -eq 'Using the most' })
+      Assert-That ($hogList.Count -eq 1) 'UI Automation has no List named Using the most.'
+      $items = @($hogList[0].items)
+      Assert-That ($items.Count -eq 4) "the hog list has $($items.Count) items, expected 4."
+      Assert-That ($items[0].name -eq 'Containers and VMs, Containers, 4 GiB · 1.3 CPU cores · 1 process') "the first hog is named '$($items[0].name)'."
+      # Read once: in the control view a hog with a suggestion has that one text and nothing else (the name, chip and numbers are in its name), and a hog without has none.
+      $suggested = @('Stop idle containers (docker ps, then docker stop) or shut down unused VMs. Docker''s memory limit is in Docker Desktop > Settings > Resources > Memory.', 'Close unused tabs or windows.', $null, $null)
+      for ($i = 0; $i -lt 4; $i++) {
+        $texts = @($items[$i].children | Where-Object { $_ })
+        $expected = @($suggested[$i] | Where-Object { $_ })
+        Assert-That ($texts.Count -eq $expected.Count -and ($expected.Count -eq 0 -or $texts[0].name -eq $expected[0])) "hog $($i + 1) has these children in the control view: $($texts | ConvertTo-Json -Compress), expected $($expected | ConvertTo-Json -Compress)."
+      }
+      for ($i = 0; $i -lt 4; $i++) { Assert-That ($items[$i].type -eq 'ControlType.ListItem' -and $items[$i].position -eq $i + 1 -and $items[$i].size -eq 4) "hog $($i + 1) reports $($items[$i].type), position $($items[$i].position) of $($items[$i].size)." }
+    }
+    if ($Prove -eq 'meters') {
+      $notes = $result.queueNotes
+      Assert-That ($null -ne $notes -and [bool]$notes.Shown -and $notes.Text -eq 'Over headroom · Swap brake' -and $notes.Name -eq 'Over headroom · Swap brake') "the Queue page's notes button says '$($notes.Text)'."
+      $meters = $result.queueMeters
+      Assert-That ($null -ne $meters) 'the Queue page shows no host meters.'
+      Assert-That ($meters.Memory -eq '1.2 GiB free' -and $meters.Pressure -eq ' · pressure high' -and $meters.Cpu -eq '2.5/8 cores' -and $meters.TopApp -eq 'Using the most: Containers and VMs 4 GiB') "the Queue page's meters say $($meters | ConvertTo-Json -Compress)."
+      Assert-That ($meters.Name -eq 'Pressure high · 1.2 GiB available · CPU 2.5/8 cores · Collecting rates. Using the most: Containers and VMs 4 GiB. Fixture resource controller') "the meters are named '$($meters.Name)'."
+    }
     if ($TrayMenu) {
       # The menu is open and modal: capture the whole screen, where it stands over the taskbar.
       Wait-Until { [Menus]::FindWindowW('#32768', $null) -ne [IntPtr]::Zero } 15 "${Name}: the notification-area menu never opened"
@@ -372,6 +438,11 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "job-detail-$theme" @('--theme', $theme, '--open-job', '101') $false
   # In a page too narrow for both, the detail is the page: Done goes back.
   Invoke-Case "job-detail-narrow-$theme" @('--theme', $theme, '--open-job', '101', '--window-width', '700') $false
+  # The System page over the status Go writes for a Windows host, with the page's proof; narrow, where the cards keep the window's width; and the
+  # Queue page with the host meters and the scheduler's notes beside the status.
+  Invoke-Case "system-$theme" @('--theme', $theme, '--page', 'system', '--advice-fixture', $advice, '--prove-system') $false $false '' $false $false 'system' $windowsShifted $windowsNow 4 0
+  Invoke-Case "system-narrow-$theme" @('--theme', $theme, '--page', 'system', '--advice-fixture', $advice, '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "queue-meters-$theme" @('--theme', $theme) $false $false '' $false $false 'meters' $windowsShifted $windowsNow 4 4
   # The helpers' startup, as the window shows it while they come up and when they cannot start.
   # No recorded queue behind them: the page says "Connecting to queue", which is what is on screen while the helpers start.
   Invoke-Case "startup-starting-$theme" @('--theme', $theme, '--startup-fixture', 'starting') $false $false 'Starting…' $true

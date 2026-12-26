@@ -51,12 +51,12 @@ public static class JobDetailText
     public static string Shown(DetailRow row) => row.Value.Length == 0 ? NoValue : row.Value;
 
     public static string PredictionSummary(Prediction prediction, CultureInfo culture) =>
-        $"Estimate {Words.Gibibytes(prediction.MemoryBytes)} · {Words.Cores(prediction.CpuCores, culture)} · {prediction.Confidence} confidence ({Count(prediction.Samples)} runs, {prediction.Source})";
+        $"Estimate {Words.Gibibytes(prediction.MemoryBytes, culture)} · {Words.Cores(prediction.CpuCores, culture)} · {prediction.Confidence} confidence ({Count(prediction.Samples)} runs, {prediction.Source})";
 
     public static string ObservationSummary(Observation observation, CultureInfo culture)
     {
         var coverage = observation.Complete ? "" : observation.Samples > 0 ? " · partial sample coverage" : " · collecting";
-        return $"Memory {Words.Gibibytes(observation.MemoryBytes)} · peak {Words.Gibibytes(observation.PeakMemoryBytes)} · {Words.Cores(observation.CpuCores, culture)}{coverage}";
+        return $"Memory {Words.Gibibytes(observation.MemoryBytes, culture)} · peak {Words.Gibibytes(observation.PeakMemoryBytes, culture)} · {Words.Cores(observation.CpuCores, culture)}{coverage}";
     }
 
     // The wire carries counts as numbers; the Mac prints them as integers.
