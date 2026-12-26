@@ -628,12 +628,12 @@ function Send-Request([string]$Wire) {
   $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', "AgentQueue.Launch.$sid", [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::CurrentUserOnly)
   try {
     $pipe.Connect(10000)
-    $pipe.ReadMode = [System.IO.Pipes.PipeTransmissionMode]::Message
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Wire)
+    # A request ends at a blank line; the app ends its answer by closing the pipe.
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Wire + "`n`n")
     $pipe.Write($bytes, 0, $bytes.Length)
-    $buffer = New-Object byte[] 2048
-    $count = $pipe.Read($buffer, 0, $buffer.Length)
-    return [System.Text.Encoding]::UTF8.GetString($buffer, 0, $count)
+    $answer = New-Object System.IO.MemoryStream
+    $pipe.CopyTo($answer)
+    return [System.Text.Encoding]::UTF8.GetString($answer.ToArray())
   } finally { $pipe.Dispose() }
 }
 

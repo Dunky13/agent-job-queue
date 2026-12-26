@@ -24,6 +24,7 @@ namespace AgentQueue;
 /// </summary>
 internal static class SingleInstance
 {
+    private static ReadOnlySpan<byte> Terminator => "\n\n"u8;
     private const int SharingViolation = 0x20; // the low word of the HRESULT for ERROR_SHARING_VIOLATION
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10), ReplyTimeout = TimeSpan.FromSeconds(30), ReadTimeout = TimeSpan.FromSeconds(5);
     private static FileStream? held;
@@ -85,7 +86,7 @@ internal static class SingleInstance
         {
             NamedPipeServerStream pipe;
             // A pipe this user cannot create ends the app visibly: without it a second launch could not reach it, and would wait for nothing.
-            pipe = listening = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Message, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            pipe = listening = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
             try
             {
                 await pipe.WaitForConnectionAsync(token);
@@ -106,13 +107,20 @@ internal static class SingleInstance
     {
         using var reading = CancellationTokenSource.CreateLinkedTokenSource(token);
         reading.CancelAfter(ReadTimeout); // a client that never finishes its message
-        var buffer = new byte[LaunchRequest.MaxWireBytes];
-        var count = await pipe.ReadAsync(buffer, reading.Token);
-        if (count == 0) return; // a launch that only looked (another session's) sends nothing
+        // The request ends at a blank line (an argument has no newline), and is at most MaxWireBytes before it.
+        var buffer = new byte[LaunchRequest.MaxWireBytes + Terminator.Length];
+        var used = 0;
+        int end;
+        while ((end = buffer.AsSpan(0, used).IndexOf(Terminator)) < 0 && used < buffer.Length)
+        {
+            var read = await pipe.ReadAsync(buffer.AsMemory(used), reading.Token);
+            if (read == 0) return; // a launch that only looked (another session's) or went away sends no request
+            used += read;
+        }
         LaunchReply reply;
-        if (!pipe.IsMessageComplete) reply = LaunchReply.Refused("The running Agent Queue refused this launch: the request is longer than a request can be.");
+        if (end < 0) reply = LaunchReply.Refused("The running Agent Queue refused this launch: the request is longer than a request can be.");
         else if (quitting) reply = LaunchReply.Quitting;
-        else if (!LaunchRequest.TryFromWire(Encoding.UTF8.GetString(buffer, 0, count), out var request, out var refusal)) reply = LaunchReply.Refused("The running Agent Queue refused this launch: " + refusal);
+        else if (!LaunchRequest.TryFromWire(Encoding.UTF8.GetString(buffer, 0, end), out var request, out var refusal)) reply = LaunchReply.Refused("The running Agent Queue refused this launch: " + refusal);
         else reply = await (await Ready.Task.WaitAsync(token))(request);
         await pipe.WriteAsync(Encoding.UTF8.GetBytes(reply.ToWire()), token);
         await pipe.FlushAsync(token);
@@ -165,13 +173,13 @@ internal static class SingleInstance
             _ = NativeMessage.Show("Agent Queue", "Agent Queue is already running for this Windows account in another sign-in session. Use it there, or sign out of that session to start it here.");
             return 1;
         }
-        pipe.ReadMode = PipeTransmissionMode.Message;
         _ = NativeMethods.AllowSetForegroundWindow(runningId); // only the running app, not every process
         using var waiting = new CancellationTokenSource(ReplyTimeout);
-        await pipe.WriteAsync(Encoding.UTF8.GetBytes(request.ToWire()), waiting.Token);
-        var buffer = new byte[LaunchRequest.MaxWireBytes * 2];
-        var count = await pipe.ReadAsync(buffer, waiting.Token);
-        var reply = count == 0 ? null : LaunchReply.FromWire(Encoding.UTF8.GetString(buffer, 0, count));
+        await pipe.WriteAsync(Encoding.UTF8.GetBytes(request.ToWire() + "\n\n"), waiting.Token);
+        // The app ends its answer by closing the pipe.
+        using var answer = new MemoryStream();
+        await pipe.CopyToAsync(answer, waiting.Token);
+        var reply = answer.Length == 0 ? null : LaunchReply.FromWire(Encoding.UTF8.GetString(answer.GetBuffer(), 0, (int)answer.Length));
         if (reply is null)
         {
             _ = NativeMessage.Show("Agent Queue", "Agent Queue ended before it answered this launch. Start it again.");
