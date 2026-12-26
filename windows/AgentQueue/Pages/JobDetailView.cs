@@ -112,9 +112,7 @@ internal sealed class JobDetailView : UserControl
 
         // Escape closes the inspector, as it does on the Mac. Enter stays with the focused control: a window-wide
         // default button would also fire when Refresh or Open log has the keyboard.
-        var escape = new KeyboardAccelerator { Key = VirtualKey.Escape };
-        escape.Invoked += (_, args) => args.Handled = PressEscape();
-        KeyboardAccelerators.Add(escape);
+        Commands.Bind(this, AgentQueue.Core.Shell.AppCommands.Done, PressEscape);
     }
 
     public Job Job { get; private set; }
@@ -129,6 +127,7 @@ internal sealed class JobDetailView : UserControl
     internal bool PressEscape()
     {
         done();
+        Commands.Record(AgentQueue.Core.Shell.AppCommands.Done);
         return true;
     }
 
