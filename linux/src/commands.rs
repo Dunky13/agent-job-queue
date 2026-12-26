@@ -194,7 +194,7 @@ pub fn spoken(accels: &[&str]) -> String {
     accels
         .iter()
         .copied()
-        .filter_map(|accel| gtk::accelerator_parse(accel))
+        .filter_map(gtk::accelerator_parse)
         .map(|(key, modifiers)| gtk::accelerator_get_label(key, modifiers).to_string())
         .collect::<Vec<_>>()
         .join(" or ")
