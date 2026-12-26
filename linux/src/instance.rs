@@ -311,7 +311,7 @@ mod tests {
         let data = |pairs: &[(&str, &str)]| {
             let dict = glib::VariantDict::new(None);
             for (key, value) in pairs {
-                dict.insert(*key, *value);
+                dict.insert(key, value);
             }
             dict.end()
         };
