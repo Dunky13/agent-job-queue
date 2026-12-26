@@ -21,6 +21,10 @@ const counterEnv = "WINPROC_COUNTER_FILE"
 
 // counterMain counts until it is killed. The one-millisecond pause is its workload, not a wait for anything.
 func counterMain() {
+	// Said once for the test that checks the counters run without the runtime's own thread suspension.
+	if os.WriteFile(os.Getenv(counterEnv)+".godebug", []byte(os.Getenv("GODEBUG")), 0o600) != nil {
+		os.Exit(3)
+	}
 	file, err := os.OpenFile(os.Getenv(counterEnv), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		os.Exit(3)
@@ -238,6 +242,65 @@ func TestWindowsSuspendFailureResumesWhatItSuspended(t *testing.T) {
 	requireAll(t, suspendCounts(t, pids), false, "after the failed Suspend")
 	before := counted(t, file)
 	until(t, "the counter to count again", func() bool { return counted(t, file) > before })
+}
+
+// Every thread is suspended once, however many passes find it: a pass skips the threads the suspension holds, by thread id, so
+// the job needs one resume and not several. The test counts SuspendThread calls per thread over a pass that a process joins
+// during, which makes the pause run several passes over the same threads.
+func TestWindowsSuspendNeverSuspendsAThreadTwice(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "count")
+	job := jobOf(t, "counter", file)
+	until(t, "the counter to count", func() bool { return counted(t, file) > 0 })
+	threadID := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetThreadId")
+	real, started, calls := suspendThread, false, map[uintptr]int{}
+	suspendThread = func(handle windows.Handle) (uint32, error) {
+		if !started {
+			started = true
+			addTo(t, job, "counter", file)
+		}
+		tid, _, _ := threadID.Call(uintptr(handle))
+		calls[tid]++
+		return real(handle)
+	}
+	t.Cleanup(func() { suspendThread = real })
+	suspension, err := job.Suspend()
+	suspendThread = real
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != suspension.Threads() {
+		t.Fatalf("%d threads were suspended but the suspension holds %d", len(calls), suspension.Threads())
+	}
+	for tid, count := range calls {
+		if count != 1 {
+			t.Errorf("thread %d was suspended %d times", tid, count)
+		}
+	}
+	// One resume of what the suspension holds starts every thread: no count is left over.
+	pids, err := job.PIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := suspension.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	requireAll(t, suspendCounts(t, pids), false, "after the one resume")
+}
+
+// The counters run without the runtime's own thread suspension (see environment), so the counts the tests read are the
+// suspension's alone.
+func TestWindowsCountersDoNotSuspendTheirOwnThreads(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "count")
+	jobOf(t, "counter", file)
+	var said []byte
+	until(t, "the counter to say what it runs with", func() bool {
+		var err error
+		said, err = os.ReadFile(file + ".godebug")
+		return err == nil && len(said) > 0
+	})
+	if !strings.Contains(string(said), "asyncpreemptoff=1") {
+		t.Fatalf("the counter runs with GODEBUG=%q, so the Go runtime may suspend its threads and a count read after a resume can hold its suspension", said)
+	}
 }
 
 // A process that joins the job while the first pass runs is found by the next one: nothing in the job keeps running.

@@ -132,6 +132,27 @@ func requireThreads(t *testing.T, suspended bool, when string, pids ...int) {
 	}
 }
 
+// The fixtures whose suspend counts the tests read run with the runtime's own thread suspension off, in the worker and in the
+// counter it started: see ownThreadsOnlyEnvironment.
+func TestWindowsFixturesDoNotSuspendTheirOwnThreads(t *testing.T) {
+	job := startTicker(t, false)
+	var said []byte
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var err error
+		if said, err = os.ReadFile(job.file + ".godebug"); err == nil && len(said) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the counter did not say what it runs with: %v", err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !strings.Contains(string(said), "asyncpreemptoff=1") {
+		t.Fatalf("the counter runs with GODEBUG=%q, so the Go runtime may suspend its threads and a suspend count read after a resume can hold its suspension", said)
+	}
+}
+
 func rowStatus(t *testing.T, s *queueStore, id int) string {
 	t.Helper()
 	return transitionStatus(t, transitionRow(t, s, id))

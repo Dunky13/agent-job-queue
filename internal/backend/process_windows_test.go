@@ -763,6 +763,7 @@ func startFixtureProcess(t *testing.T, args ...string) (pid int, rest []string, 
 		t.Fatal(err)
 	}
 	child := exec.Command(exe, args...)
+	child.Env = ownThreadsOnlyEnvironment()
 	stdin, err := child.StdinPipe()
 	if err != nil {
 		t.Fatal(err)

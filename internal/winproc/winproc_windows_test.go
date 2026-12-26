@@ -117,8 +117,15 @@ func requireStandardIfAsked() {
 	}
 }
 
+// environment is the environment a test process runs in. The Go runtime suspends its own threads to preempt a goroutine that
+// has run too long, which a pause leaves looking as if it had run for the whole pause, so a suspend count read right after
+// a resume can hold the runtime's suspension; asyncpreemptoff leaves the counts the test's own.
 func environment(mode string, extra ...string) []string {
-	return append(append(os.Environ(), modeEnv+"="+mode), extra...)
+	godebug := "asyncpreemptoff=1"
+	if existing := os.Getenv("GODEBUG"); existing != "" {
+		godebug = existing + "," + godebug
+	}
+	return append(append(os.Environ(), modeEnv+"="+mode, "GODEBUG="+godebug), extra...)
 }
 
 func startWorker(exe, mode string, flag uint32) (*exec.Cmd, int, error) {
