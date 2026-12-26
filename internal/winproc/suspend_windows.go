@@ -86,12 +86,7 @@ type Suspension struct {
 	seen     map[uint32]bool
 	patience *patience
 	deadline time.Time
-	resumed  map[uint32]bool
 }
-
-// Resumed is the ids of the threads Resume took the pause's count from, for a caller that has to finish the job with
-// Job.ResumeAll after a Resume that failed part way.
-func (s *Suspension) Resumed() map[uint32]bool { return s.resumed }
 
 // Threads is how many threads the suspension holds.
 func (s *Suspension) Threads() int { return len(s.threads) }
@@ -104,22 +99,26 @@ func (s *Suspension) Release() {
 	s.threads, s.seen = nil, nil
 }
 
-// Resume undoes the suspension: one ResumeThread for each SuspendThread. A thread that has exited needs nothing. A
-// thread that could not be resumed is named in the error and stays suspended.
+// resumeThread is ResumeThread, a variable so a test can make one thread refuse.
+var resumeThread = windows.ResumeThread
+
+// Resume undoes the suspension: one ResumeThread for each SuspendThread. A thread that has exited needs nothing. A thread
+// that could not be resumed is named in the error and stays suspended, and the suspension keeps it, with its handle, and
+// nothing else: calling Resume again retries exactly those threads and takes no second count from any other.
 func (s *Suspension) Resume() error {
 	var failed []string
+	var kept []suspendedThread
 	// Its own wait, so a pause resumed much later is not short of the time its Suspend used.
 	wait := newPatience()
-	s.resumed = map[uint32]bool{}
 	for _, thread := range s.threads {
-		if _, err := windows.ResumeThread(thread.handle); err != nil && !wait.threadGone(thread.handle, err) {
+		if _, err := resumeThread(thread.handle); err != nil && !wait.threadGone(thread.handle, err) {
 			failed = append(failed, fmt.Sprintf("thread %d of process %d (%v)", thread.tid, thread.pid, err))
-		} else {
-			s.resumed[thread.tid] = true
+			kept = append(kept, thread)
+			continue
 		}
 		_ = windows.CloseHandle(thread.handle)
 	}
-	s.threads, s.seen = nil, nil
+	s.threads, s.seen = kept, nil
 	if len(failed) > 0 {
 		return fmt.Errorf("could not resume %s", strings.Join(failed, ", "))
 	}
@@ -265,6 +264,7 @@ func (j *Job) Suspend() (*Suspension, error) {
 	s := &Suspension{seen: map[uint32]bool{}, patience: newPatience(), deadline: time.Now().Add(suspendBudget)}
 	fail := func(cause error) (*Suspension, error) {
 		if err := s.Resume(); err != nil {
+			s.Release() // the threads it could not resume stay suspended, and nothing holds them for a retry
 			return nil, fmt.Errorf("%w; and %v", cause, err)
 		}
 		return nil, cause
@@ -311,7 +311,7 @@ func (j *Job) ResumeAll(done map[uint32]bool) (int, error) {
 	wait := newPatience()
 	failures, err := eachThread(pinned, done, func(handle windows.Handle, pid, tid uint32) error {
 		defer windows.CloseHandle(handle)
-		previous, err := windows.ResumeThread(handle)
+		previous, err := resumeThread(handle)
 		if err != nil {
 			if !wait.threadGone(handle, err) {
 				failed = append(failed, fmt.Sprintf("thread %d of process %d (%v)", tid, pid, err))

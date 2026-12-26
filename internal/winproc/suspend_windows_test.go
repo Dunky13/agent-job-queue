@@ -164,16 +164,25 @@ func suspendCounts(t *testing.T, pids []int) []uint32 {
 }
 
 // holdOutside suspends one thread of the process as something other than the pause would (a runtime preempting it, a
-// debugger), and resumes it when the test ends. It returns the thread's id.
-func holdOutside(t *testing.T, pid int) uint32 {
+// debugger), after checking that the thread belongs to the process, and resumes it when the test ends. among, when given,
+// limits the choice to those thread ids. It returns the thread's id.
+func holdOutside(t *testing.T, pid int, among map[uint32]bool) uint32 {
 	t.Helper()
 	var tid uint32
 	for id := range threadCounts(t, []int{pid}) {
-		tid = max(tid, id)
+		if among == nil || among[id] {
+			tid = max(tid, id)
+		}
+	}
+	if tid == 0 {
+		t.Fatalf("process %d has no thread to hold", pid)
 	}
 	handle, err := windows.OpenThread(threadAccess, false, tid)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if owner, _, _ := procGetProcessIDOfThread.Call(uintptr(handle)); int(owner) != pid {
+		t.Fatalf("thread %d belongs to process %d, not %d", tid, owner, pid)
 	}
 	if _, err = suspendThread(handle); err != nil {
 		t.Fatal(err)
@@ -246,7 +255,7 @@ func TestWindowsResumeAllTakesBackOnlyThePausesCount(t *testing.T) {
 	if err != nil || len(pids) != 1 {
 		t.Fatalf("the job's processes: %v %v", pids, err)
 	}
-	outside := holdOutside(t, pids[0])
+	outside := holdOutside(t, pids[0], nil)
 	suspension, err := job.Suspend()
 	if err != nil {
 		t.Fatal(err)
@@ -265,6 +274,63 @@ func TestWindowsResumeAllTakesBackOnlyThePausesCount(t *testing.T) {
 		}
 		if count != want {
 			t.Fatalf("thread %d has suspend count %d after ResumeAll, want %d (the outside suspension is thread %d)", tid, count, want, outside)
+		}
+	}
+}
+
+// A resume that fails part way keeps the threads that did not resume, with their handles, and nothing else: the retry resumes
+// exactly those, so a thread the first attempt resumed, which something else may hold since, loses no count to it.
+func TestWindowsASuspensionThatFailsToResumeKeepsWhatDidNotResume(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "count")
+	job := jobOf(t, "counter", file)
+	until(t, "the counter to count", func() bool { return counted(t, file) > 0 })
+	pids, err := job.PIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	suspension, err := job.Suspend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if suspension.Threads() < 2 {
+		t.Fatalf("the suspension holds %d threads, the test needs two", suspension.Threads())
+	}
+	refused, resumedIDs := suspension.threads[0].tid, map[uint32]bool{}
+	for _, thread := range suspension.threads[1:] {
+		resumedIDs[thread.tid] = true
+	}
+	threadID := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetThreadId")
+	real := resumeThread
+	resumeThread = func(handle windows.Handle) (uint32, error) {
+		if tid, _, _ := threadID.Call(uintptr(handle)); uint32(tid) == refused {
+			return 0, windows.ERROR_INVALID_HANDLE
+		}
+		return real(handle)
+	}
+	t.Cleanup(func() { resumeThread = real })
+	err = suspension.Resume()
+	resumeThread = real
+	if err == nil || !strings.Contains(err.Error(), "thread "+strconv.Itoa(int(refused))) {
+		t.Fatalf("the refused thread was not named: %v", err)
+	}
+	if suspension.Threads() != 1 || suspension.threads[0].tid != refused {
+		t.Fatalf("the suspension keeps %d threads, want only the refused one", suspension.Threads())
+	}
+	// Something else now holds a thread the first attempt resumed. The retry must not take its count.
+	outside := holdOutside(t, pids[0], resumedIDs)
+	if err = suspension.Resume(); err != nil {
+		t.Fatalf("the retry: %v", err)
+	}
+	if suspension.Threads() != 0 {
+		t.Fatalf("a resume that succeeded left %d threads held", suspension.Threads())
+	}
+	for tid, count := range threadCounts(t, pids) {
+		want := uint32(0)
+		if tid == outside {
+			want = 1
+		}
+		if count != want {
+			t.Fatalf("thread %d has suspend count %d after the retry, want %d (the outside suspension is thread %d)", tid, count, want, outside)
 		}
 	}
 }
@@ -489,7 +555,7 @@ func TestWindowsResumeAllResumesWhatItCanReachAndNamesTheRest(t *testing.T) {
 	requireAll(t, suspendCounts(t, []int{unreadable}), true, "the unreachable process")
 	// Someone else now holds a thread of the process that is already resumed. The repeat, given what the first call did,
 	// takes nothing more from it: a second count would be the other holder's.
-	outside := holdOutside(t, pids[1])
+	outside := holdOutside(t, pids[1], done)
 	if _, err = job.ResumeAll(done); err != nil {
 		t.Fatal(err)
 	}

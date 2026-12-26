@@ -108,11 +108,12 @@ type workerGroup struct {
 	refs       int
 	base       bool
 	escalating bool
-	// suspension is the threads this daemon paused, held so a resume starts exactly those. A restarted daemon has none and
-	// resumes by bringing every suspend count in the Job Object to zero.
+	// suspension is the threads this daemon paused, held so a resume starts exactly those; after a failed resume it is the
+	// threads that did not resume. A restarted daemon has none and resumes with one ResumeThread for each thread of the Job
+	// Object (see resumeGroup).
 	suspension *winproc.Suspension
-	// resumed is the threads an earlier, failed resume already took the pause's count from, so the retry does not take a
-	// second count from them.
+	// resumed is, for a resume without a held suspension, the threads an earlier failed attempt already took the pause's
+	// count from, so the retry does not take another count from them.
 	resumed map[uint32]bool
 }
 
@@ -546,11 +547,18 @@ func pauseGroup(group *workerGroup) error {
 	return nil
 }
 
-// resumeGroup starts what pauseGroup stopped: exactly the threads it suspended while this daemon holds them, else (after a
-// daemon restart) one ResumeThread for each thread of the Job Object, which takes back the pause's own count and leaves any
-// other suspension (a runtime's, a debugger's) where it is. A failure leaves the rest suspended and the row Paused, so the
-// operator can resume again; the retry skips the threads this one already took the pause's count from, so it never takes a
-// second count from them.
+// resumeHeld and resumeEverything are what resumeGroup calls, variables so a test can make a resume fail part way.
+var (
+	resumeHeld       = func(held *winproc.Suspension) error { return held.Resume() }
+	resumeEverything = func(job *winproc.Job, done map[uint32]bool) error { _, err := job.ResumeAll(done); return err }
+)
+
+// resumeGroup starts what pauseGroup stopped. While this daemon holds the pause it resumes exactly the threads it
+// suspended; a failure leaves the held suspension with the threads that did not resume, so the retry is exact too. After a
+// daemon restart nothing is held, and it calls ResumeThread once for each thread of the Job Object, which takes back the
+// pause's own count and leaves any other suspension (a runtime's, a debugger's) where it is; its retry after a failure skips
+// the threads the failed attempt already took the pause's count from. A failure leaves the row Paused, so the operator can
+// resume again.
 func resumeGroup(group *workerGroup) error {
 	heldGroups.Lock()
 	held := group.suspension
@@ -559,21 +567,23 @@ func resumeGroup(group *workerGroup) error {
 	heldGroups.Unlock()
 	var err error
 	if held != nil {
-		if err = held.Resume(); err != nil {
-			done = held.Resumed()
+		if err = resumeHeld(held); err != nil {
+			heldGroups.Lock()
+			group.suspension = held
+			heldGroups.Unlock()
 		}
 	} else {
 		if done == nil {
 			done = map[uint32]bool{}
 		}
-		_, err = group.job.ResumeAll(done)
+		err = resumeEverything(group.job, done)
+		heldGroups.Lock()
+		group.resumed = nil
+		if err != nil {
+			group.resumed = done
+		}
+		heldGroups.Unlock()
 	}
-	heldGroups.Lock()
-	group.resumed = nil
-	if err != nil {
-		group.resumed = done
-	}
-	heldGroups.Unlock()
 	if err != nil {
 		return fmt.Errorf("The job was not fully resumed: %v; resume it again to start the rest", err)
 	}
