@@ -374,18 +374,20 @@ fn main() -> ExitCode {
                 .map(|argument| argument.to_string_lossy().into_owned());
             // What this app refuses is told to the launch that asked (its terminal), not to this app's own stderr.
             let refuse = |status: u8, text: &str| {
-                command_line.printerr_literal(&format!("agent-queue: {text}\n"));
+                command_line.printerr_literal(&format!(
+                    "agent-queue: the running app refused this launch: {text}\n"
+                ));
                 glib::ExitCode::from(status)
             };
             let launch = match Options::parse(arguments) {
                 Ok(launch) => launch,
                 // A launch is checked where it is made, so this is a different version of the app talking to this one.
-                Err(error) => return refuse(2, &format!("refused a launch: {error}")),
+                Err(error) => return refuse(2, &error),
             };
             // A forwarded line never configures this running app: a fixture, a capture or a test hook belongs to a process
             // of its own.
             if command_line.is_remote() && launch.has_test_options() {
-                return refuse(2, REMOTE_TEST_OPTIONS);
+                return refuse(2, FORWARDED_TEST_OPTIONS);
             }
             let Some(shell) = ctx.shell() else {
                 return refuse(
@@ -407,6 +409,8 @@ fn main() -> ExitCode {
     }
     // Registered here, after the handlers above are connected: registering is what starts the primary instance and emits its
     // `startup`. A launch that finds the app already running (a remote) is checked before anything is forwarded.
+    // The program name is the desktop file's (and X11's WM_CLASS): GApplication sets it from argv[0] only inside `run`.
+    glib::set_prgname(Some("agent-queue"));
     if let Err(error) = app.register(gio::Cancellable::NONE) {
         eprintln!("agent-queue: {error}");
         return ExitCode::FAILURE;
@@ -431,6 +435,9 @@ fn main() -> ExitCode {
     }
     status.into()
 }
+
+/// What the running app says to a forwarded line that carries a test option (the launching side checks first, with its own words).
+const FORWARDED_TEST_OPTIONS: &str = "a fixture, a capture or another test option configures a process of its own, never the running app.";
 
 const REMOTE_TEST_OPTIONS: &str = "Agent Queue is already running in this session, so this launch cannot carry --fixture, --screenshot or the other test options. Run them under their own session bus (dbus-run-session).";
 

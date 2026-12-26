@@ -176,10 +176,19 @@ fn launch_with(
 }
 
 /// What the running app answers to a command line sent straight to it over D-Bus, as a launch that skipped its own checks
-/// would: `org.gtk.Application.CommandLine` with these arguments (the first is the program's name). Returns the exit status.
-fn forward(bus: &Bus, args: &[&str]) -> i32 {
+/// would: `org.gtk.Application.CommandLine` with these arguments (the first is the program's name). The test stands in for
+/// the launching process: it serves the `org.gtk.private.CommandLine` object GLib calls back to print what the running app
+/// says to the launcher, so what a terminal would read is read here. Returns the exit status and what was printed to the
+/// launcher's standard error.
+fn forward(bus: &Bus, args: &[&str]) -> (i32, Vec<String>) {
+    use futures_lite::future::or;
     use gtk::gio;
     use gtk::glib::{self, prelude::ToVariant};
+    const PRIVATE: &str = r#"<node><interface name="org.gtk.private.CommandLine">
+        <method name="Print"><arg type="s" direction="in"/></method>
+        <method name="PrintError"><arg type="s" direction="in"/></method>
+    </interface></node>"#;
+    const PATH: &str = "/io/went/AgentQueue/CommandLine/1";
     let connection = gio::DBusConnection::for_address_sync(
         &bus.address,
         gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
@@ -188,30 +197,71 @@ fn forward(bus: &Bus, args: &[&str]) -> i32 {
         gio::Cancellable::NONE,
     )
     .expect("the test joins the private bus");
+    let (printed, errors) = async_channel::unbounded::<String>();
+    let info = gio::DBusNodeInfo::for_xml(PRIVATE).expect("the private interface");
+    let interface = info
+        .lookup_interface("org.gtk.private.CommandLine")
+        .expect("the interface");
+    let _registered = connection
+        .register_object(PATH, &interface)
+        .method_call(move |_, _, _, _, method, parameters, invocation| {
+            if method == "PrintError" {
+                let text = parameters.child_value(0);
+                let _ = printed.send_blocking(text.str().unwrap_or_default().to_string());
+            }
+            invocation.return_value(None);
+        })
+        .build()
+        .expect("the launcher's object");
     let arguments: Vec<Vec<u8>> = args
         .iter()
         .map(|a| a.bytes().chain(Some(0)).collect())
         .collect();
-    let reply = connection
-        .call_sync(
-            Some("io.went.AgentQueue"),
-            "/io/went/AgentQueue",
-            "org.gtk.Application",
-            "CommandLine",
-            Some(&glib::Variant::tuple_from_iter([
-                glib::variant::ObjectPath::try_from("/io/went/AgentQueue/CommandLine/1")
-                    .unwrap()
-                    .to_variant(),
-                arguments.to_variant(),
-                glib::VariantDict::new(None).end(),
-            ])),
-            None,
-            gio::DBusCallFlags::NONE,
-            WATCHDOG.as_millis() as i32,
-            gio::Cancellable::NONE,
-        )
-        .expect("the running app answers a command line");
-    reply.child_value(0).get::<i32>().expect("an exit status")
+    let parameters = glib::Variant::tuple_from_iter([
+        glib::variant::ObjectPath::try_from(PATH)
+            .unwrap()
+            .to_variant(),
+        arguments.to_variant(),
+        glib::VariantDict::new(None).end(),
+    ]);
+    // The main context runs while the call is out, so the callback above is served; a running app that never answers is a
+    // failure that says so.
+    let watchdog = async {
+        glib::timeout_future_seconds(WATCHDOG.as_secs() as u32).await;
+        panic!("the running app never answered the command line");
+    };
+    let context = glib::MainContext::default();
+    let call = connection.call_future(
+        Some("io.went.AgentQueue"),
+        "/io/went/AgentQueue",
+        "org.gtk.Application",
+        "CommandLine",
+        Some(&parameters),
+        None,
+        gio::DBusCallFlags::NONE,
+        -1,
+    );
+    let reply = context.block_on(or(
+        async { call.await.expect("the running app answers") },
+        watchdog,
+    ));
+    let status = reply.child_value(0).get::<i32>().expect("an exit status");
+    let mut said = Vec::new();
+    // A refusal prints before it answers; the print arrives on its own event, so a non-zero status waits for it.
+    if status != 0 {
+        let watchdog = async {
+            glib::timeout_future_seconds(WATCHDOG.as_secs() as u32).await;
+            panic!("the running app refused but told the launcher nothing");
+        };
+        said.push(context.block_on(or(
+            async { errors.recv().await.expect("the launcher's object is open") },
+            watchdog,
+        )));
+    }
+    while let Ok(more) = errors.try_recv() {
+        said.push(more);
+    }
+    (status, said)
 }
 
 #[test]
@@ -345,10 +395,14 @@ fn a_running_app_is_never_configured_by_a_launch() {
     );
     assert_eq!(status.code(), Some(2), "{errors}");
     assert!(errors.contains("already running"), "{errors}");
+    assert!(
+        !errors.contains("the running app refused"),
+        "the launching side refused it before anything was forwarded: {errors}"
+    );
     assert!(!picture.exists());
 
     // And the running app refuses the same line when it is sent to it directly, whoever sent it.
-    let status = forward(
+    let (status, said) = forward(
         &bus,
         &[
             "agent-queue",
@@ -360,9 +414,20 @@ fn a_running_app_is_never_configured_by_a_launch() {
     );
     assert_eq!(status, 2);
     assert!(!picture.exists(), "a forwarded line writes no file");
-    assert_eq!(forward(&bus, &["agent-queue", "--page", "Nowhere"]), 2);
+    // The launcher's terminal reads the running app's own words for it, not the launching side's.
+    let told = said.join("");
+    assert!(
+        told.contains("the running app refused this launch"),
+        "{told}"
+    );
+    assert!(told.contains("test option"), "{told}");
+    assert!(!told.contains("already running"), "{told}");
+    let (status, said) = forward(&bus, &["agent-queue", "--page", "Nowhere"]);
+    assert_eq!(status, 2);
+    assert!(said.join("").contains("unknown page"), "{said:?}");
 
     // Neither reached the window: the next request is the next thing the app serves.
-    assert_eq!(forward(&bus, &["agent-queue", "--page", "System"]), 0);
+    let (status, said) = forward(&bus, &["agent-queue", "--page", "System"]);
+    assert_eq!((status, said.len()), (0, 0));
     assert_eq!(app.next("a forwarded page"), "request: page System");
 }

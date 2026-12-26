@@ -219,14 +219,26 @@ pub fn commands_and_shortcuts(shell: &Rc<Shell>, app: &adw::Application) {
         window.title().as_deref(),
         Some(commands::window_copy::WINDOW_TITLE)
     );
-    let mut words = Vec::new();
-    super::labels(window.upcast_ref(), &mut words);
+    // What the header shows is the label on screen in its header bar (the menu's section list also has a label of the same text
+    // inside a popover that is not mapped, and the window's search page has others).
+    let mut bars: Vec<gtk::HeaderBar> = Vec::new();
+    find(window.upcast_ref(), &mut bars);
+    let mut header = Vec::new();
+    for bar in &bars {
+        let mut found: Vec<gtk::Label> = Vec::new();
+        find(bar.upcast_ref(), &mut found);
+        header.extend(
+            found
+                .iter()
+                .filter(|label| label.is_mapped())
+                .map(|label| label.label().to_string()),
+        );
+    }
     assert!(
-        words
+        header
             .iter()
             .any(|w| w == commands::window_copy::WINDOW_TITLE),
-        "the window's header reads {:?}",
-        words
+        "the window's header shows {header:?}"
     );
     let mut shown: Vec<gtk::ShortcutsShortcut> = Vec::new();
     find(window.upcast_ref(), &mut shown);

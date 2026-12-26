@@ -45,6 +45,8 @@ overrides:
     depends:
       - libgtk-4-1 (>= 4.14)
       - libadwaita-1-0 (>= 1.5)
+      # `ApplicationCommandLine::printerr_literal` (a refused second launch tells its terminal why) is GLib 2.80.
+      - libglib2.0-0t64 (>= 2.80) | libglib2.0-0 (>= 2.80)
       # The page and row icons are the Adwaita theme's; a minimal install has none.
       - adwaita-icon-theme
       # GTK 4.14 draws symbolic SVG icons (the bundled ones too) through the SVG loader of gdk-pixbuf.
@@ -53,5 +55,6 @@ overrides:
     depends:
       - gtk4 >= 4.14
       - libadwaita >= 1.5
+      - glib2 >= 2.80
       - adwaita-icon-theme
       - librsvg2

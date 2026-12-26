@@ -353,6 +353,15 @@ fn main() {
     // 17. The keyboard shortcuts and app commands row: the accelerators, the commands, the primary menu and the shortcuts window.
     commands::commands_and_shortcuts(&shell, &app);
 
+    // Steps that count before and after assert their own span; this one is the whole run, so a warning in a step that does not
+    // count (or between steps) fails too.
+    assert_eq!(
+        gtk_warning_count(),
+        0,
+        "GTK, libadwaita or GLib warned during the run: {:?}",
+        WARNED.lock().unwrap()
+    );
+
     println!("ok: 17 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
@@ -1169,8 +1178,10 @@ fn install_warning_watchers() {
         glib::LogLevels::LEVEL_WARNING | glib::LogLevels::LEVEL_CRITICAL,
         false,
         false,
-        |_, _, message| {
+        |domain, _, message| {
             WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // A counted warning is shown too, so a log reader sees it; the end of the run fails on any.
+            eprintln!("warning counted ({}): {message}", domain.unwrap_or("?"));
             WARNED.lock().unwrap().push(message.to_string());
         },
     );
@@ -1179,8 +1190,10 @@ fn install_warning_watchers() {
         glib::LogLevels::LEVEL_WARNING | glib::LogLevels::LEVEL_CRITICAL,
         false,
         false,
-        |_, _, message| {
+        |domain, _, message| {
             WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // A counted warning is shown too, so a log reader sees it; the end of the run fails on any.
+            eprintln!("warning counted ({}): {message}", domain.unwrap_or("?"));
             WARNED.lock().unwrap().push(message.to_string());
         },
     );
@@ -1190,8 +1203,10 @@ fn install_warning_watchers() {
         glib::LogLevels::LEVEL_WARNING | glib::LogLevels::LEVEL_CRITICAL,
         false,
         false,
-        |_, _, message| {
+        |domain, _, message| {
             WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // A counted warning is shown too, so a log reader sees it; the end of the run fails on any.
+            eprintln!("warning counted ({}): {message}", domain.unwrap_or("?"));
             WARNED.lock().unwrap().push(message.to_string());
         },
     );

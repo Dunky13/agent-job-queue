@@ -31,8 +31,8 @@ pub enum Request {
 }
 
 /// A launch's options. A normal launch has `--background`, `--setup`, `--open-window` or `--page`, and those are the only ones a
-/// second launch may forward. The rest are hidden options for the captures and the tests (they are not in `USAGE`): they
-/// configure the process that starts the app, so a launch that reaches an app already running is refused when it carries any
+/// second launch may forward. The rest are options for the captures and the tests: they
+/// configure the process that starts the app (the `--debug-*` ones are not in `USAGE`), so a launch that reaches an app already running is refused when it carries any
 /// (`has_test_options`), and a forwarded line that carries one is refused by the running app. A forwarded command line can
 /// therefore never make the running app read a fixture or write a file.
 #[derive(Debug, Default)]
@@ -195,8 +195,9 @@ pub fn activation_of(platform_data: Option<&glib::Variant>) -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
-/// What a request did, in the words the request log prints. `activation` is the launcher's startup id: the window takes it
-/// before it is presented, so the desktop lets it come forward and ends the launch's busy cursor.
+/// What a request did, in the words the request log prints. `activation` is the launcher's startup id, which is only reported:
+/// `GtkApplication` has already given it to the display (`before_emit`, before the signal that brought the request here) and
+/// `present()` uses it, so the window is not given it a second time (a Wayland token is single use).
 pub fn serve(
     shell: &Rc<Shell>,
     request: Request,
@@ -226,7 +227,6 @@ pub fn serve(
         }
     };
     if let Some(id) = activation {
-        shell.window.set_startup_id(id);
         said = format!("{said} (activation {id})");
     }
     shell.window.present();
