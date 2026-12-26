@@ -41,6 +41,12 @@ public static class StrictJson
     }
 }
 
+/// <summary>The wire value of a contract enum: the camelCase name <see cref="StrictEnumConverterFactory"/> reads, so a shell matches Go's own values and not C# names.</summary>
+public static class WireValue
+{
+    public static string Wire<T>(this T value) where T : struct, Enum => JsonNamingPolicy.CamelCase.ConvertName(value.ToString());
+}
+
 /// <summary>Reads an enum from its exact camelCase name. Integers, other cases and unknown names are refused.</summary>
 public sealed class StrictEnumConverterFactory : JsonConverterFactory
 {

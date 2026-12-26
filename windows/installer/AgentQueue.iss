@@ -332,10 +332,23 @@ begin
     RestoreImages;
 end;
 
+// The app writes its own sign-in value when the user turns the switch on (ADR 0015). Uninstall removes it, so Windows does not look for a program that is
+// gone at every sign-in; a value of that name that starts something else is somebody else's and stays.
+procedure RemoveSignInEntry;
+var
+  Command: String;
+begin
+  if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'AgentQueue', Command)
+      and (Pos(Lowercase(ExpandConstant('{app}\')), Lowercase(Command)) > 0) then
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'AgentQueue');
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   // Before the files go, not after: the uninstaller deletes its own file (the sign of a finished uninstall to a script that
   // waits for it) before usPostUninstall runs, so a PATH entry removed there would outlive that sign.
-  if CurUninstallStep = usUninstall then
+  if CurUninstallStep = usUninstall then begin
     RemoveFromPath(ExpandConstant('{app}'));
+    RemoveSignInEntry;
+  end;
 end;

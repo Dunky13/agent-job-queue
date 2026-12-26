@@ -57,8 +57,12 @@ internal sealed class QueuePage : UserControl
     private readonly Border inspectorHost;
     private readonly Grid pane, layout;
     private double narrowBelow = NarrowBelow;
-    private readonly ComboBox limitBox = Ui.Named(new ComboBox { Header = null, MinWidth = 96 }, "Parallel job limit"), modeBox = Ui.Named(new ComboBox { MinWidth = 128 }, "Scheduling mode");
-    private readonly TextBlock limitLabel = Ui.Secondary("Parallel"), modeLabel = Ui.Secondary("Scheduling"), controlsNote = Ui.Secondary("");
+    private readonly ComboBox limitBox = Ui.Named(new ComboBox { Header = null, MinWidth = 96 }, SchedulingWords.PickerLimitName), modeBox = Ui.Named(new ComboBox { MinWidth = 128 }, SchedulingWords.PickerMode);
+    private readonly TextBlock limitLabel = Ui.Secondary(SchedulingWords.PickerLimit), modeLabel = Ui.Secondary(SchedulingWords.PickerMode), controlsNote = Ui.Secondary("");
+    // Go's advice about the limit, in the caution tone with its reason as help, while it is about the limit the queue has now (the Mac's hint beside the picker).
+    private readonly TextBlock adviceHint = Ui.Text("", tone: Ui.ToneCaptionStyle(Tone.Caution));
+    private Advice? advice;
+    private string limitHelpText = "";
     private readonly DropDownButton drainButton = new() { Content = "Drain" };
     private readonly StackPanel drainPanel = Ui.Column(Ui.Space(1));
     private readonly StackPanel controls = Ui.Row(Ui.Space(3));
@@ -97,7 +101,13 @@ internal sealed class QueuePage : UserControl
 
         running.CopySnippet.Click += (_, _) => RequestDesktop("copy the command", d => d.Copy(running.SnippetText));
         refresh = Ui.Named(new Button { Content = "Refresh" }, "Refresh the queue");
-        refresh.Click += (_, _) => Fault.Run(monitor.RefreshAsync);
+        refresh.Click += (_, _) => Fault.Run(async () =>
+        {
+            // The advice is read when the page opens and on Refresh, not with each poll.
+            var reading = ReadAdviceAsync();
+            await monitor.RefreshAsync();
+            await reading;
+        });
         BuildControls();
         connecting.Children.Add(connectingTitle);
         connecting.Children.Add(Ui.Secondary("Use Refresh to reconnect to agent-heavy.", caption: false));
@@ -162,6 +172,7 @@ internal sealed class QueuePage : UserControl
             Loads++;
             UpdateElapsedTimer();
             Apply();
+            Fault.Run(ReadAdviceAsync);
         };
         Unloaded += (_, _) =>
         {
@@ -513,15 +524,17 @@ internal sealed class QueuePage : UserControl
             pendingMode = value;
             Fault.Run(() => ChangeAsync(QueueCommand.Scheduling(value), modeState));
         };
-        ToolTipService.SetToolTip(modeBox, "Fixed runs your parallel limit. Adaptive also starts jobs it knows will fit the spare memory and CPU. Running jobs are never stopped automatically.");
-        AutomationProperties.SetHelpText(modeBox, "Fixed runs your parallel limit. Adaptive also starts jobs it knows will fit the spare memory and CPU. Running jobs are never stopped automatically.");
+        ToolTipService.SetToolTip(modeBox, SchedulingWords.PickerModeHelp);
+        AutomationProperties.SetHelpText(modeBox, SchedulingWords.PickerModeHelp);
         const string DrainHelp = "Hold new jobs back for a while, for example before an update or a restart. Queued and running jobs continue, and intake reopens on its own when the time is up.";
         ToolTipService.SetToolTip(drainButton, DrainHelp);
         AutomationProperties.SetName(drainButton, "Drain queue");
         AutomationProperties.SetHelpText(drainButton, DrainHelp);
         // A flyout with its heading as text, not a disabled menu item, which a screen reader would read as unavailable.
         drainButton.Flyout = new Flyout { Content = drainPanel };
-        foreach (UIElement item in new UIElement[] { limitLabel, limitBox, modeLabel, modeBox, drainButton }) controls.Children.Add(item);
+        adviceHint.Visibility = Visibility.Collapsed;
+        adviceHint.VerticalAlignment = VerticalAlignment.Center;
+        foreach (UIElement item in new UIElement[] { limitLabel, limitBox, adviceHint, modeLabel, modeBox, drainButton }) controls.Children.Add(item);
         controls.VerticalAlignment = VerticalAlignment.Center;
         limitLabel.VerticalAlignment = modeLabel.VerticalAlignment = VerticalAlignment.Center;
         controls.Visibility = Visibility.Collapsed;
@@ -546,6 +559,37 @@ internal sealed class QueuePage : UserControl
     internal (bool Shown, string Text, string Name) NotesButton => (notes.Visibility == Visibility.Visible, notesText.Text, AutomationProperties.GetName(notes));
 
     internal HostMetersView HostMeters => hostMeters;
+
+    internal (bool Shown, string Text, string Name, string Help, string Tip) AdviceHintShown =>
+        (adviceHint.Visibility == Visibility.Visible, adviceHint.Text, AutomationProperties.GetName(adviceHint), AutomationProperties.GetHelpText(limitBox), ToolTipService.GetToolTip(limitBox) as string ?? "");
+
+    // The advice about the limit, read when the page opens and on Refresh. It is a hint: a read that fails leaves the one before, and the System page tells the failure.
+    private async Task ReadAdviceAsync()
+    {
+        try
+        {
+            advice = await monitor.Backend.ReadAdviceAsync(CancellationToken.None);
+        }
+        catch (Exception error) when (error is ClientException or ContractException or IOException or UnauthorizedAccessException)
+        {
+            return;
+        }
+        if (monitor.Latest is { } latest) ShowAdviceHint(latest.Queue.Limit);
+    }
+
+    private void ShowAdviceHint(int? limit)
+    {
+        var shown = SchedulingWords.HintFor(advice, limit);
+        adviceHint.Visibility = shown is null ? Visibility.Collapsed : Visibility.Visible;
+        // The reason is also the limit menu's own help while the hint shows, so a keyboard (its tooltip shows on focus) and a screen reader reach it from the menu.
+        var help = shown is null ? limitHelpText : limitHelpText + " " + shown.Reason;
+        ToolTipService.SetToolTip(limitBox, help);
+        AutomationProperties.SetHelpText(limitBox, help);
+        if (shown is null) return;
+        adviceHint.Text = shown.Hint;
+        ToolTipService.SetToolTip(adviceHint, shown.Reason);
+        AutomationProperties.SetName(adviceHint, Words.Fill(SchedulingWords.PickerHint, shown.Hint, shown.Reason));
+    }
 
     private void ApplyControls(Snapshot snapshot, bool enabled)
     {
@@ -572,10 +616,8 @@ internal sealed class QueuePage : UserControl
             var shownLimit = pendingLimit ?? snapshot.Queue.Limit ?? 1;
             limitBox.SelectedItem = limitBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is int v && v == shownLimit);
             limitBox.IsEnabled = enabled && actions.Limit.Enabled;
-            var range = limit.Count > 0 ? $", {limit[0].Value} to {limit[^1].Value}" : "";
-            var limitHelp = $"How many jobs run at a time{range}. Lowering the limit lets active jobs finish.";
-            ToolTipService.SetToolTip(limitBox, limitHelp);
-            AutomationProperties.SetHelpText(limitBox, limitHelp);
+            limitHelpText = SchedulingWords.LimitHelp(limit);
+            ShowAdviceHint(snapshot.Queue.Limit);
 
             var showMode = snapshot.Scheduler is not null;
             modeLabel.Visibility = modeBox.Visibility = showMode ? Visibility.Visible : Visibility.Collapsed;
@@ -590,7 +632,7 @@ internal sealed class QueuePage : UserControl
                     foreach (var choice in modes) modeBox.Items.Add(new ComboBoxItem { Content = choice.Label, Tag = choice.Value, IsEnabled = choice.Enabled });
                     modeKey = modeChoices;
                 }
-                var reported = snapshot.Scheduler!.Mode.ToString().ToLowerInvariant();
+                var reported = snapshot.Scheduler!.Mode.Wire();
                 if (pendingMode == reported || monitor.Error is not null) pendingMode = null;
                 var shownMode = pendingMode ?? reported;
                 modeBox.SelectedItem = modeBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is string v && v == shownMode);

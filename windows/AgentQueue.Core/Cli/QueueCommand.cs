@@ -1,3 +1,5 @@
+using AgentQueue.Core.Contract;
+
 namespace AgentQueue.Core.Cli;
 
 public enum Controller { Heavy, Remote }
@@ -21,6 +23,8 @@ public sealed record QueueCommand
     public static QueueCommand Status { get; } = new() { Arguments = ["status", "--json"], Timeout = TimeSpan.FromSeconds(8) };
     /// <summary>The queue-length advice, a read like the status.</summary>
     public static QueueCommand Advice { get; } = new() { Arguments = ["advice", "--json"], Timeout = TimeSpan.FromSeconds(8) };
+    /// <summary>The headroom and the range Go accepts for it, a read like the status. <c>settings get</c> prints JSON without a flag.</summary>
+    public static QueueCommand SettingsGet { get; } = new() { Arguments = ["settings", "get"], Timeout = TimeSpan.FromSeconds(8) };
     public static QueueCommand Version { get; } = new() { Arguments = ["version", "--json"] };
     /// <summary>The operator's Stop draining: it keeps the queue paused and answers with the sentence to show.</summary>
     public static QueueCommand UndrainKeepPaused { get; } = new() { Arguments = ["undrain", "--keep-paused", "--json"] };
@@ -43,6 +47,12 @@ public sealed record QueueCommand
     public static QueueCommand Drain(int minutes) => new() { Arguments = ["drain", "--for", $"{minutes.ToString(System.Globalization.CultureInfo.InvariantCulture)}m", "--json"] };
 
     public static QueueCommand Limit(int limit) => new() { Arguments = ["limit", limit.ToString(System.Globalization.CultureInfo.InvariantCulture), "--json"] };
+
+    /// <summary>One headroom, saved: <c>settings set headroom.memory|headroom.cpu PERCENT</c>, answering with the sentence to show.</summary>
+    public static QueueCommand Headroom(HeadroomKey key, int percent) => new()
+    {
+        Arguments = ["settings", "set", key == HeadroomKey.Memory ? "headroom.memory" : "headroom.cpu", percent.ToString(System.Globalization.CultureInfo.InvariantCulture), "--json"],
+    };
 
     public static QueueCommand Scheduling(string mode) => new() { Arguments = ["scheduling", mode, "--json"] };
 }
