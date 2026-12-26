@@ -591,6 +591,7 @@ fn the_agents_copy_is_the_shared_copy() {
             "{text}"
         );
     }
+}
 
 /// The commands keep the names the Mac's main menu gives them (`QueueAppAction`, `makeMainMenu`), and the keys are Ctrl for
 /// Command.
