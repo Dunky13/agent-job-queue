@@ -601,7 +601,14 @@ function Start-Launch([string[]]$Arguments) {
 }
 
 function Wait-Exit($Launch, [string]$What) {
-  if (-not $Launch.WaitForExit(60000)) { Stop-Process -Id $Launch.Id -Force; throw "$What did not end within 60 seconds." }
+  if (-not $Launch.WaitForExit(20000)) {
+    # A launch that cannot finish says why in a message box and waits for it to be closed: name the message in the failure.
+    $why = try { (Read-Uia $Launch.Id 'Dialog').text } catch { "no message box ($($_.Exception.Message))" }
+    $crash = Join-Path $env:LOCALAPPDATA 'AgentQueue\app\crash.log'
+    if (Test-Path $crash) { $why += "; crash.log: $(Get-Content -Raw $crash)" }
+    if (-not $Launch.HasExited) { Stop-Process -Id $Launch.Id -Force }
+    throw "$What did not end within 20 seconds: $why"
+  }
   return $Launch.ExitCode
 }
 
