@@ -44,7 +44,6 @@ type Controller struct {
 	hostMu        sync.Mutex
 	sampling      bool
 	latest        hostSample
-	latestAt      float64 // the steady clock when latest was taken
 	hasSample     bool
 	brakeClock    *clockPair // the steady and wall time of the last sample the brake saw
 	recoveryUntil time.Time
@@ -117,22 +116,13 @@ type brakeState struct {
 	reason  string
 }
 
-// hostMinAge is how young the latest host sample may be for another to be skipped.
-// The sampler goroutine and each tick both ask for a sample, so admission decides
-// by a host no older than this, and two samples reach the brake at least this far
-// apart, which keeps the rates over an interval meaningful. Tests shorten it.
-var hostMinAge = 500 * time.Millisecond
-
-// sampleHost takes one host sample and shows it to the swap brake, unless one
-// younger than minAge is on record.
-func (c *Controller) sampleHost(minAge time.Duration) {
+// sampleHost takes one host sample and shows it to the swap brake. Only the
+// sampling goroutine does this in a running controller, on its fixed cadence,
+// so the brake sees one sample per controllerInterval whatever the ticks do.
+func (c *Controller) sampleHost() {
 	c.hostMu.Lock()
-	if minAge > 0 && c.hasSample && c.sampler.clock()-c.latestAt < minAge.Seconds() {
-		c.hostMu.Unlock()
-		return
-	}
 	host, e := c.sampler.Host()
-	c.latestAt, c.hasSample = c.sampler.clock(), true
+	c.hasSample = true
 	if e == nil && !validHost(host) {
 		e = fmt.Errorf("Invalid host resource observations")
 	}
@@ -156,21 +146,34 @@ func (c *Controller) sampleHost(minAge time.Duration) {
 	}
 }
 
-// latestHost is the host sample a tick decides by: one taken now, unless the
-// sampling goroutine took one less than hostMinAge ago.
+// latestHost is the host a tick decides by. With the sampling goroutine running
+// that is its latest sample for the rates and the CPU, with the memory and the
+// pressure read now (Memory), so a memory change since that sample is seen. The
+// read feeds nothing to the brake and does not move the rate baseline. Without
+// the goroutine (once mode, before the first sample) the tick takes its own sample.
 func (c *Controller) latestHost() (Object, error) {
 	c.hostMu.Lock()
-	minAge := time.Duration(0)
-	if c.sampling {
-		minAge = hostMinAge
+	if !c.sampling || !c.hasSample {
+		c.hostMu.Unlock()
+		c.sampleHost()
+		c.hostMu.Lock()
+		defer c.hostMu.Unlock()
+		return c.latest.host, c.latest.err
 	}
-	c.hostMu.Unlock()
-	done := c.timed("host sample")
-	c.sampleHost(minAge)
-	done()
-	c.hostMu.Lock()
 	defer c.hostMu.Unlock()
-	return c.latest.host, c.latest.err
+	if c.latest.err != nil {
+		return nil, c.latest.err
+	}
+	available, pressure, e := c.sampler.Memory()
+	if e != nil {
+		return nil, e
+	}
+	if pressure != "normal" {
+		c.recoveryUntil = time.Now().Add(time.Duration(resourceRecoverySeconds * float64(time.Second)))
+	}
+	host := maps.Clone(c.latest.host)
+	host["availableMemoryBytes"], host["memoryPressure"] = available, pressure
+	return host, nil
 }
 
 // brakeSnapshot is the brake for one tick. A brake whose last sample is older
@@ -193,17 +196,22 @@ func (c *Controller) recoveryDeadline() time.Time {
 
 // RunHostSampler samples the host every interval until ctx ends.
 func (c *Controller) RunHostSampler(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	c.runHostSampler(ctx, ticker.C)
+}
+
+// runHostSampler takes a sample at the start and after every beat.
+func (c *Controller) runHostSampler(ctx context.Context, beats <-chan time.Time) {
 	c.hostMu.Lock()
 	c.sampling = true
 	c.hostMu.Unlock()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
 	for {
-		c.sampleHost(hostMinAge)
+		c.sampleHost()
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-beats:
 		}
 	}
 }

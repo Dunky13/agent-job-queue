@@ -2,10 +2,12 @@ package backend
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -339,48 +341,127 @@ func TestSchedulerOnceFailsWhenTheTickIsSkipped(t *testing.T) {
 	}
 }
 
-// Admission decides by a host no older than a change it should see. The sampler
-// goroutine took its sample before the host lost its memory; the tick must not
-// decide by that one. (With the default bound a sample younger than hostMinAge is
-// reused, which keeps the brake's samples that far apart.)
-func TestTickTakesItsOwnHostSampleWhenTheLatestIsOlderThanTheBound(t *testing.T) {
-	shortened := hostMinAge
-	t.Cleanup(func() { hostMinAge = shortened })
+// fakeClock is a monotone clock the test advances. It is atomic: the host sampler
+// goroutine reads it too.
+type fakeClock struct{ bits atomic.Uint64 }
+
+func newFakeClock(start float64) *fakeClock {
+	c := &fakeClock{}
+	c.bits.Store(math.Float64bits(start))
+	return c
+}
+func (c *fakeClock) now() float64 { return math.Float64frombits(c.bits.Load()) }
+func (c *fakeClock) advance(seconds float64) {
+	for {
+		old := c.bits.Load()
+		if c.bits.CompareAndSwap(old, math.Float64bits(math.Float64frombits(old)+seconds)) {
+			return
+		}
+	}
+}
+
+// drivenSampler runs the controller's host sampler on beats the test sends, one
+// sample for each, with a clock the test advances; the wall clock follows the
+// steady one from five seconds ago, so a sample is fresh whatever the platform's
+// clock resolution. beat advances the clock, sends the beat and waits for the sample.
+type drivenSampler struct {
+	clock    *fakeClock
+	beats    chan time.Time
+	samples  chan struct{}
+	finished chan struct{}
+	stop     context.CancelFunc
+}
+
+func startDrivenSampler(t *testing.T, c *Controller, released bool) *drivenSampler {
+	t.Helper()
+	d := &drivenSampler{clock: newFakeClock(1000), beats: make(chan time.Time), samples: make(chan struct{}, 64), finished: make(chan struct{})}
+	wall := resourceNow() - 5
+	c.sampler.clock = d.clock.now
+	c.sampler.wallClock = func() float64 { return wall + d.clock.now() - 1000 }
+	if released {
+		releaseBrake(t, c)
+	}
+	c.onHostSample = func() { d.samples <- struct{}{} }
+	ctx, stop := context.WithCancel(context.Background())
+	d.stop = stop
+	go func() { defer close(d.finished); c.runHostSampler(ctx, d.beats) }()
+	t.Cleanup(func() { stop(); <-d.finished })
+	d.wait(t)
+	return d
+}
+
+func (d *drivenSampler) wait(t *testing.T) {
+	t.Helper()
+	select {
+	case <-d.samples:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the host sampler did not take the sample it was beaten for")
+	}
+}
+
+func (d *drivenSampler) beat(t *testing.T, seconds float64) {
+	t.Helper()
+	d.clock.advance(seconds)
+	d.beats <- time.Time{}
+	d.wait(t)
+}
+
+// Admission sees a memory change made after the sampler's last sample, without
+// waiting for another: the tick reads the memory itself.
+func TestAdmissionSeesMemoryChangedAfterTheLastHostSample(t *testing.T) {
 	f := newHeadroomFixture(t)
 	f.job(t, true)
 	backend := f.controller.sampler.backend.(*fakeResourceBackend)
 	n := 0
 	backend.onHost = func() { n++; backend.raw["cpuTicks"] = []any{110 + 10*n, 100, 290 + 90*n, 100} }
-	releaseBrake(t, f.controller)
-	samples := make(chan struct{}, 8)
-	f.controller.onHostSample = func() { samples <- struct{}{} }
-	hostMinAge = time.Nanosecond
-	ctx, stop := context.WithCancel(context.Background())
-	sampled := make(chan struct{})
-	// One sample at the start, the next an hour away: the sampler is idle after it.
-	go func() { defer close(sampled); f.controller.RunHostSampler(ctx, time.Hour) }()
-	defer func() { stop(); <-sampled }()
-	select {
-	case <-samples:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the host sampler never took a sample")
-	}
-	// The host loses its memory after that sample.
+	d := startDrivenSampler(t, f.controller, true)
+	d.beat(t, 0.01) // the second sample, so the interval is complete
+	// The host loses its memory after the last sample, and the sampler stays quiet.
+	backend.onHost = nil
 	backend.raw["availableMemoryBytes"] = int64(GiB)
 	if _, e := f.controller.Tick(); e != nil {
 		t.Fatal(e)
 	}
 	if got := f.starts(t); len(got) != 0 {
-		t.Fatalf("a job was admitted on a host sample older than the memory it lost: %v", got)
+		t.Fatalf("a job was admitted on the memory the host had before the last sample: %v", got)
 	}
-	// A sample younger than the bound is the one the tick decides by.
-	hostMinAge = time.Hour
-	taken := n
+	// With the memory back, the same sampler sample admits it: the first
+	// decision was refused for the memory, not for an incomplete host.
+	backend.raw["availableMemoryBytes"] = int64(12 * GiB)
+	expireGrants(t, f.g)
 	if _, e := f.controller.Tick(); e != nil {
 		t.Fatal(e)
 	}
-	if n != taken {
-		t.Fatalf("a tick took %d more host samples with one younger than the bound on record", n-taken)
+	if got := f.starts(t); len(got) != 1 {
+		t.Fatalf("the job was not admitted with the memory back: %v", got)
+	}
+}
+
+// The brake is fed by the sampler alone, on the sampler's cadence: ticks, however
+// many and whenever they run, add no sample and move no interval.
+func TestBrakeSamplesAreExactlyTheSamplersAndSpacedAsItsBeats(t *testing.T) {
+	f := newHeadroomFixture(t)
+	f.job(t, true)
+	d := startDrivenSampler(t, f.controller, false)
+	const beats, ticksBetween = 5, 3
+	for i := 0; i < beats; i++ {
+		d.beat(t, 2)
+		for j := 0; j < ticksBetween; j++ {
+			if _, e := f.controller.Tick(); e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
+	f.controller.hostMu.Lock()
+	samples := append([]swapSample(nil), f.controller.brake.history...)
+	f.controller.hostMu.Unlock()
+	if len(samples) != beats+1 {
+		t.Fatalf("the brake saw %d samples after %d beats and %d ticks, want %d", len(samples), beats, beats*ticksBetween, beats+1)
+	}
+	for i := 1; i < len(samples); i++ {
+		if gap := samples[i].at - samples[i-1].at; gap != 2 {
+			t.Fatalf("brake samples %d and %d are %v s apart, the sampler's beats are 2 s", i-1, i, gap)
+		}
 	}
 }
 

@@ -108,11 +108,6 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 		releaseBrake(t, controller)
 	}
 	run := &acceptanceController{backend: backend, controller: controller, stop: make(chan struct{}), done: make(chan struct{})}
-	// A tick decides by a host sampled a moment ago at most, so a change the test
-	// makes to the host is seen by the next job it queues, without waiting for a sample.
-	shortened := hostMinAge
-	hostMinAge = time.Millisecond
-	t.Cleanup(func() { hostMinAge = shortened })
 	// The host is sampled on its own schedule, as the running controller does.
 	samplerContext, stopSampler := context.WithCancel(context.Background())
 	sampled := make(chan struct{})
