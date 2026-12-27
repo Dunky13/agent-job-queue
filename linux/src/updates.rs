@@ -26,6 +26,8 @@ pub mod copy {
     pub const UNTRACKED_BUILD: &str = "{} · untracked build";
     /// The Mac's third part marks a build its metadata could not confirm; there is none here, so it is empty.
     pub const BUILD: &str = "{} · build {}{}";
+    /// The Mac marks a build its metadata cannot confirm as published (`" (untracked)"`).
+    pub const UNTRACKED_SUFFIX: &str = " (untracked)";
     pub const NO_PUBLISHED_BUILD: &str = "This installation has no published build number.";
     pub const UPDATES: &str = "Updates";
     pub const UNTRACKED_REASON: &str =
@@ -43,7 +45,7 @@ pub mod copy {
     pub const READING: &str = "Reading the version…";
     pub const FAILED: &str = "Could not check for updates. {}";
     pub const AUTOMATIC: &str = "Check for updates automatically";
-    pub const AUTOMATIC_NOTE: &str = "Once a day, Agent Queue reads its signed update feed from dunky13.github.io and tells you when a newer build exists. Nothing about you or your queue is sent, and nothing is downloaded or installed.";
+    pub const AUTOMATIC_NOTE: &str = "Once a day, Agent Queue reads its signed update feed from dunky13.github.io and tells you when a newer build exists. The request shows your internet address and this build's number, and carries no identifier, profile or queue data. Nothing is downloaded or installed.";
     pub const SAVE_FAILED: &str = "Could not save this choice. {}";
     pub const UNEXPECTED: &str =
         "The update check returned an answer this app does not understand.";
@@ -112,7 +114,8 @@ pub fn parse(bytes: &[u8]) -> Result<Report, ClientError> {
         && report.schema_version == 1
         && report.version.as_deref().is_none_or(|v| plain(v, 80))
         && match (report.state, report.build, report.latest.as_ref()) {
-            (Kind::Untracked, None, None) => true,
+            // A build with no number, or a pull-request or local build, which has a number but was never published.
+            (Kind::Untracked, build, None) => build.is_none_or(|b| b > 0),
             (Kind::Unchecked, Some(b), None) => b > 0,
             (Kind::Current, Some(b), Some(l)) => b > 0 && l.build <= b,
             (Kind::Available, Some(b), Some(l)) => b > 0 && l.build > b,
@@ -125,11 +128,19 @@ pub fn parse(bytes: &[u8]) -> Result<Report, ClientError> {
     }
 }
 
-/// "0.1.0 · build 6", "0.1.0 · untracked build" or "Unknown version · build 6": the Mac's `displayVersion`.
-pub fn display(version: Option<&str>, build: Option<u32>) -> String {
+/// "0.1.0 · build 6", "0.1.0 · build 6 (untracked)", "0.1.0 · untracked build" or "Unknown version · build 6": the Mac's
+/// `displayVersion`. `published` is false for a build Go says is untracked.
+pub fn display(version: Option<&str>, build: Option<u32>, published: bool) -> String {
     let label = version.unwrap_or(copy::UNKNOWN_VERSION).to_string();
     match build {
-        Some(build) => crate::words::fill(copy::BUILD, &[label, build.to_string(), String::new()]),
+        Some(build) => {
+            let mark = if published {
+                ""
+            } else {
+                copy::UNTRACKED_SUFFIX
+            };
+            crate::words::fill(copy::BUILD, &[label, build.to_string(), mark.to_string()])
+        }
         None => crate::words::fill(copy::UNTRACKED_BUILD, &[label]),
     }
 }
@@ -175,7 +186,7 @@ pub fn after_scheduled_check(report: &Report, preference: &mut Preference) -> Ou
             Outcome::Send(NotificationText {
                 title: crate::words::fill(
                     copy::AVAILABLE_TITLE,
-                    &[display(Some(&latest.version), Some(latest.build))],
+                    &[display(Some(&latest.version), Some(latest.build), true)],
                 ),
                 body: copy::NOTIFICATION_BODY.to_string(),
             })
@@ -183,6 +194,12 @@ pub fn after_scheduled_check(report: &Report, preference: &mut Preference) -> Ou
         (Kind::Current, _) => Outcome::Withdraw,
         _ => Outcome::Nothing,
     }
+}
+
+/// A button press that finds the build current takes back a notification still showing, whatever the switch says now. It never
+/// sends one: the person is looking at the answer.
+pub fn after_button_check(report: &Report) -> Option<Outcome> {
+    (report.state == Kind::Current).then_some(Outcome::Withdraw)
 }
 
 /// The preference file: `$XDG_STATE_HOME/agent-queue/updates.json` (a record of what this app did, not a setting another tool
@@ -202,50 +219,60 @@ impl Store {
     }
 
     pub fn for_this_user() -> Self {
-        Self::at(
-            gtk::glib::user_state_dir()
-                .join("agent-queue")
-                .join("updates.json"),
-        )
+        let state = state_home(std::env::var_os("XDG_STATE_HOME"), &gtk::glib::home_dir());
+        Self::at(state.join("agent-queue").join("updates.json"))
     }
 
-    /// Fail closed: a missing, unreadable or unrecognised file is the default, which checks nothing.
+    /// Fail closed: a missing, unreadable, oversize or unrecognised file is the default, which checks nothing.
     pub fn load(&self) -> Preference {
         self.path
             .as_ref()
-            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|path| read_bounded(path, STATE_FILE_LIMIT))
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
     }
 
+    /// Written the way the login entry is (`autostart::write_atomically`): a private temporary file that cannot be a link, synced,
+    /// renamed over the old one, and the directory synced.
     pub fn save(&self, preference: &Preference) -> Result<(), String> {
-        use std::io::Write;
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         let Some(path) = &self.path else {
             return Ok(());
         };
-        let text = |e: std::io::Error| e.to_string();
-        if let Some(parent) = path.parent() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)
-                .map_err(text)?;
-        }
-        let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
         let body = serde_json::to_vec(preference).map_err(|e| e.to_string())?;
-        let written = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&temporary)
-            .and_then(|mut file| file.write_all(&body).and_then(|()| file.sync_all()))
-            .and_then(|()| std::fs::rename(&temporary, path));
-        if written.is_err() {
-            let _ = std::fs::remove_file(&temporary);
+        let directory = path.parent().ok_or("the state file has no directory")?;
+        crate::autostart::write_atomically(directory, path, &body).map_err(|e| e.to_string())
+    }
+}
+
+/// The preference file is a few dozen bytes; more than this is not ours.
+const STATE_FILE_LIMIT: u64 = 4096;
+
+fn read_bounded(path: &std::path::Path, limit: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+/// `$XDG_STATE_HOME`, or `~/.local/state`. As the specification says and Go's `paths` does (`xdgDirectory`), a value that is not an
+/// absolute, clean path is invalid and ignored: GLib would use a relative one.
+pub fn state_home(variable: Option<std::ffi::OsString>, home: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+    match variable.map(PathBuf::from) {
+        Some(dir)
+            if dir.is_absolute()
+                && dir.components().collect::<PathBuf>() == dir
+                && !dir
+                    .components()
+                    .any(|c| matches!(c, Component::ParentDir | Component::CurDir)) =>
+        {
+            dir
         }
-        written.map_err(text)
+        _ => home.join(".local/state"),
     }
 }
 
@@ -295,7 +322,12 @@ impl State {
     pub fn view(&self) -> View<'_> {
         View {
             installed: self.installed.as_ref(),
-            checked: self.checked.as_ref(),
+            // A check made before a package upgrade says nothing of the build installed now.
+            checked: self.checked.as_ref().filter(|checked| {
+                self.installed
+                    .as_ref()
+                    .is_none_or(|installed| installed.build == checked.build)
+            }),
             busy: self.busy,
             error: self.error.as_deref(),
             error_event: self.error_event,
@@ -461,7 +493,11 @@ impl Updates {
         // The version comes from the newest reading: the feed's answer also carries this build's own version and number.
         let known = view.checked.or(view.installed);
         let text = match known {
-            Some(report) => display(report.version.as_deref(), report.build),
+            Some(report) => display(
+                report.version.as_deref(),
+                report.build,
+                report.state != Kind::Untracked,
+            ),
             None => copy::READING.to_string(),
         };
         self.version.set_subtitle(&text);
@@ -484,7 +520,7 @@ impl Updates {
         let line = available.map(|latest| {
             crate::words::fill(
                 copy::AVAILABLE_LINE,
-                &[display(Some(&latest.version), Some(latest.build))],
+                &[display(Some(&latest.version), Some(latest.build), true)],
             )
         });
         self.available
@@ -595,6 +631,12 @@ mod tests {
         assert!(parse(&report("current", "9", LATEST7)).is_ok());
         assert!(parse(&report("unchecked", "6", "null")).is_ok());
         assert!(
+            parse(&report("untracked", "6", "null")).is_ok(),
+            "an unpublished build keeps its number"
+        );
+        assert!(parse(&report("untracked", "0", "null")).is_err());
+        assert!(parse(&report("untracked", "6", LATEST7)).is_err());
+        assert!(
             parse(br#"{"schemaVersion":1,"state":"untracked","version":null,"build":null,"latest":null}"#).is_ok()
         );
         for (name, bad) in [
@@ -640,9 +682,17 @@ mod tests {
 
     #[test]
     fn the_version_reads_as_the_macs_display() {
-        assert_eq!(display(Some("0.1.0"), Some(6)), "0.1.0 · build 6");
-        assert_eq!(display(Some("0.1.0"), None), "0.1.0 · untracked build");
-        assert_eq!(display(None, Some(6)), "Unknown version · build 6");
+        assert_eq!(display(Some("0.1.0"), Some(6), true), "0.1.0 · build 6");
+        assert_eq!(
+            display(Some("0.1.0"), Some(6), false),
+            "0.1.0 · build 6 (untracked)",
+            "a pull-request build has a number and is not published"
+        );
+        assert_eq!(
+            display(Some("0.1.0"), None, false),
+            "0.1.0 · untracked build"
+        );
+        assert_eq!(display(None, Some(6), true), "Unknown version · build 6");
     }
 
     #[test]
@@ -740,6 +790,87 @@ mod tests {
         }
         assert!(Store::none().save(&saved).is_ok());
         assert_eq!(Store::none().load(), Preference::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_button_press_takes_back_the_notification_but_never_sends_one() {
+        let available = parse(&report("available", "6", LATEST7)).unwrap();
+        let current = parse(&report("current", "7", LATEST7)).unwrap();
+        assert_eq!(after_button_check(&available), None);
+        assert_eq!(after_button_check(&current), Some(Outcome::Withdraw));
+    }
+
+    #[test]
+    fn a_check_from_before_an_upgrade_does_not_describe_the_build_installed_now() {
+        let mut state = State::default();
+        state.apply_read(parse(&report("available", "6", LATEST7)).unwrap());
+        assert!(state.view().checked.is_some());
+        // The package manager upgraded to build 7 while the app ran: the next read of the installed side says so.
+        state.installed = Some(parse(&report("unchecked", "7", "null")).unwrap());
+        assert!(state.view().checked.is_none(), "the old check is dropped");
+        assert_eq!(state.view().installed.unwrap().build, Some(7));
+    }
+
+    #[test]
+    fn the_state_directory_follows_the_specification_as_gos_paths_does() {
+        use std::ffi::OsString;
+        let home = std::path::Path::new("/srv/queue-account");
+        let state = |value: Option<&str>| state_home(value.map(OsString::from), home);
+        assert_eq!(
+            state(None),
+            PathBuf::from("/srv/queue-account/.local/state")
+        );
+        assert_eq!(state(Some("/var/state")), PathBuf::from("/var/state"));
+        // A relative or unclean value is invalid and ignored (Go: `filepath.IsAbs(value) && filepath.Clean(value) == value`).
+        for bad in [
+            "",
+            "state",
+            "./state",
+            "/var/state/",
+            "/var//state",
+            "/var/./state",
+            "/var/../state",
+        ] {
+            assert_eq!(
+                state(Some(bad)),
+                PathBuf::from("/srv/queue-account/.local/state"),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_state_file_bigger_than_ours_is_not_ours_and_a_link_at_the_target_is_replaced() {
+        let dir =
+            std::env::temp_dir().join(format!("agent-queue-updates-edge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("updates.json");
+        let store = Store::at(path.clone());
+        let on = format!(r#"{{"automatic":true,"x":"{}"}}"#, "a".repeat(5000));
+        std::fs::write(&path, on).unwrap();
+        assert!(!store.load().automatic);
+        std::fs::write(&path, r#"{"automatic":true}"#).unwrap();
+        assert!(store.load().automatic, "a small file is read");
+        // A link planted at the target is replaced, not followed.
+        let other = dir.join("other");
+        std::fs::write(&other, "mine").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        store
+            .save(&Preference {
+                automatic: true,
+                ..Preference::default()
+            })
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "mine");
+        assert!(
+            !std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(store.load().automatic);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

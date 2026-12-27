@@ -635,6 +635,7 @@ fn the_about_copy_is_the_shared_copy() {
         (shown::UNKNOWN_VERSION, "unknownVersion"),
         (shown::UNTRACKED_BUILD, "untrackedBuild"),
         (shown::BUILD, "build"),
+        (shown::UNTRACKED_SUFFIX, "untrackedSuffix"),
         (shown::NO_PUBLISHED_BUILD, "noBuildNumber"),
         (shown::UPDATES, "updates"),
         (shown::UNTRACKED_REASON, "untrackedReason"),

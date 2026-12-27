@@ -120,6 +120,7 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     capture updates-current-wide 1400x800 "$appearance" --fixture "$linux_status" --updates "$fixtures/update-check-current-linux.json" --page "About and updates"
     capture updates-installed-wide 1400x800 "$appearance" --fixture "$linux_status" --updates "$fixtures/update-check-installed-linux.json" --page "About and updates"
     capture updates-untracked-wide 1400x800 "$appearance" --fixture "$linux_status" --updates "$fixtures/update-check-untracked-linux.json" --page "About and updates"
+    capture updates-untracked-build-wide 1400x800 "$appearance" --fixture "$linux_status" --updates "$fixtures/update-check-untracked-build-linux.json" --page "About and updates"
     capture updates-before-wide 1400x800 "$appearance" --fixture "$linux_status" --page "About and updates" --debug-placeholder yes
     capture updates-before-narrow 500x700 "$appearance" --fixture "$linux_status" --page "About and updates" --debug-placeholder yes
   done

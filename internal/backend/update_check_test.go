@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 var updateTestPublic, updateTestPrivate = func() (ed25519.PublicKey, ed25519.PrivateKey) {
@@ -87,6 +88,7 @@ func TestUpdateFeedIsTrustedOnlyWhenSigned(t *testing.T) {
 		"two items": func(f string) string {
 			return strings.Replace(f, "</channel>", "<item>"+strings.SplitN(strings.SplitN(f, "<item>", 2)[1], "</item>", 2)[0]+"</item></channel>", 1)
 		},
+		"wrong root":      func(f string) string { return strings.ReplaceAll(f, "rss", "feed") },
 		"no item":         func(f string) string { return strings.SplitN(f, "<item>", 2)[0] + "</channel></rss>\n" },
 		"build zero":      func(f string) string { return strings.Replace(f, "<sparkle:version>7<", "<sparkle:version>0<", 1) },
 		"build as text":   func(f string) string { return strings.Replace(f, "<sparkle:version>7<", "<sparkle:version>seven<", 1) },
@@ -108,27 +110,33 @@ func TestUpdateCheckDecidesByBuildNumber(t *testing.T) {
 		build int
 		state string
 	}{{6, "available"}, {7, "current"}, {9, "current"}} {
-		report, err := updateCheckReport("0.1.0", c.build, fetch)
+		report, err := updateCheckReport("0.1.0", c.build, true, fetch)
 		if err != nil || report["state"] != c.state || report["build"] != c.build {
 			t.Errorf("build %d: %v, %v", c.build, report, err)
 		}
 	}
 	// An untracked build compares nothing and never fetches; --installed never fetches either.
-	report, err := updateCheckReport("", 0, func() ([]byte, error) { t.Error("an untracked build fetched"); return nil, nil })
+	report, err := updateCheckReport("", 0, true, func() ([]byte, error) { t.Error("an untracked build fetched"); return nil, nil })
 	if err != nil || report["state"] != "untracked" || report["build"] != nil || report["version"] != nil || report["latest"] != nil {
 		t.Errorf("untracked = %v, %v", report, err)
 	}
-	report, err = updateCheckReport("0.1.0", 6, nil)
+	report, err = updateCheckReport("0.1.0", 6, true, nil)
 	if err != nil || report["state"] != "unchecked" || report["latest"] != nil || report["version"] != "0.1.0" {
 		t.Errorf("installed only = %v, %v", report, err)
 	}
+	// A pull-request or local build has a number (the restart gate needs it) but was not published: it is untracked, keeps its
+	// number for display, and never fetches, as on the Mac.
+	report, err = updateCheckReport("0.1.0", 6, false, func() ([]byte, error) { t.Error("an unpublished build fetched"); return nil, nil })
+	if err != nil || report["state"] != "untracked" || report["build"] != 6 || report["latest"] != nil {
+		t.Errorf("unpublished = %v, %v", report, err)
+	}
 	// A version that is not one is no version; the build number is the identity.
-	if report, _ := updateCheckReport("not a version", 6, nil); report["version"] != nil {
+	if report, _ := updateCheckReport("not a version", 6, true, nil); report["version"] != nil {
 		t.Errorf("version = %v", report["version"])
 	}
 	// Fail closed: a bad feed or a failed read is an error, never a state.
 	for _, bad := range [][]byte{[]byte(`{}`), bytes.Replace(body, []byte("0.1.0"), []byte("9.9.9"), 1)} {
-		if report, err := updateCheckReport("0.1.0", 6, func() ([]byte, error) { return bad, nil }); err == nil || report != nil {
+		if report, err := updateCheckReport("0.1.0", 6, true, func() ([]byte, error) { return bad, nil }); err == nil || report != nil {
 			t.Errorf("a bad feed gave %v", report)
 		}
 	}
@@ -146,7 +154,10 @@ func TestUpdateCheckReadsOnlyTheFeedAndSendsNothingElse(t *testing.T) {
 	}))
 	defer server.Close()
 	defer func(url string, client *http.Client) { updateFeedURL, updateFeedClient = url, client }(updateFeedURL, updateFeedClient)
-	updateFeedURL, updateFeedClient = server.URL+"/latest.json", server.Client()
+	// The real redirect rules and timeout, with this server's certificate trusted.
+	client := server.Client()
+	client.CheckRedirect, client.Timeout = updateFeedClient.CheckRedirect, updateFeedClient.Timeout
+	updateFeedURL, updateFeedClient = server.URL+"/appcast.xml", client
 
 	got, err := fetchUpdateFeed(6)
 	if err != nil || !bytes.Equal(got, body) {
@@ -175,16 +186,18 @@ func TestUpdateCheckContractGolden(t *testing.T) {
 	useUpdateTestKey(t)
 	body := updateTestFeed(t, nil)
 	for name, c := range map[string]struct {
-		version string
-		build   int
-		fetch   func() ([]byte, error)
+		version   string
+		build     int
+		published bool
+		fetch     func() ([]byte, error)
 	}{
-		"update-check-available-linux.json": {"0.1.0", 6, func() ([]byte, error) { return body, nil }},
-		"update-check-current-linux.json":   {"0.1.0", 7, func() ([]byte, error) { return body, nil }},
-		"update-check-installed-linux.json": {"0.1.0", 6, nil},
-		"update-check-untracked-linux.json": {"", 0, nil},
+		"update-check-available-linux.json":       {"0.1.0", 6, true, func() ([]byte, error) { return body, nil }},
+		"update-check-current-linux.json":         {"0.1.0", 7, true, func() ([]byte, error) { return body, nil }},
+		"update-check-installed-linux.json":       {"0.1.0", 6, true, nil},
+		"update-check-untracked-linux.json":       {"", 0, false, nil},
+		"update-check-untracked-build-linux.json": {"0.1.0", 6, false, nil},
 	} {
-		report, err := updateCheckReport(c.version, c.build, c.fetch)
+		report, err := updateCheckReport(c.version, c.build, c.published, c.fetch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,5 +216,83 @@ func TestUpdateCheckContractGolden(t *testing.T) {
 		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, encoded) {
 			t.Errorf("%s is stale (%v). Regenerate it with: go test -p 2 ./internal/backend -run '^TestUpdateCheckContractGolden$' -update", path, err)
 		}
+	}
+}
+
+// The feed Sparkle really published, byte for byte (internal/backend/testdata/appcast.live.xml, fetched from the live site): it carries
+// the sign-warning comment, `standalone="yes"` and the expanded enclosure that Sparkle's own signing writes, none of which the
+// rendered template in internal/pages has. It verifies with the real key, and a change of one byte anywhere is refused.
+func TestUpdateFeedAcceptsSparklesOwnSignedOutput(t *testing.T) {
+	live, err := os.ReadFile("testdata/appcast.live.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := base64.StdEncoding.DecodeString(UpdatePublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	feed, err := ValidateUpdateFeed(key, live)
+	if err != nil || feed.Build != 840 || feed.Version != "0.1.0" || feed.ReleaseURL != "https://github.com/Dunky13/agent-job-queue/releases/tag/build-840-340fe88" {
+		t.Fatalf("live feed = %+v, %v", feed, err)
+	}
+	// Every byte is covered: the signed part by the signature, the trailer by its strict shape and the length field.
+	for i := range live {
+		changed := bytes.Clone(live)
+		changed[i] ^= 1
+		if _, err := ValidateUpdateFeed(key, changed); err == nil {
+			t.Fatalf("a change at byte %d was accepted", i)
+		}
+	}
+	report, err := updateCheckReport("0.1.0", 839, true, func() ([]byte, error) { return live, nil })
+	if err != nil || report["state"] != "available" {
+		t.Errorf("839 against the live feed = %v, %v", report, err)
+	}
+}
+
+// The redirect rules the privacy claim rests on, run through the client's own CheckRedirect: one same-host redirect is followed, and
+// a redirect to http, to another host or past three is refused.
+func TestUpdateCheckFollowsOnlySameHostHTTPSRedirects(t *testing.T) {
+	body := updateTestFeed(t, nil)
+	hops := 0
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/appcast.xml":
+			w.Write(body)
+		case "/moved":
+			http.Redirect(w, r, "/appcast.xml", http.StatusFound)
+		case "/chain":
+			hops++
+			http.Redirect(w, r, "/chain", http.StatusFound)
+		case "/plain":
+			http.Redirect(w, r, strings.Replace(server.URL, "https://", "http://", 1)+"/appcast.xml", http.StatusFound)
+		case "/elsewhere":
+			// A different host name for the same listener: refused before any connection is made.
+			http.Redirect(w, r, strings.Replace(server.URL, "127.0.0.1", "localhost", 1)+"/appcast.xml", http.StatusFound)
+		}
+	}))
+	defer server.Close()
+	defer func(url string, client *http.Client) { updateFeedURL, updateFeedClient = url, client }(updateFeedURL, updateFeedClient)
+	client := server.Client()
+	client.CheckRedirect, client.Timeout = updateFeedClient.CheckRedirect, updateFeedClient.Timeout
+	updateFeedClient = client
+	fetch := func(path string) error {
+		updateFeedURL = server.URL + path
+		_, err := fetchUpdateFeed(6)
+		return err
+	}
+	if err := fetch("/moved"); err != nil {
+		t.Errorf("a redirect inside the host was refused: %v", err)
+	}
+	for _, path := range []string{"/plain", "/elsewhere", "/chain"} {
+		if err := fetch(path); err == nil {
+			t.Errorf("%s was followed", path)
+		}
+	}
+	if hops != 4 {
+		t.Errorf("a chain was followed %d times, want the first request and three redirects", hops)
+	}
+	if updateFeedClient.Timeout != 20*time.Second {
+		t.Errorf("timeout = %v", updateFeedClient.Timeout)
 	}
 }

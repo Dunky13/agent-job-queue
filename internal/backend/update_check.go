@@ -31,16 +31,23 @@ const UpdatePublicKey = "PeTfL30D6+jRkYSyJlw0WgWzGiP1gR62lHP+b9bVvPE="
 
 const updateFeedLimit = 65536
 
-// updateFeedClient is replaced only by tests.
-var updateFeedClient = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-	if len(via) >= 3 {
+// updateFeedRedirects keeps the request one GET of that file: a redirect is followed only within the same host, over HTTPS, at
+// most three times, so the request and its User-Agent never go to a third party.
+func updateFeedRedirects(req *http.Request, via []*http.Request) error {
+	if len(via) > 3 {
 		return errors.New("Too many redirects")
 	}
 	if req.URL.Scheme != "https" {
 		return errors.New("Refusing a redirect away from HTTPS")
 	}
+	if req.URL.Host != via[0].URL.Host {
+		return errors.New("Refusing a redirect to another host")
+	}
 	return nil
-}}
+}
+
+// updateFeedClient is replaced only by tests.
+var updateFeedClient = &http.Client{Timeout: 20 * time.Second, CheckRedirect: updateFeedRedirects}
 
 // updateFeedURL and updateFeedKey are replaced only by tests.
 var updateFeedURL = UpdateFeedURL
@@ -53,33 +60,37 @@ type UpdateFeed struct {
 	ReleaseURL string
 }
 
-// Sparkle signs the feed bytes that precede its trailing comment, and the comment's length field is that byte count.
+// Sparkle signs the feed bytes that precede its trailing comment, and the comment's length field is that byte count. Checked against
+// sign_update 2.10.1 and the live feed (testdata/appcast.live.xml).
 var feedSignatureComment = regexp.MustCompile(`<!-- sparkle-signatures:\nedSignature: ([A-Za-z0-9+/]{86}==)\nlength: ([0-9]+)\n-->\s*$`)
 
-// VerifyFeedSignature proves the key signed these exact feed bytes, as Sparkle's `SURequireSignedFeed` does.
-func VerifyFeedSignature(key ed25519.PublicKey, signedFeed []byte) error {
+// VerifyFeedSignature proves the key signed these exact feed bytes, as Sparkle's `SURequireSignedFeed` does, and returns how many
+// of them are signed: only those may be read. internal/pages uses it too, so the publisher and the check cannot disagree.
+func VerifyFeedSignature(key ed25519.PublicKey, signedFeed []byte) (int, error) {
 	if len(key) != ed25519.PublicKeySize {
-		return errors.New("The update public key is not valid")
+		return 0, errors.New("The update public key is not valid")
 	}
 	match := feedSignatureComment.FindSubmatchIndex(signedFeed)
 	if match == nil {
-		return errors.New("The update feed is not signed")
+		return 0, errors.New("The update feed is not signed")
 	}
 	length, err := strconv.Atoi(string(signedFeed[match[4]:match[5]]))
 	if err != nil || length != match[0] {
-		return errors.New("The update feed signature does not cover the feed")
+		return 0, errors.New("The update feed signature does not cover the feed")
 	}
-	signature, err := base64.StdEncoding.DecodeString(string(signedFeed[match[2]:match[3]]))
+	// Strict: bits after the last full byte must be zero, so one signature has one spelling.
+	signature, err := base64.StdEncoding.Strict().DecodeString(string(signedFeed[match[2]:match[3]]))
 	if err != nil || !ed25519.Verify(key, signedFeed[:length], signature) {
-		return errors.New("The update feed signature does not verify")
+		return 0, errors.New("The update feed signature does not verify")
 	}
-	return nil
+	return length, nil
 }
 
 var updateReleaseLink = regexp.MustCompile("^https://github\\.com/" + regexp.QuoteMeta(ReleaseRepository) + "/releases/tag/build-([1-9][0-9]{0,8})-[0-9a-f]{7}$")
 
 type appcast struct {
-	Items []struct {
+	XMLName xml.Name `xml:"rss"`
+	Items   []struct {
 		Link    string `xml:"link"`
 		Version string `xml:"http://www.andymatuschak.org/xml-namespaces/sparkle version"`
 		Short   string `xml:"http://www.andymatuschak.org/xml-namespaces/sparkle shortVersionString"`
@@ -92,11 +103,13 @@ func ValidateUpdateFeed(key ed25519.PublicKey, data []byte) (UpdateFeed, error) 
 	if len(data) > updateFeedLimit {
 		return UpdateFeed{}, errors.New("The update feed exceeds its size limit")
 	}
-	if err := VerifyFeedSignature(key, data); err != nil {
+	signed, err := VerifyFeedSignature(key, data)
+	if err != nil {
 		return UpdateFeed{}, err
 	}
+	// Only the signed bytes are read, and the root must be the feed's own.
 	var parsed appcast
-	if err := xml.Unmarshal(data, &parsed); err != nil || len(parsed.Items) != 1 {
+	if err := xml.Unmarshal(data[:signed], &parsed); err != nil || len(parsed.Items) != 1 {
 		return UpdateFeed{}, errors.New("The update feed must contain exactly one item")
 	}
 	item := parsed.Items[0]
@@ -136,19 +149,22 @@ func fetchUpdateFeed(build int) ([]byte, error) {
 	return body, nil
 }
 
-// updateCheckReport is the answer. `state` is "unchecked" (the installed side only, nothing was fetched), "untracked" (this
-// build has no number, so there is nothing to compare and nothing is fetched), "current" or "available". Whether a newer build
-// exists is decided here, by comparing build numbers: a feed that lags a build just installed is current, never a downgrade.
-func updateCheckReport(version string, build int, fetch func() ([]byte, error)) (Object, error) {
+// updateCheckReport is the answer. `state` is "unchecked" (the installed side only, nothing was fetched), "untracked" (nothing is
+// compared and nothing is fetched: the build has no number, or it is a pull-request or local build, which the Mac never updates
+// either), "current" or "available". Whether a newer build exists is decided here, by comparing build numbers: a feed that lags a
+// build just installed is current, never a downgrade. A replayed older signed feed reads as current, as it does for Sparkle.
+func updateCheckReport(version string, build int, published bool, fetch func() ([]byte, error)) (Object, error) {
 	report := Object{"schemaVersion": 1, "state": "unchecked", "version": nil, "build": nil, "latest": nil}
 	if metadataVersion.MatchString(version) {
 		report["version"] = version
 	}
-	if build < 1 {
+	if build >= 1 {
+		report["build"] = build
+	}
+	if build < 1 || !published {
 		report["state"] = "untracked"
 		return report, nil
 	}
-	report["build"] = build
 	if fetch == nil {
 		return report, nil
 	}
@@ -182,6 +198,7 @@ func UpdateCheckMain(args []string) int {
 		fmt.Fprintln(os.Stderr, "agent-heavy: update-check is for the Linux build, which the package manager updates")
 		return 125
 	}
+	// An unknown argument is a usage error (exit 2); every other failure exits 125.
 	jsonOutput, installed := false, false
 	for _, argument := range args {
 		switch argument {
@@ -199,7 +216,7 @@ func UpdateCheckMain(args []string) int {
 	if !installed {
 		fetch = func() ([]byte, error) { return fetchUpdateFeed(build) }
 	}
-	report, err := updateCheckReport(buildinfo.Version(), build, fetch)
+	report, err := updateCheckReport(buildinfo.Version(), build, buildinfo.Published(), fetch)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agent-heavy: %v\n", err)
 		return 125

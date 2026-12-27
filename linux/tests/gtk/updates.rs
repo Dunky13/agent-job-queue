@@ -113,6 +113,7 @@ pub fn updates_page(app: &adw::Application) {
     assert_eq!(updates::copy::UNKNOWN_VERSION, word("unknownVersion"));
     assert_eq!(updates::copy::UNTRACKED_BUILD, word("untrackedBuild"));
     assert_eq!(updates::copy::BUILD, word("build"));
+    assert_eq!(updates::copy::UNTRACKED_SUFFIX, word("untrackedSuffix"));
     assert_eq!(updates::copy::NO_PUBLISHED_BUILD, word("noBuildNumber"));
     assert_eq!(updates::copy::UPDATES, word("updates"));
     assert_eq!(updates::copy::UNTRACKED_REASON, word("untrackedReason"));
@@ -213,6 +214,22 @@ pub fn updates_page(app: &adw::Application) {
     assert_eq!(view.target(), updates::RELEASES_PAGE);
     shell.window.destroy();
 
+    // A pull-request or local build has a number but was never published: the Mac's "(untracked)", the same reason and no check.
+    let shell = window(app, "update-check-untracked-build-linux.json");
+    let (view, texts) = (
+        shell.updates_page().clone(),
+        shell.updates_page().shown_text(),
+    );
+    for want in [
+        "0.1.0 · build 6 (untracked)".to_string(),
+        word("noBuildNumber"),
+        word("untrackedReason"),
+    ] {
+        assert!(has(&texts, &want), "{want:?} in {texts:?}");
+    }
+    assert!(!view.check_button().is_sensitive());
+    shell.window.destroy();
+
     live(app);
     assert_eq!(
         super::gtk_warning_count(),
@@ -273,6 +290,22 @@ fn live(app: &adw::Application) {
     assert!(shell.updates_preference().last_checked > 0);
     assert!(!shell.updates_preference().automatic);
 
+    // A button press that finds the build current takes back a notification still showing (and sends nothing otherwise).
+    std::fs::write(
+        scratch.0.join("check"),
+        read("update-check-current-linux.json"),
+    )
+    .unwrap();
+    page.check_button().emit_clicked();
+    settle(&shell);
+    assert_eq!(*outcomes.borrow(), [Outcome::Withdraw]);
+    std::fs::write(
+        scratch.0.join("check"),
+        read("update-check-available-linux.json"),
+    )
+    .unwrap();
+    outcomes.borrow_mut().clear();
+
     // Allowing the daily check is kept in a private file, and nothing is checked before a check is due (one was just made).
     page.automatic_row().set_active(true);
     assert!(shell.updates_preference().automatic);
@@ -283,7 +316,7 @@ fn live(app: &adw::Application) {
     );
     shell.start_update_schedule();
     settle(&shell);
-    assert_eq!(log().len(), 2, "a check made today is not made again");
+    assert_eq!(log().len(), 3, "a check made today is not made again");
     // A day later (the file says so, as a restart reads it) the scheduled check runs and tells the new build once.
     let overdue = |notified: u32| {
         std::fs::write(
@@ -296,7 +329,7 @@ fn live(app: &adw::Application) {
         settle(&shell);
     };
     overdue(0);
-    assert_eq!(log().len(), 3);
+    assert_eq!(log().len(), 4);
     let told: Vec<_> = outcomes.borrow().clone();
     let [Outcome::Send(text)] = told.as_slice() else {
         panic!("one notification expected: {told:?}")
@@ -306,7 +339,7 @@ fn live(app: &adw::Application) {
     assert_eq!(shell.updates_preference().notified_build, 7);
     // The next day finds the same build and says nothing; the notified build is kept across restarts.
     overdue(7);
-    assert_eq!(log().len(), 4);
+    assert_eq!(log().len(), 5);
     assert_eq!(outcomes.borrow().len(), 2);
     assert_eq!(outcomes.borrow()[1], Outcome::Nothing);
     // Once the build is current the notification is taken back.
@@ -340,7 +373,7 @@ fn live(app: &adw::Application) {
     assert_eq!(page.announced().last(), Some(&failure));
     shell.update_tick();
     settle(&shell);
-    assert_eq!(log().len(), 6, "one failed attempt, not one per tick");
+    assert_eq!(log().len(), 7, "one failed attempt, not one per tick");
 
     // A choice that cannot be saved is told and not made: the switch goes back.
     std::fs::remove_file(scratch.0.join("fail")).unwrap();

@@ -101,7 +101,7 @@ func TestQueueCopyIsTheMacsWords(t *testing.T) {
 			t.Errorf("%q is in ui-copy.json but not as a literal in the Mac's source", text)
 		}
 	}
-	if counts["queueRows"] < 40 || counts["systemPage"] < 30 || counts["queueControls"] < 30 || counts["schedulingPage"] < 25 || counts["loginPage"] < 8 || counts["commands"] < 7 || counts["agentsPage"] < 14 || counts["aboutPage"] < 11 {
+	if counts["queueRows"] < 40 || counts["systemPage"] < 30 || counts["queueControls"] < 30 || counts["schedulingPage"] < 25 || counts["loginPage"] < 8 || counts["commands"] < 7 || counts["agentsPage"] < 14 || counts["aboutPage"] < 12 {
 		t.Errorf("too few strings checked: %v", counts)
 	}
 }

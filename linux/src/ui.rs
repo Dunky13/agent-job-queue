@@ -2716,9 +2716,14 @@ impl Shell {
                 state.busy = updates::Busy::No;
                 match result {
                     Ok(Ok(report)) => {
-                        let outcome = scheduled.then(|| {
-                            updates::after_scheduled_check(&report, &mut state.preference)
-                        });
+                        let outcome = if scheduled {
+                            Some(updates::after_scheduled_check(
+                                &report,
+                                &mut state.preference,
+                            ))
+                        } else {
+                            updates::after_button_check(&report)
+                        };
                         state.apply_read(report);
                         shell.save_updates_preference(&state.preference);
                         outcome

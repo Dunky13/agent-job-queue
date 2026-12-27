@@ -296,6 +296,12 @@ fn the_update_check_fixtures_parse_and_a_state_that_does_not_fit_is_refused() {
             None,
             None,
         ),
+        (
+            "update-check-untracked-build-linux.json",
+            Kind::Untracked,
+            Some(6),
+            None,
+        ),
     ] {
         let report =
             parse(fixture(name).to_string().as_bytes()).unwrap_or_else(|e| panic!("{name}: {e}"));
