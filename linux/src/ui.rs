@@ -79,10 +79,11 @@ impl Source {
     pub fn read_phone(
         &self,
         recorded: Option<&[u8]>,
+        check_firewall: bool,
     ) -> Result<Option<phone::Status>, ClientError> {
         match (self, recorded) {
             (_, Some(bytes)) => phone::parse(bytes).map(Some),
-            (Source::Live(client), None) => client.phone_status().map(Some),
+            (Source::Live(client), None) => client.phone_status(check_firewall).map(Some),
             (Source::Fixture(..), None) => Ok(None),
         }
     }
@@ -150,6 +151,20 @@ pub type PhoneHook = Box<dyn Fn(bool)>;
 
 /// Opens the desktop's notification settings; the words of a failure come back.
 pub type SettingsOpener = Box<dyn Fn(permissions::Desktop) -> Result<(), String>>;
+
+/// Seconds between the reads of the Phone access page while it is shown (the Mac's five).
+const PHONE_POLL_SECONDS: u32 = 5;
+
+/// One tick of a timer that holds its subject weakly: it runs `tick` while the subject lives and ends the timer when it does not.
+pub fn poll_step<T>(subject: &std::rc::Weak<T>, tick: impl FnOnce(&Rc<T>)) -> glib::ControlFlow {
+    match subject.upgrade() {
+        Some(subject) => {
+            tick(&subject);
+            glib::ControlFlow::Continue
+        }
+        None => glib::ControlFlow::Break,
+    }
+}
 
 /// Told of each reading.
 pub type ReadingHook = Box<dyn Fn(&Snapshot)>;
@@ -1325,7 +1340,9 @@ impl Shell {
 
     pub fn toast(&self, text: &str) {
         self.toasts_shown.borrow_mut().push(text.to_string());
-        self.toasts.add_toast(adw::Toast::new(text));
+        // A sentence, not markup: a desktop's error text can hold `&` and `<`.
+        self.toasts
+            .add_toast(adw::Toast::builder().title(text).use_markup(false).build());
     }
 
     pub fn snapshot_ref(&self) -> std::cell::Ref<'_, Option<Snapshot>> {
@@ -2775,7 +2792,12 @@ impl Shell {
     /// Reads what Go says of phone access off the main thread, as the Mac's `refresh()` does. Only the first read, with nothing
     /// to show yet, holds the page ("Loading status…"); a poll or a Refresh changes nothing on the page until it answers. One
     /// read at a time, and none while a change is on its way: that change's own answer is the newer reading.
+    /// The page opening or Refresh also has Go ask the host firewall again (the owner may have opened the port since); a poll does not.
     pub fn read_phone(self: &Rc<Self>) {
+        self.read_phone_with(true);
+    }
+
+    fn read_phone_with(self: &Rc<Self>, check_firewall: bool) {
         if self.phone_state.borrow().busy == phone::Busy::Changing
             || self.phone_reading.replace(true)
         {
@@ -2794,8 +2816,10 @@ impl Shell {
             self.phone_epoch.get(),
         );
         glib::spawn_future_local(async move {
-            let result =
-                gtk::gio::spawn_blocking(move || source.read_phone(recorded.as_deref())).await;
+            let result = gtk::gio::spawn_blocking(move || {
+                source.read_phone(recorded.as_deref(), check_firewall)
+            })
+            .await;
             {
                 let mut state = shell.phone_state.borrow_mut();
                 // A change that began after this read was asked for has the newer answer.
@@ -2824,18 +2848,19 @@ impl Shell {
         });
     }
 
+    /// One tick of the poll: read, but only while the window is shown on this page (a read already on its way is not repeated).
+    pub fn poll_phone(self: &Rc<Self>) {
+        if self.window.is_visible() && self.current_page() == Page::PhoneAccess.title() {
+            self.read_phone_with(false);
+        }
+    }
+
     /// Reads phone access every five seconds while its page is on screen, as the Mac's store does. The app starts this; a capture
     /// or a test reads when it asks to.
     pub fn start_phone_poll(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        glib::timeout_add_seconds_local(5, move || match weak.upgrade() {
-            Some(shell) => {
-                if shell.window.is_visible() && shell.current_page() == Page::PhoneAccess.title() {
-                    shell.read_phone();
-                }
-                glib::ControlFlow::Continue
-            }
-            None => glib::ControlFlow::Break,
+        glib::timeout_add_seconds_local(PHONE_POLL_SECONDS, move || {
+            poll_step(&weak, Shell::poll_phone)
         });
     }
 
@@ -2846,6 +2871,7 @@ impl Shell {
             let mut state = self.phone_state.borrow_mut();
             state.busy = phone::Busy::Changing;
             state.notice = None;
+            state.error_about_password = false;
         }
         self.phone_epoch.set(self.phone_epoch.get() + 1);
         self.phone_sent.borrow_mut().push(command.to_string());
@@ -2944,19 +2970,25 @@ impl Shell {
         let (shell, source) = (Rc::clone(self), self.source.clone());
         glib::spawn_future_local(async move {
             let secret = password.clone();
+            // An error carries what was saved, if anything was: a refused password saved nothing, and a failed enable did not undo
+            // the password.
+            type Saved = (Option<phone::Status>, ClientError);
             let result =
-                gtk::gio::spawn_blocking(move || -> Result<(phone::Status, bool), ClientError> {
+                gtk::gio::spawn_blocking(move || -> Result<(phone::Status, bool), Saved> {
                     match &source {
                         Source::Live(client) => {
-                            let saved = client.phone_configure(&password)?;
+                            let saved = client.phone_configure(&password).map_err(|e| (None, e))?;
                             if enable {
-                                client.phone_enabled(true).map(|status| (status, true))
+                                client
+                                    .phone_enabled(true)
+                                    .map(|status| (status, true))
+                                    .map_err(|e| (Some(saved), e))
                             } else {
                                 Ok((saved, false))
                             }
                         }
                         Source::Fixture(..) => {
-                            Err(ClientError::Unavailable(phone::copy::RECORDED.into()))
+                            Err((None, ClientError::Unavailable(phone::copy::RECORDED.into())))
                         }
                     }
                 })
@@ -2981,11 +3013,20 @@ impl Shell {
                 }
                 failure => {
                     // Never reflect an accidentally echoed password into the page.
-                    let why = match failure {
-                        Ok(Err(error)) => phone::redact(&error.to_string(), &secret),
-                        _ => phone::copy::CHANGE_STOPPED.into(),
+                    let (saved, why) = match failure {
+                        Ok(Err((saved, error))) => {
+                            (saved, phone::redact(&error.to_string(), &secret))
+                        }
+                        _ => (None, phone::copy::CHANGE_STOPPED.into()),
                     };
-                    shell.end_phone_change(|state| state.error = Some(why));
+                    shell.end_phone_change(|state| {
+                        // Only a password Go refused is about the password field.
+                        state.error_about_password = saved.is_none();
+                        if saved.is_some() {
+                            state.status = saved;
+                        }
+                        state.error = Some(why);
+                    });
                 }
             }
         });
@@ -4133,5 +4174,26 @@ fn failure_text(
     match result {
         Ok(Err(error)) => error.to_string(),
         _ => "The update checker stopped unexpectedly.".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The timers that hold their subject weakly run while it lives and end with it, so a closed window is not read for ever.
+    #[test]
+    fn a_poll_ticks_while_its_subject_lives_and_ends_with_it() {
+        let subject = Rc::new(std::cell::Cell::new(0_u32));
+        let weak = Rc::downgrade(&subject);
+        let tick = |s: &Rc<std::cell::Cell<u32>>| s.set(s.get() + 1);
+        assert_eq!(poll_step(&weak, tick), glib::ControlFlow::Continue);
+        assert_eq!(poll_step(&weak, tick), glib::ControlFlow::Continue);
+        assert_eq!(subject.get(), 2);
+        drop(subject);
+        assert_eq!(
+            poll_step(&weak, |_| panic!("a dead subject is not ticked")),
+            glib::ControlFlow::Break
+        );
     }
 }

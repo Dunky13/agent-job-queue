@@ -195,8 +195,10 @@ pub fn permissions_page(app: &adw::Application) {
     );
 }
 
-/// The notification service is looked for on the session bus, by the window the app runs. This run's own private bus has none, so
-/// the page says so; once something owns the freedesktop name, a read says it is available.
+/// The notification service is looked for on the session bus, by the window the app runs. A name nobody owns reads as unavailable and
+/// one a service owns as available. The test makes the first true by looking before it owns anything, and the second by owning the
+/// name itself; a runner whose bus already has a service (one installed, started or activatable) shows the second at once, and the
+/// first half is then not this run's to check.
 fn notification_service(app: &adw::Application) {
     // A live window asks the bus; no controller runs for this page.
     let shell = Shell::new(
@@ -222,24 +224,29 @@ fn notification_service(app: &adw::Application) {
         shown::CHECKING,
         "nothing is claimed before the bus answers"
     );
-    wait_for(shown::UNAVAILABLE);
-    assert!(page.words()[0].has_css_class("aq-tone-caution"));
-    let acquired = Rc::new(Cell::new(false));
-    let flag = acquired.clone();
-    let owner = gio::bus_own_name(
-        gio::BusType::Session,
-        "org.freedesktop.Notifications",
-        gio::BusNameOwnerFlags::NONE,
-        |_, _| {},
-        move |_, _| flag.set(true),
-        |_, _| {},
-    );
-    while !acquired.get() {
+    while first() == shown::CHECKING {
         glib::MainContext::default().iteration(true);
     }
-    shell.read_permissions();
-    wait_for(shown::AVAILABLE);
+    if first() == shown::UNAVAILABLE {
+        assert!(page.words()[0].has_css_class("aq-tone-caution"));
+        let acquired = Rc::new(Cell::new(false));
+        let flag = acquired.clone();
+        let owner = gio::bus_own_name(
+            gio::BusType::Session,
+            "org.freedesktop.Notifications",
+            gio::BusNameOwnerFlags::NONE,
+            |_, _| {},
+            move |_, _| flag.set(true),
+            // Nobody owned it a moment ago: losing it now is a failure of this test, not a reason to wait.
+            |_, name| panic!("the test could not own {name}"),
+        );
+        while !acquired.get() {
+            glib::MainContext::default().iteration(true);
+        }
+        shell.read_permissions();
+        wait_for(shown::AVAILABLE);
+        gio::bus_unown_name(owner);
+    }
     assert!(page.words()[0].has_css_class("aq-tone-positive"));
-    gio::bus_unown_name(owner);
     shell.window.destroy();
 }

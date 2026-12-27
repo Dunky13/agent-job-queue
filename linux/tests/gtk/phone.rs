@@ -118,7 +118,7 @@ fn stand_in(dir: &Path) -> agent_queue::client::Client {
 d='{dir}'
 echo "$*" >> "$d/log"
 case "$*" in
-"status --json") cat "$d/current" ;;
+"status --json"|"status --json --check-firewall") cat "$d/current" ;;
 "enable") cp "$d/ready" "$d/current"; cat "$d/current" ;;
 "disable") cp "$d/saved" "$d/current"; cat "$d/current" ;;
 "configure")
@@ -261,6 +261,13 @@ pub fn phone_access(app: &adw::Application) {
     );
     for (_, button) in &commands {
         assert!(named(button) && button.is_focusable());
+        assert!(
+            gtk::test_accessible_has_property(
+                &accessible(button),
+                gtk::AccessibleProperty::Description
+            ),
+            "each copy button is told apart by the command it copies"
+        );
         assert_eq!(button.tooltip_text().as_deref(), Some(shown::COPY_COMMAND));
     }
 
@@ -379,6 +386,7 @@ pub fn phone_access(app: &adw::Application) {
     shell.window.destroy();
 
     live_walkthrough(app, &shared);
+    polling(app);
     assert_eq!(
         super::gtk_warning_count(),
         criticals,
@@ -412,8 +420,8 @@ fn live_walkthrough(app: &adw::Application, shared: &serde_json::Value) {
     };
     assert_eq!(
         log(),
-        ["status --json"],
-        "opening the page reads the status"
+        ["status --json --check-firewall"],
+        "opening the page reads the status and has the firewall asked again"
     );
     let phone_page = shell.phone_page().clone();
     assert!(phone_page.switch_row().is_activatable() && !phone_page.switch_row().is_active());
@@ -471,6 +479,10 @@ fn live_walkthrough(app: &adw::Application, shared: &serde_json::Value) {
     let texts = phone_page.shown_text();
     assert!(has(&texts, &notice(3)), "{texts:?}");
     assert!(!has(&texts, "Cannot use [redacted] here"));
+    assert!(!gtk::test_accessible_has_state(
+        &accessible(phone_page.password_row()),
+        gtk::AccessibleState::Invalid
+    ));
 
     // The password reached the controller on standard input as JSON, and the commands were exactly the Mac's.
     assert_eq!(
@@ -480,7 +492,7 @@ fn live_walkthrough(app: &adw::Application, shared: &serde_json::Value) {
     assert_eq!(
         log(),
         [
-            "status --json",
+            "status --json --check-firewall",
             "enable",
             "configure",
             "configure",
@@ -520,5 +532,55 @@ fn live_walkthrough(app: &adw::Application, shared: &serde_json::Value) {
     assert_eq!(*told.borrow(), [true, false, true]);
     assert!(has(&phone_page.shown_text(), &notice(2)));
     assert!(phone_page.switch_row().is_active());
+    shell.window.destroy();
+}
+
+/// The page is read every five seconds while it is shown, and only then: a tick reads once even when it comes twice before the
+/// answer, reads nothing on another page or with the window hidden, and asks for no firewall check. The timer itself holds the
+/// window weakly and ends with it (`ui::poll_step`, tested in the library); here the tick is driven by hand, so no clock is waited on.
+fn polling(app: &adw::Application) {
+    let scratch = Scratch::new("phone-poll");
+    let shell = Shell::new(app, Source::Live(stand_in(&scratch.0)));
+    shell.window.present();
+    super::settle_first_layout(&shell);
+    shell.show(Page::PhoneAccess);
+    settle(&shell);
+    let log = || {
+        std::fs::read_to_string(scratch.0.join("log"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let reads = shell.phone_reads();
+    // Two ticks before the answer are one read, and a poll is the plain status.
+    shell.poll_phone();
+    shell.poll_phone();
+    assert!(shell.phone_in_flight());
+    settle(&shell);
+    assert_eq!(shell.phone_reads(), reads + 1, "polls never overlap");
+    assert_eq!(log(), ["status --json --check-firewall", "status --json"]);
+    // Another page: the timer ticks and nothing is read.
+    shell.show(Page::Permissions);
+    settle(&shell);
+    shell.poll_phone();
+    settle(&shell);
+    assert_eq!(shell.phone_reads(), reads + 1, "no read off the page");
+    // Back on the page it is read as it opens, with the firewall asked again; hidden, it is not read.
+    shell.show(Page::PhoneAccess);
+    settle(&shell);
+    assert_eq!(shell.phone_reads(), reads + 2);
+    assert_eq!(
+        log().last().map(String::as_str),
+        Some("status --json --check-firewall")
+    );
+    shell.window.set_visible(false);
+    shell.poll_phone();
+    settle(&shell);
+    assert_eq!(
+        shell.phone_reads(),
+        reads + 2,
+        "no read with the window hidden"
+    );
     shell.window.destroy();
 }

@@ -795,6 +795,7 @@ fn the_permissions_copy_names_no_mac() {
         shown::OPEN_NOTIFICATIONS,
         shown::OPEN_EXTENSION,
         shown::OPEN_FAILED,
+        shown::NO_SETTINGS,
     ] {
         assert!(!own.contains("Mac") && !own.contains('\u{2014}'), "{own}");
     }

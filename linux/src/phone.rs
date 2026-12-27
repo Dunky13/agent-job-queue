@@ -13,6 +13,7 @@ use crate::pages::Page;
 use crate::style;
 use crate::system::{Notice, announce, caption};
 use adw::prelude::*;
+use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -128,14 +129,23 @@ fn plain(text: &str, limit: usize) -> bool {
 pub fn parse(bytes: &[u8]) -> Result<Status, ClientError> {
     let status: Status =
         serde_json::from_slice(bytes).map_err(|e| ClientError::Contract(e.to_string()))?;
+    // The Mac needs an https address with a host; this also needs it to be this service's own: its port, the root path, and no
+    // account, query or fragment that could lead somewhere else.
     let address_fits = if status.url.is_empty() {
         !status.configured
     } else {
         status.configured
             && plain(&status.url, 300)
-            && status.url.starts_with("https://")
-            && status.url.ends_with(&format!(":{}/", status.port))
             && !status.url.contains(char::is_whitespace)
+            && glib::Uri::parse(&status.url, glib::UriFlags::NONE).is_ok_and(|uri| {
+                uri.scheme() == "https"
+                    && uri.host().is_some_and(|host| !host.is_empty())
+                    && i64::from(uri.port()) == i64::from(status.port)
+                    && uri.path() == "/"
+                    && uri.userinfo().is_none()
+                    && uri.query().is_none()
+                    && uri.fragment().is_none()
+            })
     };
     let fits = (1024..=65535).contains(&status.port)
         && (!status.running || status.enabled)
@@ -163,13 +173,32 @@ pub fn configuration(password: &str) -> Vec<u8> {
         .expect("a string is always JSON")
 }
 
-/// What a failure may say: never the password, should the controller echo it.
+/// The password in what `configure` was given.
+pub fn password_in(input: &[u8]) -> Option<String> {
+    serde_json::from_slice::<serde_json::Value>(input)
+        .ok()?
+        .get("password")?
+        .as_str()
+        .map(String::from)
+}
+
+/// What a failure may say: never the password, nor any run of four or more of its characters, should a controller echo it in
+/// part. (A password shorter than four is replaced whole.)
 pub fn redact(text: &str, password: &str) -> String {
-    if password.is_empty() {
-        text.to_string()
-    } else {
-        text.replace(password, "[redacted]")
+    let chars: Vec<char> = password.chars().collect();
+    if chars.is_empty() {
+        return text.to_string();
     }
+    let mut out = text.to_string();
+    // Longest runs first, so the whole password goes as one.
+    for length in (chars.len().min(4)..=chars.len()).rev() {
+        for run in chars.windows(length) {
+            let run: String = run.iter().collect();
+            out = out.replace(&run, "\u{0}");
+        }
+    }
+    // A mark first, so a later run is never looked for inside the words that replaced an earlier one.
+    out.replace('\u{0}', "[redacted]")
 }
 
 /// What the page is waiting for.
@@ -191,6 +220,8 @@ pub struct State {
     /// A failure of the controller itself; the status carries its own (`Status::error`) and wins, as on the Mac.
     pub error: Option<String>,
     pub notice: Option<String>,
+    /// The failure is about the password field: a refused password, so the field is marked and a screen reader hears why.
+    pub error_about_password: bool,
     /// The position the person gave the switch while Go works on it, shown until Go answers (the Agents page does the same).
     pub pending: Option<bool>,
     pub error_event: u64,
@@ -205,6 +236,7 @@ pub struct View<'a> {
     pub error: Option<&'a str>,
     pub notice: Option<&'a str>,
     pub pending: Option<bool>,
+    pub error_about_password: bool,
     pub error_event: u64,
     pub notice_event: u64,
 }
@@ -246,6 +278,9 @@ impl State {
             error: self.effective_error(),
             notice: self.shown_notice(),
             pending: self.pending,
+            // Only a failure of the controller is about the password: the status' own error is the service's.
+            error_about_password: self.error_about_password
+                && self.status.as_ref().is_none_or(|s| s.error.is_none()),
             error_event: self.error_event,
             notice_event: self.notice_event,
         }
@@ -604,7 +639,11 @@ impl Phone {
             .set_visible(!status.is_some_and(|s| s.configured));
 
         self.error_group.set_visible(view.error.is_some());
-        self.error.report(view.error, None, view.error_event);
+        let about = view
+            .error_about_password
+            .then(|| self.password.clone().upcast::<gtk::Widget>());
+        self.error
+            .report(view.error, about.as_ref(), view.error_event);
         self.notice_group.set_visible(view.notice.is_some());
         self.notice.report(view.notice, None, view.notice_event);
 
@@ -678,6 +717,8 @@ impl Phone {
                 .tooltip_text(copy::COPY_COMMAND)
                 .build();
             button.update_property(&[gtk::accessible::Property::Label(copy::COPY_COMMAND)]);
+            // Each button is told apart by the command it copies.
+            button.update_property(&[gtk::accessible::Property::Description(command)]);
             let (weak, text) = (Rc::downgrade(self), command.clone());
             button.connect_clicked(move |_| {
                 if let Some(page) = weak.upgrade() {
@@ -900,6 +941,10 @@ mod tests {
             "https://192.168.1.20:9999/",
             "https://192.168.1.20:8443/x/",
             "https://192.168.1.20:8443/ ",
+            "https://user@192.168.1.20:8443/",
+            "https://192.168.1.20:8443/?q=:8443/",
+            "https://192.168.1.20:8443/#x",
+            "https:///:8443/",
             "",
         ] {
             let bad = READY.replace("https://192.168.1.20:8443/", url);
@@ -927,6 +972,19 @@ mod tests {
             "Cannot use [redacted] here"
         );
         assert_eq!(redact("nothing", ""), "nothing");
+        // A part of the password, a run of four or more characters, goes too: a controller that echoes it cut off, or in pieces.
+        assert_eq!(
+            redact("echo: correct hor", "correct horse"),
+            "echo: [redacted]"
+        );
+        assert_eq!(redact("x hors y", "correct horse"), "x [redacted] y");
+        // Short passwords are replaced whole.
+        assert_eq!(redact("is abc ok", "abc"), "is [redacted] ok");
+        assert_eq!(
+            password_in(br#"{"password":"pa ss"}"#).as_deref(),
+            Some("pa ss")
+        );
+        assert!(password_in(b"not json").is_none());
     }
 
     fn view<'a>(status: Option<&'a Status>, busy: Busy, error: Option<&'a str>) -> View<'a> {
@@ -936,6 +994,7 @@ mod tests {
             error,
             notice: None,
             pending: None,
+            error_about_password: false,
             error_event: 0,
             notice_event: 0,
         }

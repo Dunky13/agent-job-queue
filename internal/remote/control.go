@@ -41,7 +41,7 @@ const fixtureToolPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 const label = "io.went.agent-remote"
 const username = "agent"
 const defaultPort = 8743
-const remoteUsage = "Usage: agent-remote status [--json] | configure | enable | disable | serve | version --build"
+const remoteUsage = "Usage: agent-remote status [--json] [--check-firewall] | configure | enable | disable | serve | version --build"
 
 // Settings is the durable, backwards-compatible remote configuration. Passwords
 // use bcrypt hashes and are never accepted through command line arguments.
@@ -59,6 +59,8 @@ type remotePaths struct {
 	testing, installTesting                                                                 bool
 	state, config, plist, socket, pid, gatewayConfig, certificate, log, errorFile, children string
 	home, managedApp, managedCandidate                                                      string
+	// firewallFile keeps what the host firewall's advice was when access was enabled or last checked, so a status read runs no tool.
+	firewallFile string
 	// linuxApp is a packaged Linux install: the app supervises `agent-remote serve` as its child (ADR 0016 allows no user unit),
 	// so there is no launch registration to make or to take back. Never set in test mode.
 	linuxApp bool
@@ -106,8 +108,15 @@ func newPaths() (remotePaths, error) {
 	p.certificate = filepath.Join(p.state, "caddy/pki/authorities/local/root.crt")
 	p.log = filepath.Join(p.state, "service.log")
 	p.errorFile = filepath.Join(p.state, "error.json")
+	p.firewallFile = filepath.Join(p.state, "firewall.json")
 	p.children = filepath.Join(p.state, "children")
 	if !p.testing {
+		if runtime.GOOS == "linux" {
+			// /usr/bin/agent-remote is no bundle, and no Linux install has a managed app to complete or an installation record to
+			// trust: the app owns the service, whatever file lies in the data directory.
+			p.linuxApp = true
+			return p, nil
+		}
 		installed, err := appservices.Load(home)
 		if err != nil {
 			return remotePaths{}, fmt.Errorf("Cannot read managed phone service ownership: %w", err)
@@ -119,12 +128,7 @@ func newPaths() (remotePaths, error) {
 		if err != nil {
 			return remotePaths{}, err
 		}
-		if runtime.GOOS == "linux" {
-			// /usr/bin/agent-remote is no bundle, and no Linux install has a managed app to complete.
-			p.linuxApp = true
-		} else {
-			p.managedCandidate, _ = appservices.BundleForExecutable(executable)
-		}
+		p.managedCandidate, _ = appservices.BundleForExecutable(executable)
 	}
 	return p, nil
 }
@@ -289,7 +293,8 @@ type controller struct {
 	newCommand       func(context.Context, string, ...string) *exec.Cmd
 	installMigration bool
 	firewall         firewallControl
-	release          context.CancelFunc // ends a deadline extended for a prompt
+	firewallProbe    func(*Settings) *firewallAdvice // the host firewall's advice; tests replace it
+	release          context.CancelFunc              // ends a deadline extended for a prompt
 	lanCategory      networkCategory
 	now              func() time.Time // nil is the clock; tests set it
 }
@@ -301,6 +306,7 @@ func newController(p remotePaths, ctx context.Context) *controller {
 	c.serviceFn = c.serviceAction
 	c.reconcileFn = c.reconcileChildren
 	c.firewall = platformFirewall(ctx, p)
+	c.firewallProbe = c.hostFirewallAdvice
 	return c
 }
 
@@ -639,7 +645,7 @@ func (c *controller) status() (map[string]any, error) {
 	}
 	var firewall *firewallAdvice
 	if enabled {
-		firewall = c.hostFirewallAdvice(settings)
+		firewall = c.storedFirewallAdvice(settings)
 	}
 	return statusDocument(admission, enabled, settings != nil, running, url, port, cert, errorValue, firewall), nil
 }
@@ -927,10 +933,8 @@ func (c *controller) enable() error {
 			return errors.New("Remote access was enabled but its service did not become ready")
 		}
 	}
-	if !c.p.testing {
-		if advice := c.hostFirewallAdvice(settings); advice != nil {
-			fmt.Fprintln(os.Stderr, advice.text())
-		}
+	if advice := c.recordFirewallAdvice(settings); advice != nil && !c.p.testing {
+		fmt.Fprintln(os.Stderr, advice.text())
 	}
 	// Phone access is on, but the firewall rule does not cover this network.
 	switch c.lanCategory {
@@ -991,6 +995,7 @@ func (c *controller) disable() error {
 	if err := c.stopOwnedService(); err != nil {
 		return err
 	}
+	_ = removeIfExists(c.p.firewallFile)
 	if c.firewall != nil {
 		if c.installMigration {
 			// An update never prompts and never erases a reason an earlier one recorded.
@@ -1812,7 +1817,7 @@ func runMain(arguments []string, inputReader io.Reader, prepare func(map[string]
 	valid := false
 	switch action {
 	case "status":
-		valid = len(arguments) == 1 || len(arguments) == 2 && arguments[1] == "--json"
+		valid = statusArguments(arguments[1:])
 	case "configure", "enable", "disable", "migrate", "serve":
 		valid = len(arguments) == 1
 	case "child":
@@ -1899,6 +1904,9 @@ func runMain(arguments []string, inputReader io.Reader, prepare func(map[string]
 			return printFailure(err)
 		}
 		return 0
+	}
+	if action == "status" && slices.Contains(arguments, "--check-firewall") {
+		c.checkFirewall()
 	}
 	status, err := c.status()
 	if err != nil {

@@ -19,6 +19,19 @@ use wait_timeout::ChildExt;
 const OUTPUT_LIMIT: usize = 2_097_152;
 const INPUT_LIMIT: usize = 16_384;
 
+/// The variables that send `agent-remote` to a test mode's directories (`internal/remote/control.go`).
+const TEST_VARIABLES: [&str; 9] = [
+    "AGENT_REMOTE_TEST_MODE",
+    "AGENT_REMOTE_STATE",
+    "AGENT_REMOTE_CONFIG",
+    "AGENT_REMOTE_BIND",
+    "AGENT_REMOTE_TEST_CONTROLLER",
+    "AGENT_REMOTE_TEST_HELPER",
+    "AGENT_REMOTE_TEST_ACK_GATE",
+    "AGENT_REMOTE_TEST_CONTROL_ATTEMPT",
+    "AGENT_QUEUE_INSTALL_TEST_MODE",
+];
+
 #[derive(Debug)]
 pub enum ClientError {
     /// The controller is not installed or could not start.
@@ -62,7 +75,7 @@ pub enum Controller {
 }
 
 /// One controller invocation and its policy.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Command {
     pub controller: Controller,
     pub arguments: Vec<String>,
@@ -70,6 +83,22 @@ pub struct Command {
     pub timeout: Duration,
     /// Decode `{"error": ...}` from a failed controller instead of showing its raw output.
     pub structured_errors: bool,
+}
+
+/// What `{:?}` shows of a command: never its input, which can be a password.
+impl fmt::Debug for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Command")
+            .field("controller", &self.controller)
+            .field("arguments", &self.arguments)
+            .field(
+                "input",
+                &self.input.as_ref().map(|i| format!("<{} bytes>", i.len())),
+            )
+            .field("timeout", &self.timeout)
+            .field("structured_errors", &self.structured_errors)
+            .finish()
+    }
 }
 
 impl Command {
@@ -93,9 +122,14 @@ impl Command {
         }
     }
 
-    /// Phone access as the service reports it: `agent-remote status --json`, a read of 8 seconds like the Mac's.
-    pub fn remote_status() -> Self {
-        Self::remote(&["status", "--json"], None, 8)
+    /// Phone access as the service reports it: `agent-remote status --json`, a read of 8 seconds like the Mac's. With `check_firewall`
+    /// Go asks the host firewall again first (the page opening, Refresh); a poll never does, so it runs no firewall tool.
+    pub fn remote_status(check_firewall: bool) -> Self {
+        if check_firewall {
+            Self::remote(&["status", "--json", "--check-firewall"], None, 15)
+        } else {
+            Self::remote(&["status", "--json"], None, 8)
+        }
     }
 
     /// `agent-remote enable|disable`, answering with the status after the change. 125 seconds, as the Mac's: the controller's own
@@ -271,9 +305,17 @@ impl Client {
             // `agent-remote` is installed beside `agent-heavy`, and a test stand-in sits beside the stand-in it replaces.
             Controller::Remote => self.executable.with_file_name("agent-remote"),
         };
-        let mut child = Process::new(&executable)
+        let mut process = Process::new(&executable);
+        process
             .args(&command.arguments)
-            .envs(env.iter().map(|(k, v)| (k, v)))
+            .envs(env.iter().map(|(k, v)| (k, v)));
+        if command.controller == Controller::Remote && !cfg!(debug_assertions) {
+            // A release build never lets a variable of the session send phone access to a test mode's directories.
+            for name in TEST_VARIABLES {
+                process.env_remove(name);
+            }
+        }
+        let mut child = process
             .stdin(if command.input.is_some() {
                 Stdio::piped()
             } else {
@@ -309,15 +351,20 @@ impl Client {
         if status.success() {
             return Ok(out);
         }
+        // What a controller printed never carries the password it was given, whole or in part, and is scrubbed before it is cut.
+        let secret = command
+            .input
+            .as_deref()
+            .and_then(phone::password_in)
+            .unwrap_or_default();
         if command.structured_errors
             && let Ok(failure) = serde_json::from_slice::<Failure>(&out)
         {
-            return Err(ClientError::Failed(failure.error));
+            return Err(ClientError::Failed(phone::redact(&failure.error, &secret)));
         }
         let text = [out, err].concat();
-        let text = String::from_utf8_lossy(&text[..text.len().min(1_000)])
-            .trim()
-            .to_string();
+        let text = phone::redact(&String::from_utf8_lossy(&text), &secret);
+        let text: String = text.trim().chars().take(1_000).collect();
         Err(ClientError::Failed(if text.is_empty() {
             format!("Queue command failed ({status}).")
         } else {
@@ -374,8 +421,8 @@ impl Client {
     }
 
     /// What Go says of phone access: whether it is on and serving, the address, the certificate and the host firewall.
-    pub fn phone_status(&self) -> Result<phone::Status, ClientError> {
-        phone::parse(&self.run(&Command::remote_status())?)
+    pub fn phone_status(&self, check_firewall: bool) -> Result<phone::Status, ClientError> {
+        phone::parse(&self.run(&Command::remote_status(check_firewall))?)
     }
 
     /// Turns phone access on or off, answering with the status after the change.

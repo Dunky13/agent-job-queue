@@ -111,6 +111,19 @@ const REMOTE_SCRIPTS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "remote-status-checked",
+        concat!(
+            "[ \"$*\" = \"status --json --check-firewall\" ] || exit 9\ncat '",
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/tests/fixtures/remote-status-ready-linux.json'"
+        ),
+    ),
+    // A controller that fails with text that is not JSON and echoes the password, so that it straddles the cut at 1000.
+    (
+        "remote-echo",
+        "cat >/dev/null\nhead -c 995 /dev/zero | tr '\\0' 'x' >&2\necho ' correct horse and more' >&2\nexit 1",
+    ),
+    (
         "remote-enable",
         concat!(
             "[ \"$*\" = \"enable\" ] || exit 9\ncat '",
@@ -363,7 +376,7 @@ fn the_update_check_asks_go_and_shows_its_answer_or_its_refusal() {
 /// Mac's commands, and the answer after each is Go's status. A refusal is shown in Go's words, not as the JSON it came in.
 #[test]
 fn phone_access_is_read_and_changed_through_the_macs_commands() {
-    let status = controller("remote-status").phone_status().unwrap();
+    let status = controller("remote-status").phone_status(false).unwrap();
     assert!(status.enabled && status.running);
     assert_eq!(status.url, "https://192.168.1.20:8443/");
     assert!(
@@ -389,7 +402,7 @@ fn phone_access_is_read_and_changed_through_the_macs_commands() {
         .unwrap();
     assert!(saved.configured && !saved.enabled);
     // Each stand-in exits 9 or 8 for any other argv or input: the commands really are these.
-    assert!(controller("remote-enable").phone_status().is_err());
+    assert!(controller("remote-enable").phone_status(false).is_err());
     assert!(controller("remote-status").phone_enabled(true).is_err());
     assert!(
         controller("remote-configure")
@@ -406,7 +419,7 @@ fn phone_access_is_read_and_changed_through_the_macs_commands() {
         other => panic!("{other:?}"),
     }
     assert!(matches!(
-        controller("remote-contract").phone_status(),
+        controller("remote-contract").phone_status(false),
         Err(ClientError::Contract(_))
     ));
 }
@@ -416,10 +429,46 @@ fn phone_access_is_read_and_changed_through_the_macs_commands() {
 fn phone_access_runs_the_remote_controller_beside_the_heavy_one() {
     // The heavy stand-in of this directory exits 9 for everything; the remote one answers.
     assert!(controller("remote-status").status().is_err());
-    assert!(controller("remote-status").phone_status().is_ok());
+    assert!(controller("remote-status").phone_status(false).is_ok());
     // No `agent-remote` beside this `agent-heavy`.
-    match controller("status").phone_status() {
+    match controller("status").phone_status(false) {
         Err(ClientError::Unavailable(text)) => assert!(text.contains("agent-remote"), "{text}"),
         other => panic!("{other:?}"),
     }
+}
+
+/// The page asks the host firewall again only when it is opened or refreshed: that read is `status --json --check-firewall`, and a
+/// poll is `status --json`, which Go answers from what it kept.
+#[test]
+fn only_an_opened_page_asks_the_firewall_again() {
+    assert!(
+        controller("remote-status-checked")
+            .phone_status(true)
+            .is_ok()
+    );
+    assert!(
+        controller("remote-status-checked")
+            .phone_status(false)
+            .is_err()
+    );
+    assert!(controller("remote-status").phone_status(true).is_err());
+}
+
+/// A password is never shown, whole or cut: not in a failure that is not Go's JSON, whichever way the output is cut, and not in a
+/// `Debug` of the command that carries it.
+#[test]
+fn a_password_is_not_in_what_a_failure_or_a_debug_shows() {
+    match controller("remote-echo").phone_configure("correct horse") {
+        Err(ClientError::Failed(text)) => {
+            assert!(!text.contains("corr") && !text.contains("hors"), "{text}");
+            assert!(text.chars().count() <= 1_000);
+        }
+        other => panic!("{other:?}"),
+    }
+    let command = Command::remote_configure(agent_queue::phone::configuration("correct horse"));
+    let shown = format!("{command:?}");
+    assert!(
+        !shown.contains("correct") && shown.contains("bytes"),
+        "{shown}"
+    );
 }

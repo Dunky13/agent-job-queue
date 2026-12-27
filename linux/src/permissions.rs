@@ -47,6 +47,7 @@ pub mod copy {
     pub const EXTENSION_URL: &str =
         "https://extensions.gnome.org/extension/615/appindicator-support/";
     pub const OPEN_FAILED: &str = "Could not open the settings. {}";
+    pub const NO_SETTINGS: &str = "This desktop has no notification settings to open.";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,15 +70,27 @@ impl Desktop {
         }
     }
 
-    /// The program that opens this desktop's notification settings and its arguments.
-    pub fn notification_settings(self) -> Option<(&'static str, &'static [&'static str])> {
+    /// The programs that open this desktop's notification settings, newest first, and their arguments: Plasma 5 (Kubuntu 24.04)
+    /// names its settings program `systemsettings5`, Plasma 6 `systemsettings`.
+    pub fn notification_settings(self) -> &'static [(&'static str, &'static [&'static str])] {
         const GNOME: &[&str] = &["notifications"];
         const KDE: &[&str] = &["kcm_notifications"];
         match self {
-            Desktop::Gnome => Some(("gnome-control-center", GNOME)),
-            Desktop::Kde => Some(("systemsettings", KDE)),
-            Desktop::Other => None,
+            Desktop::Gnome => &[("gnome-control-center", GNOME)],
+            Desktop::Kde => &[("systemsettings", KDE), ("systemsettings5", KDE)],
+            Desktop::Other => &[],
         }
+    }
+
+    /// The first of those programs that is installed, as `found` says.
+    pub fn settings_program(
+        self,
+        found: impl Fn(&str) -> bool,
+    ) -> Option<(&'static str, &'static [&'static str])> {
+        self.notification_settings()
+            .iter()
+            .copied()
+            .find(|(program, _)| found(program))
     }
 }
 
@@ -163,7 +176,7 @@ pub fn rows(env: &Environment) -> [Row; 3] {
             copy::BACKGROUND_NONE,
         ),
     };
-    let settings = (env.settings && env.desktop.notification_settings().is_some())
+    let settings = (env.settings && env.desktop != Desktop::Other)
         .then_some((Action::OpenNotificationSettings, copy::OPEN_NOTIFICATIONS));
     let extension = (env.tray == Some(false) && env.desktop == Desktop::Gnome)
         .then_some((Action::OpenExtensionPage, copy::OPEN_EXTENSION));
@@ -234,23 +247,27 @@ pub async fn notifications_available() -> bool {
 /// This session's desktop and whether its notification settings can be opened.
 pub fn this_session() -> Environment {
     let desktop = Desktop::of(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
-    let settings = desktop
-        .notification_settings()
-        .is_some_and(|(program, _)| glib::find_program_in_path(program).is_some());
+    let settings = desktop.settings_program(installed).is_some();
     Environment::unknown(desktop, settings)
 }
 
-/// Opens this desktop's notification settings; the words of a failure come back.
+fn installed(program: &str) -> bool {
+    glib::find_program_in_path(program).is_some()
+}
+
+/// Opens this desktop's notification settings; the words of a failure come back. The program is started with the display's launch
+/// context, which carries the activation token Wayland needs to give its window the focus.
 pub fn open_notification_settings(desktop: Desktop) -> Result<(), String> {
     let (program, arguments) = desktop
-        .notification_settings()
-        .ok_or_else(|| "This desktop has no notification settings to open.".to_string())?;
+        .settings_program(installed)
+        .ok_or_else(|| copy::NO_SETTINGS.to_string())?;
     let command = std::iter::once(program)
         .chain(arguments.iter().copied())
         .collect::<Vec<_>>()
         .join(" ");
+    let context = gtk::gdk::Display::default().map(|display| display.app_launch_context());
     gio::AppInfo::create_from_commandline(command, None, gio::AppInfoCreateFlags::NONE)
-        .and_then(|app| app.launch(&[], gio::AppLaunchContext::NONE))
+        .and_then(|app| app.launch(&[], context.as_ref()))
         .map_err(|e| e.message().to_string())
 }
 
@@ -305,7 +322,12 @@ impl Permissions {
                 .visible(false)
                 .build();
             link.set_title_lines(0);
-            link.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            link.add_suffix(
+                &gtk::Image::builder()
+                    .icon_name("go-next-symbolic")
+                    .accessible_role(gtk::AccessibleRole::Presentation)
+                    .build(),
+            );
             let widgets = Rc::new(RowWidgets {
                 row,
                 word,
@@ -423,15 +445,31 @@ mod tests {
 
     #[test]
     fn settings_open_only_where_the_desktop_has_a_page_for_them() {
+        let gnome = Desktop::Gnome.notification_settings();
+        assert_eq!(gnome, &[("gnome-control-center", &["notifications"][..])]);
+        // Plasma 6 names its program `systemsettings`, Plasma 5 `systemsettings5`: the first one installed opens it.
+        let kde = Desktop::Kde.notification_settings();
         assert_eq!(
-            Desktop::Gnome.notification_settings(),
-            Some(("gnome-control-center", &["notifications"][..]))
+            kde.iter().map(|(program, _)| *program).collect::<Vec<_>>(),
+            ["systemsettings", "systemsettings5"]
+        );
+        let found =
+            |installed: &'static [&'static str]| move |program: &str| installed.contains(&program);
+        assert_eq!(
+            Desktop::Kde
+                .settings_program(found(&["systemsettings5"]))
+                .map(|p| p.0),
+            Some("systemsettings5")
         );
         assert_eq!(
-            Desktop::Kde.notification_settings(),
-            Some(("systemsettings", &["kcm_notifications"][..]))
+            Desktop::Kde
+                .settings_program(found(&["systemsettings", "systemsettings5"]))
+                .map(|p| p.0),
+            Some("systemsettings")
         );
-        assert_eq!(Desktop::Other.notification_settings(), None);
+        assert_eq!(Desktop::Kde.settings_program(found(&[])), None);
+        assert!(Desktop::Other.notification_settings().is_empty());
+        assert_eq!(Desktop::Other.settings_program(|_| true), None);
     }
 
     #[test]

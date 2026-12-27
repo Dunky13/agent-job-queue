@@ -4,6 +4,7 @@ package remote
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -14,6 +15,9 @@ import (
 // hostFirewallAdvice says when an active host firewall will probably block the phone, with the commands that open the port. It
 // changes nothing: that firewall is the owner's.
 func (c *controller) hostFirewallAdvice(settings *Settings) *firewallAdvice {
+	if c.p.testing {
+		return nil // a test uses c.firewallProbe, never this host's firewall
+	}
 	port := settings.Port
 	zone := ""
 	firewalld := false
@@ -23,11 +27,23 @@ func (c *controller) hostFirewallAdvice(settings *Settings) *firewallAdvice {
 	if output, err := exec.CommandContext(ctx, "firewall-cmd", "--state").Output(); err == nil {
 		firewalld = strings.TrimSpace(string(output)) == "running"
 	}
+	open := false
 	if firewalld {
 		zone = lanZone(ctx, settings.Hosts)
+		open = firewalldAllows(ctx, zone, port)
 	}
 	data, _ := os.ReadFile("/etc/ufw/ufw.conf")
-	return linuxFirewallAdvice(port, firewalld, zone, strings.Contains("\n"+string(data), "\nENABLED=yes"))
+	return linuxFirewallAdvice(port, firewalld, zone, open, strings.Contains("\n"+string(data), "\nENABLED=yes"))
+}
+
+// firewalldAllows asks firewalld whether the port is allowed in the zone (read-only: no administrator rights).
+func firewalldAllows(ctx context.Context, zone string, port int) bool {
+	arguments := []string{fmt.Sprintf("--query-port=%d/tcp", port)}
+	if zone != "" {
+		arguments = append([]string{"--zone=" + zone}, arguments...)
+	}
+	output, err := exec.CommandContext(ctx, "firewall-cmd", arguments...).Output()
+	return err == nil && strings.TrimSpace(string(output)) == "yes"
 }
 
 // lanZone is the firewalld zone of the interface that carries the phone-access address.

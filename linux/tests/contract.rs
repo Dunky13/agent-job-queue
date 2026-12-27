@@ -348,6 +348,7 @@ fn the_phone_status_fixtures_parse_and_say_what_go_says() {
             error: error.as_deref(),
             notice: None,
             pending: None,
+            error_about_password: false,
             error_event: 0,
             notice_event: 0,
         })

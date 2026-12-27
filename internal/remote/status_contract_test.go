@@ -15,10 +15,10 @@ import (
 var updateContract = flag.Bool("update", false, "rewrite the status fixtures the Linux shell tests parse")
 
 func TestLinuxFirewallAdvice(t *testing.T) {
-	if linuxFirewallAdvice(8743, false, "", false) != nil {
+	if linuxFirewallAdvice(8743, false, "", false, false) != nil {
 		t.Error("advice without a firewall")
 	}
-	got := linuxFirewallAdvice(8743, true, "home", true)
+	got := linuxFirewallAdvice(8743, true, "home", false, true)
 	want := []string{"sudo firewall-cmd --zone=home --permanent --add-port=8743/tcp && sudo firewall-cmd --reload", "sudo ufw allow 8743/tcp"}
 	if got == nil || !slices.Equal(got.Commands, want) {
 		t.Fatalf("commands %v, want %v", got, want)
@@ -30,7 +30,15 @@ func TestLinuxFirewallAdvice(t *testing.T) {
 	if text := got.text(); !strings.HasSuffix(text, "To allow it, run: "+strings.Join(want, " ; ")) {
 		t.Errorf("text = %q", text)
 	}
-	if got := linuxFirewallAdvice(8743, true, "", false); got == nil || got.Commands[0] != "sudo firewall-cmd --permanent --add-port=8743/tcp && sudo firewall-cmd --reload" {
+	// firewalld says the port is open already: its command goes, ufw's (unreadable without root) stays.
+	open := linuxFirewallAdvice(8743, true, "home", true, true)
+	if open == nil || !slices.Equal(open.Commands, []string{"sudo ufw allow 8743/tcp"}) {
+		t.Errorf("an open firewalld port: %v", open)
+	}
+	if linuxFirewallAdvice(8743, true, "home", true, false) != nil {
+		t.Error("advice after the port was opened")
+	}
+	if got := linuxFirewallAdvice(8743, true, "", false, false); got == nil || got.Commands[0] != "sudo firewall-cmd --permanent --add-port=8743/tcp && sudo firewall-cmd --reload" {
 		t.Errorf("a firewalld with no zone for the LAN interface names the default zone: %v", got)
 	}
 }
@@ -59,7 +67,7 @@ func TestStatusContractGolden(t *testing.T) {
 		// A password is saved and access is off.
 		"remote-status-saved-linux.json": statusDocument(admission, false, true, false, url, 8443, certificate, nil, nil),
 		// On, serving, with a host firewall Go can only advise on.
-		"remote-status-ready-linux.json": statusDocument(admission, true, true, true, url, 8443, certificate, nil, linuxFirewallAdvice(8443, true, "home", true)),
+		"remote-status-ready-linux.json": statusDocument(admission, true, true, true, url, 8443, certificate, nil, linuxFirewallAdvice(8443, true, "home", false, true)),
 		// On, and the service did not come up.
 		"remote-status-attention-linux.json": statusDocument(admission, true, true, false, url, 8443, certificate, remoteNotRunning, nil),
 	} {
@@ -129,5 +137,83 @@ func TestLinuxAppStartsItsOwnService(t *testing.T) {
 	}
 	if !(remotePaths{managedApp: "/Applications/Agent Queue.app"}).appStartsService() || (remotePaths{}).appStartsService() {
 		t.Error("only a managed install or a Linux install is started by the app")
+	}
+}
+
+// A status read runs no tool: the advice is worked out when access is enabled or when the person asks again, kept with the state, and
+// read back for the port in use. The probe is a seam, so no test asks this host's firewall.
+func TestFirewallAdviceIsKeptAndRecomputedOnRequest(t *testing.T) {
+	c := fixtureController(t)
+	c.p.linuxApp = true
+	if err := writePrivate(c.p.config, testSettings()); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	advice := linuxFirewallAdvice(8743, true, "home", false, false)
+	c.firewallProbe = func(*Settings) *firewallAdvice { asked++; return advice }
+	if err := c.enable(); err != nil {
+		t.Fatal(err)
+	}
+	if asked != 1 {
+		t.Fatalf("enable asked the firewall %d times", asked)
+	}
+	shown := func() *firewallAdvice {
+		status, err := c.status()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := status["firewall"].(*firewallAdvice)
+		return got
+	}
+	for range 3 {
+		if got := shown(); got == nil || !slices.Equal(got.Commands, advice.Commands) {
+			t.Fatalf("status shows %v", got)
+		}
+	}
+	if asked != 1 {
+		t.Fatalf("a status read asked the firewall (%d)", asked)
+	}
+	// The owner opened the port: asking again, as the page does on open and on Refresh, drops the advice.
+	advice = nil
+	c.checkFirewall()
+	if asked != 2 || shown() != nil {
+		t.Fatalf("asked %d times, shows %v", asked, shown())
+	}
+	// Advice kept for another port is not shown, and turning access off forgets it.
+	advice = linuxFirewallAdvice(8743, true, "", false, false)
+	c.checkFirewall()
+	other := testSettings()
+	other.Port = 9000
+	other.Enabled = true
+	if err := writePrivate(c.p.config, other); err != nil {
+		t.Fatal(err)
+	}
+	if shown() != nil {
+		t.Error("advice for another port")
+	}
+	on := testSettings()
+	on.Enabled = true
+	if err := writePrivate(c.p.config, on); err != nil {
+		t.Fatal(err)
+	}
+	if shown() == nil {
+		t.Fatal("the advice for this port is back")
+	}
+	if err := c.disable(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(c.p.firewallFile); !os.IsNotExist(err) {
+		t.Errorf("disable kept the advice: %v", err)
+	}
+}
+
+func TestStatusArgumentsAcceptEachFlagOnce(t *testing.T) {
+	for arguments, want := range map[string]bool{
+		"": true, "--json": true, "--check-firewall": true, "--json --check-firewall": true, "--check-firewall --json": true,
+		"--json --json": false, "--check-firewall --check-firewall": false, "--now": false, "--json --now": false,
+	} {
+		if got := statusArguments(strings.Fields(arguments)); got != want {
+			t.Errorf("%q: %v", arguments, got)
+		}
 	}
 }
