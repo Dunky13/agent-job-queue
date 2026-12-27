@@ -59,6 +59,10 @@ impl App {
         if self.quitting.replace(true) {
             return;
         }
+        // The notifications go with the app: nothing would take them back once it has ended.
+        if let Some(background) = self.background.borrow().as_ref() {
+            background.withdraw_all();
+        }
         if let Some(shell) = self.shell.borrow().as_ref() {
             shell.window.set_visible(false);
         }
@@ -140,10 +144,12 @@ fn main() -> ExitCode {
             // The app keeps running after its window closes; only Quit ends it.
             std::mem::forget(app.hold());
             let (shell_ctx, quit_ctx, quit_app) = (ctx.clone(), ctx.clone(), app.clone());
+            let log = options.log_requests;
             commands::install(
                 app,
                 move || shell_ctx.shell(),
                 move || quit_ctx.quit(&quit_app),
+                move |said| told(log, said),
             );
 
             let window = Shell::new(app, source.clone());
@@ -457,6 +463,15 @@ fn main() -> ExitCode {
                 ),
             );
             glib::ExitCode::SUCCESS
+        });
+    }
+    {
+        // A quit that did not go through `App::quit` (the supervisor ended) takes the notifications back too.
+        let ctx = ctx.clone();
+        app.connect_shutdown(move |_| {
+            if let Some(background) = ctx.background.borrow().as_ref() {
+                background.withdraw_all();
+            }
         });
     }
     // Registered here, after the handlers above are connected: registering is what starts the primary instance and emits its

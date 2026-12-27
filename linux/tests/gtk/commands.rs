@@ -72,6 +72,7 @@ pub fn commands_and_shortcuts(shell: &Rc<Shell>, app: &adw::Application) {
         app,
         move || Some(for_shell.clone()),
         move || for_quit.set(for_quit.get() + 1),
+        |_| {},
     );
 
     // Which key runs which command: the Mac's Command becomes Ctrl, Settings keeps its comma, Quit and Close Window keep Q and W,

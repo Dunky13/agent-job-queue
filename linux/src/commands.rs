@@ -139,19 +139,21 @@ fn title_of(action: &str) -> &'static str {
 }
 
 /// Adds the `app.` actions, registers every accelerator, and wires the commands to the window (`shell`) and to Quit (`quit`,
-/// which stops the helpers first: `main.rs`).
+/// which stops the helpers first: `main.rs`). `said` is told what each request an action served did, in the request log's words.
 pub fn install(
     app: &adw::Application,
     shell: impl Fn() -> Option<Rc<Shell>> + 'static,
     quit: impl Fn() + 'static,
+    said: impl Fn(&str) + 'static,
 ) {
     let shell = Rc::new(shell);
+    let said: Rc<dyn Fn(&str)> = Rc::new(said);
     let request = |name: &str, request: Request| {
         let action = gio::SimpleAction::new(name, None);
-        let shell = shell.clone();
+        let (shell, said) = (shell.clone(), said.clone());
         action.connect_activate(move |_, _| {
             if let Some(shell) = shell() {
-                serve(&shell, request, true, None);
+                said(&serve(&shell, request, true, None));
             }
         });
         app.add_action(&action);
@@ -161,10 +163,11 @@ pub fn install(
     request("about", Request::Page(Page::Updates));
     // What a notification's default action runs (`notify::OPEN_JOB`, `notify::OPEN_PAGE`): they carry what to show.
     let (jobs, pages) = (shell.clone(), shell.clone());
+    let (said_job, said_page) = (said.clone(), said.clone());
     let open_job = gio::SimpleAction::new("open-job", Some(glib::VariantTy::INT64));
     open_job.connect_activate(move |_, target| {
         if let (Some(shell), Some(id)) = (jobs(), target.and_then(|t| t.get::<i64>())) {
-            serve(&shell, Request::Job(id), true, None);
+            said_job(&serve(&shell, Request::Job(id), true, None));
         }
     });
     app.add_action(&open_job);
@@ -174,7 +177,7 @@ pub fn install(
             .and_then(|t| t.get::<String>())
             .and_then(|title| Page::all().find(|page| page.title() == title));
         if let (Some(shell), Some(page)) = (pages(), page) {
-            serve(&shell, Request::Page(page), true, None);
+            said_page(&serve(&shell, Request::Page(page), true, None));
         }
     });
     app.add_action(&open_page);

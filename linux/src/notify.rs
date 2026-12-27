@@ -1,12 +1,12 @@
 //! Background mode: with no window shown and no tray host (stock GNOME) nothing on screen shows a failure or an attention
 //! state, so the app sends a notification when one appears (spec section 2, "Notifications"). Go decides what is a failure and
-//! what needs attention (`queue.mark`, `queue.recentFailures` and a finished job's `tone`); this only decides when one is
+//! what needs attention (`queue.mark` and `queue.drainError`, and the job's `countsAsFailure`); this only decides when one is
 //! new, and keeps each notification's id stable so it can be replaced, withdrawn or told apart.
 //!
 //! `Watch` is the decision with no desktop in it, and `Background` is what follows the window and the tray host and talks to a
 //! `Sink` (the application, or a recorder in the tests).
 
-use crate::model::{Job, List, Mark, Snapshot, Tone};
+use crate::model::{Job, Mark, Snapshot};
 use crate::pages::Page;
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -57,8 +57,9 @@ impl Opens {
 }
 
 /// One notification to send. Never `Urgent`: that priority goes through the desktop's do-not-disturb, and a failure or a drain
-/// waiting for a person is not worth that. `Normal` is held back by it (GNOME and KDE show it afterwards); `High` is for the
-/// state that stops the queue taking jobs.
+/// waiting for a person is not worth that. GLib 2.80's freedesktop backend (`urgency_from_priority`, gfdonotificationbackend.c,
+/// the one KDE and a desktop with no portal use) sends `Normal` and `High` both as urgency normal and only `Urgent` as critical,
+/// so there they look alike; the portal and GTK backends pass `High` on, and what a desktop does with it is its own.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Alert {
     pub id: String,
@@ -92,8 +93,8 @@ pub enum Step {
 /// What is new in each reading of the queue, and what is on the desktop because of it.
 #[derive(Default)]
 pub struct Watch {
-    /// The finished jobs Go has marked as failed that were already there: `None` before the first reading, which only
-    /// records what was already true. shortcut: ids are kept for the session (a few bytes each), not pruned.
+    /// The jobs Go says count as a failure that were already there: `None` before the first reading, which only records what
+    /// was already true. shortcut: ids are kept for the session (a few bytes each), not pruned.
     seen: Option<BTreeSet<i64>>,
     attention: bool,
     /// The ids on the desktop now, so a window or a tray host that appears can take them back.
@@ -108,22 +109,21 @@ impl Watch {
         let mut steps = Vec::new();
         let first = self.seen.is_none();
         let seen = self.seen.get_or_insert_default();
-        // Go's tone marks a finished job as failed; its count says whether anything failed on its own (a cancel leaves a kill,
-        // which the tone marks and the count leaves out), so with a count of none the new ones are recorded, not told.
+        // Go says which jobs are their command's own failure (`countsAsFailure`: the same answer as `queue.recentFailures`, which
+        // leaves a kill or a stop out although the job's tone is critical), so a cancel is recorded and never told.
         let new: Vec<&Job> = next
             .jobs
             .iter()
-            .filter(|job| job.list == List::Finished && job.tone == Tone::Critical)
+            .filter(|job| job.counts_as_failure)
             .filter(|job| seen.insert(job.id))
             .collect();
-        if background && !first && next.queue.recent_failures > 0 && !new.is_empty() {
+        if background && !first && !new.is_empty() {
             let alerts = if new.len() > NAMED {
                 vec![Alert {
                     id: FAILURES_ID.into(),
                     notice: Notice {
                         title: "Agent Queue".into(),
-                        body: FAILED_RECENTLY
-                            .replace("{}", &next.queue.recent_failures.to_string()),
+                        body: FAILED_RECENTLY.replace("{}", &new.len().to_string()),
                     },
                     priority: gio::NotificationPriority::Normal,
                     opens: Opens::Page(Page::Queue),
@@ -153,7 +153,12 @@ impl Watch {
                 id: ATTENTION_ID.into(),
                 notice: Notice {
                     title: next.queue.status_word.clone(),
-                    body: next.queue.active_text.clone(),
+                    // What is wrong, in Go's words; the counts are the fallback.
+                    body: next
+                        .queue
+                        .drain_error
+                        .clone()
+                        .unwrap_or_else(|| next.queue.active_text.clone()),
                 },
                 priority: gio::NotificationPriority::High,
                 opens: Opens::Page(Page::Queue),
@@ -165,7 +170,7 @@ impl Watch {
         steps
     }
 
-    /// A window or a tray host now shows the queue: what was sent for want of one is redundant, so it is taken back.
+    /// A window or a tray host now shows the queue, or the app is ending: what was sent is taken back.
     pub fn covered(&mut self) -> Vec<Step> {
         std::mem::take(&mut self.shown)
             .into_iter()
@@ -187,6 +192,8 @@ pub struct Background {
     /// The launch will show the window, which `serve` does once the app has started: a reading that comes before it is not a
     /// reading of background mode.
     window_expected: Cell<bool>,
+    /// The app is quitting: nothing more is sent.
+    ended: Cell<bool>,
     window: glib::WeakRef<gtk::Window>,
     sink: Box<dyn Sink>,
 }
@@ -197,6 +204,7 @@ impl Background {
             watch: RefCell::default(),
             tray_up: Cell::new(false),
             window_expected: Cell::new(window_expected),
+            ended: Cell::new(false),
             window: window.downgrade(),
             sink: Box::new(sink),
         });
@@ -220,6 +228,9 @@ impl Background {
     }
 
     pub fn reading(&self, next: &Snapshot) {
+        if self.ended.get() {
+            return;
+        }
         let steps = self.watch.borrow_mut().reading(next, self.is_background());
         self.run(steps);
     }
@@ -230,6 +241,12 @@ impl Background {
         if up {
             self.covered();
         }
+    }
+
+    /// Takes back everything that is still on the desktop (the app is quitting: nothing would withdraw it later).
+    pub fn withdraw_all(&self) {
+        self.ended.set(true);
+        self.covered();
     }
 
     fn covered(&self) {
@@ -306,23 +323,34 @@ mod tests {
     use crate::client::parse_status;
     use serde_json::{Value, json};
 
-    /// The recorded status with `failed` more finished jobs Go marks as failed, the count Go gives, and the queue's mark.
-    fn snapshot(failed: &[i64], recent: i64, attention: bool) -> Snapshot {
+    /// The recorded status with finished jobs added in Go's shapes: a failure (exit 7, "Failed (exit 7)", counts as a failure)
+    /// and a cancel (exit 143, "Stopped (exit 143)": critical in tone, as Go gives it, and not a failure), and the attention
+    /// state with the reason Go gives for it. Go's count is the number of failures, all of them within the hour.
+    fn snapshot(failed: &[i64], cancelled: &[i64], attention: bool) -> Snapshot {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../native/tests/fixtures/queue.json");
         let mut value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let template = value["jobs"][3].clone();
-        for id in failed {
+        assert_eq!(template["tone"], "critical", "the recorded failed job");
+        assert_eq!(template["countsAsFailure"], true);
+        for id in failed.iter().chain(cancelled) {
             let mut job = template.clone();
             job["id"] = json!(id);
             job["title"] = json!(format!("Job {id}"));
+            if cancelled.contains(id) {
+                job["exitCode"] = json!(143);
+                job["statusWord"] = json!("Stopped (exit 143)");
+                job["countsAsFailure"] = json!(false);
+            }
             value["jobs"].as_array_mut().unwrap().push(job);
         }
-        value["queue"]["recentFailures"] = json!(recent);
+        value["queue"]["recentFailures"] = json!(failed.len());
         if attention {
             value["queue"]["mark"] = json!("attention");
             value["queue"]["statusWord"] = json!("Drain needs attention");
             value["queue"]["tone"] = json!("critical");
+            value["queue"]["drainError"] =
+                json!("Invalid drain file; run agent-heavy undrain to remove it");
         }
         parse_status(&serde_json::to_vec(&value).unwrap()).unwrap()
     }
@@ -345,9 +373,9 @@ mod tests {
     fn a_failure_is_told_once_per_job_and_never_on_the_reading_that_first_shows_it() {
         let mut watch = Watch::default();
         // The first reading records what was already true, failures included.
-        assert!(watch.reading(&snapshot(&[10], 1, false), true).is_empty());
-        assert!(watch.reading(&snapshot(&[10], 1, false), true).is_empty());
-        let steps = watch.reading(&snapshot(&[10, 11], 2, false), true);
+        assert!(watch.reading(&snapshot(&[10], &[], false), true).is_empty());
+        assert!(watch.reading(&snapshot(&[10], &[], false), true).is_empty());
+        let steps = watch.reading(&snapshot(&[10, 11], &[], false), true);
         assert_eq!(
             sent(&steps),
             [("job-failed-11", "Job 11", "Failed (exit 7)")]
@@ -360,13 +388,13 @@ mod tests {
         // The next poll, and the one after a job leaves the list, tell nothing.
         assert!(
             watch
-                .reading(&snapshot(&[10, 11], 2, false), true)
+                .reading(&snapshot(&[10, 11], &[], false), true)
                 .is_empty()
         );
-        assert!(watch.reading(&snapshot(&[11], 1, false), true).is_empty());
+        assert!(watch.reading(&snapshot(&[11], &[], false), true).is_empty());
         assert!(
             watch
-                .reading(&snapshot(&[10, 11], 2, false), true)
+                .reading(&snapshot(&[10, 11], &[], false), true)
                 .is_empty()
         );
     }
@@ -374,24 +402,46 @@ mod tests {
     #[test]
     fn a_failure_seen_with_a_window_or_a_tray_is_not_told_when_they_go() {
         let mut watch = Watch::default();
-        assert!(watch.reading(&snapshot(&[], 0, false), false).is_empty());
-        assert!(watch.reading(&snapshot(&[10], 1, false), false).is_empty());
-        assert!(watch.reading(&snapshot(&[10], 1, false), true).is_empty());
+        assert!(watch.reading(&snapshot(&[], &[], false), false).is_empty());
+        assert!(
+            watch
+                .reading(&snapshot(&[10], &[], false), false)
+                .is_empty()
+        );
+        assert!(watch.reading(&snapshot(&[10], &[], false), true).is_empty());
     }
 
+    // Go's tone is critical for a cancel too, and its count of an hour's failures stays above none after a real one: neither
+    // may make a cancel a notification. Only the job's own `countsAsFailure` says which is which.
     #[test]
-    fn a_kill_is_recorded_not_told_because_go_counts_no_failure() {
+    fn a_cancel_is_never_told_even_in_the_hour_after_a_reported_failure() {
         let mut watch = Watch::default();
-        assert!(watch.reading(&snapshot(&[], 0, false), true).is_empty());
-        assert!(watch.reading(&snapshot(&[10], 0, false), true).is_empty());
-        assert!(watch.reading(&snapshot(&[10], 0, false), true).is_empty());
+        assert!(watch.reading(&snapshot(&[], &[], false), true).is_empty());
+        let steps = watch.reading(&snapshot(&[10], &[], false), true);
+        assert_eq!(sent(&steps).len(), 1, "the real failure is told");
+        // Twenty minutes later a person cancels a job: Go's count is still 1, the cancel's tone is critical.
+        let after = snapshot(&[10], &[11], false);
+        assert_eq!(after.queue.recent_failures, 1);
+        assert!(watch.reading(&after, true).is_empty());
+        // Four cancels in one poll are no burst either.
+        assert!(
+            watch
+                .reading(&snapshot(&[10], &[11, 12, 13, 14, 15], false), true)
+                .is_empty()
+        );
+        // And a real failure among them is named by itself.
+        let mixed = watch.reading(&snapshot(&[10, 16], &[11, 12, 13, 14, 15, 17], false), true);
+        assert_eq!(
+            sent(&mixed),
+            [("job-failed-16", "Job 16", "Failed (exit 7)")]
+        );
     }
 
     #[test]
     fn a_burst_is_one_notification_with_the_macs_count() {
         let mut watch = Watch::default();
-        watch.reading(&snapshot(&[], 0, false), true);
-        let steps = watch.reading(&snapshot(&[10, 11, 12, 13], 4, false), true);
+        watch.reading(&snapshot(&[], &[], false), true);
+        let steps = watch.reading(&snapshot(&[10, 11, 12, 13], &[], false), true);
         assert_eq!(
             sent(&steps),
             [(FAILURES_ID, "Agent Queue", "4 failed recently")]
@@ -399,22 +449,22 @@ mod tests {
         // Every job of the burst is recorded: none is told later by itself.
         assert!(
             watch
-                .reading(&snapshot(&[10, 11, 12, 13], 4, false), true)
+                .reading(&snapshot(&[10, 11, 12, 13], &[], false), true)
                 .is_empty()
         );
     }
 
     #[test]
-    fn attention_is_told_once_per_entry_and_withdrawn_when_it_clears() {
+    fn attention_is_told_once_per_entry_with_what_is_wrong_and_withdrawn_when_it_clears() {
         let mut watch = Watch::default();
-        assert!(watch.reading(&snapshot(&[], 0, false), true).is_empty());
-        let steps = watch.reading(&snapshot(&[], 0, true), true);
+        assert!(watch.reading(&snapshot(&[], &[], false), true).is_empty());
+        let steps = watch.reading(&snapshot(&[], &[], true), true);
         assert_eq!(
             sent(&steps),
             [(
                 ATTENTION_ID,
                 "Drain needs attention",
-                "1 running · 1 lease · 1 waiting"
+                "Invalid drain file; run agent-heavy undrain to remove it"
             )]
         );
         let Step::Send(alert) = &steps[0] else {
@@ -422,32 +472,32 @@ mod tests {
         };
         assert_eq!(alert.opens, Opens::Page(Page::Queue));
         assert_eq!(alert.priority, gio::NotificationPriority::High);
-        assert!(watch.reading(&snapshot(&[], 0, true), true).is_empty());
+        assert!(watch.reading(&snapshot(&[], &[], true), true).is_empty());
         assert_eq!(
-            watch.reading(&snapshot(&[], 0, false), true),
+            watch.reading(&snapshot(&[], &[], false), true),
             [Step::Withdraw(ATTENTION_ID.into())]
         );
-        assert!(watch.reading(&snapshot(&[], 0, false), true).is_empty());
+        assert!(watch.reading(&snapshot(&[], &[], false), true).is_empty());
         // Entering it again is another entry.
-        assert_eq!(watch.reading(&snapshot(&[], 0, true), true).len(), 1);
+        assert_eq!(watch.reading(&snapshot(&[], &[], true), true).len(), 1);
     }
 
     #[test]
     fn attention_a_launch_starts_with_is_told_and_one_seen_in_a_window_is_not() {
         let mut watch = Watch::default();
-        assert_eq!(watch.reading(&snapshot(&[], 0, true), true).len(), 1);
+        assert_eq!(watch.reading(&snapshot(&[], &[], true), true).len(), 1);
         let mut watch = Watch::default();
-        assert!(watch.reading(&snapshot(&[], 0, true), false).is_empty());
+        assert!(watch.reading(&snapshot(&[], &[], true), false).is_empty());
         // Closing the window does not make it a new entry, and clearing it has nothing to withdraw.
-        assert!(watch.reading(&snapshot(&[], 0, true), true).is_empty());
-        assert!(watch.reading(&snapshot(&[], 0, false), true).is_empty());
+        assert!(watch.reading(&snapshot(&[], &[], true), true).is_empty());
+        assert!(watch.reading(&snapshot(&[], &[], false), true).is_empty());
     }
 
     #[test]
     fn a_window_or_a_tray_takes_back_what_was_sent_and_only_that() {
         let mut watch = Watch::default();
-        watch.reading(&snapshot(&[], 0, false), true);
-        watch.reading(&snapshot(&[10], 1, true), true);
+        watch.reading(&snapshot(&[], &[], false), true);
+        watch.reading(&snapshot(&[10], &[], true), true);
         let mut taken: Vec<_> = watch
             .covered()
             .into_iter()
@@ -460,8 +510,8 @@ mod tests {
         assert_eq!(taken, ["job-failed-10", ATTENTION_ID]);
         assert!(watch.covered().is_empty(), "nothing is taken back twice");
         // The state that stays is not told again, and clearing it has nothing left to withdraw.
-        assert!(watch.reading(&snapshot(&[10], 1, true), true).is_empty());
-        assert!(watch.reading(&snapshot(&[10], 1, false), true).is_empty());
+        assert!(watch.reading(&snapshot(&[10], &[], true), true).is_empty());
+        assert!(watch.reading(&snapshot(&[10], &[], false), true).is_empty());
     }
 
     #[test]

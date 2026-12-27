@@ -185,6 +185,46 @@ func TestRecentFailures(t *testing.T) {
 	}
 }
 
+// The per-job flag a shell tells a failure by and the queue's count are one decision: a kill after a real failure is
+// critical in tone and in the count's hour, and is neither.
+func TestCountsAsFailureIsTheCountsDecisionPerJob(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	finished := func(minutes int) *string {
+		at := now.Add(-time.Duration(minutes) * time.Minute).Format(time.RFC3339)
+		return &at
+	}
+	done := func(id, minutes, exit int) wire.Job {
+		return job(id, "done", func(j *wire.Job) { j.FinishedAt, j.ExitCode = finished(minutes), &exit })
+	}
+	jobs := []wire.Job{
+		done(1, 30, 7),   // a real failure, reported
+		done(2, 20, 143), // a cancel, twenty minutes after it: critical in tone, not a failure
+		done(3, 10, 137),
+		done(4, 5, 0),
+		job(5, "failed", func(j *wire.Job) { j.FinishedAt = finished(5) }),
+		job(6, "done", code(1)), // no end time
+		done(7, 200, 2),         // old: still its command's failure, only not recent
+	}
+	snapshot := wire.Snapshot{Jobs: jobs}
+	Apply(&snapshot, wire.Settings{}, now)
+	var flagged []int
+	for _, j := range snapshot.Jobs {
+		if j.CountsAsFailure {
+			flagged = append(flagged, j.ID)
+		}
+		if j.ID == 2 && (j.Tone != wire.ToneCritical || j.StatusWord != "Stopped (exit 143)") {
+			t.Errorf("a cancel shows as %q, %q", j.StatusWord, j.Tone)
+		}
+	}
+	if want := []int{1, 5, 7}; fmt.Sprint(flagged) != fmt.Sprint(want) {
+		t.Errorf("flagged %v, want %v", flagged, want)
+	}
+	// The count is the flagged jobs of the last hour, so the two cannot disagree.
+	if snapshot.Queue.RecentFailures != 2 {
+		t.Errorf("%d recent failures, want 2 (jobs 1 and 5)", snapshot.Queue.RecentFailures)
+	}
+}
+
 func TestDrainWords(t *testing.T) {
 	for length, want := range map[time.Duration]string{
 		30 * time.Second: "30 seconds", time.Second: "1 second", 45 * time.Second: "45 seconds", 30 * time.Minute: "30 minutes",
