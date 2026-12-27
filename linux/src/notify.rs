@@ -457,7 +457,7 @@ mod tests {
             })
             .collect();
         taken.sort();
-        assert_eq!(taken, [ATTENTION_ID, "job-failed-10"]);
+        assert_eq!(taken, ["job-failed-10", ATTENTION_ID]);
         assert!(watch.covered().is_empty(), "nothing is taken back twice");
         // The state that stays is not told again, and clearing it has nothing left to withdraw.
         assert!(watch.reading(&snapshot(&[10], 1, true), true).is_empty());
