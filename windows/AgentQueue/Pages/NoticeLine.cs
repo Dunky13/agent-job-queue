@@ -70,6 +70,7 @@ internal static class Announce
     {
 #if TEST_HOOKS
         Log.Add(message);
+        TestJournal.Write("said " + message);
 #endif
         // An error interrupts what is being read; a result waits its turn.
         FrameworkElementAutomationPeer.CreatePeerForElement(source)?.RaiseNotificationEvent(
