@@ -2,7 +2,7 @@
 //! launch beats the desktop, and can go away and come back. The test runs the real service on the session bus the CI wraps
 //! its tests in (`dbus-run-session`), with no watcher, then puts a fake one on the bus and takes it off again. Each change is
 //! waited for on the service's own channel, so nothing here sleeps. A watcher alone is not a host: the tray is up only while a
-//! tray host is registered with the watcher, and the second test follows that with the watcher staying on the bus.
+//! tray host is registered with the watcher, and the second case follows that with the watcher staying on the bus.
 
 use agent_queue::tray::{self, AgentTray};
 use gio::prelude::*;
@@ -10,10 +10,6 @@ use gtk::gio;
 use gtk::glib;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Mutex;
-
-/// The tests share one bus, one watcher name and the default main context, so they take turns.
-static BUS: Mutex<()> = Mutex::new(());
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_XML: &str = r#"<node>
@@ -96,9 +92,16 @@ fn next<T>(channel: &async_channel::Receiver<T>, what: &str) -> T {
     ))
 }
 
+/// One test runs both cases, in turn on one thread: they share the bus, the watcher's name and the default main context, and
+/// GIO hands what an owned name was given back to whichever thread next runs that context, which a second test thread would
+/// not be.
 #[test]
+fn the_tray_follows_its_host() {
+    the_tray_waits_for_a_watcher_that_comes_late_and_follows_it_away_and_back();
+    a_watcher_without_a_host_is_no_tray_until_a_host_registers_and_again_when_it_leaves();
+}
+
 fn the_tray_waits_for_a_watcher_that_comes_late_and_follows_it_away_and_back() {
-    let _turn = BUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (events, _events) = async_channel::unbounded();
     let (host, hosts) = async_channel::unbounded();
     // No watcher on this bus yet: the service starts anyway, as a login launch must, and says the host is absent.
@@ -130,9 +133,7 @@ fn the_tray_waits_for_a_watcher_that_comes_late_and_follows_it_away_and_back() {
     let _ = handle.shutdown();
 }
 
-#[test]
 fn a_watcher_without_a_host_is_no_tray_until_a_host_registers_and_again_when_it_leaves() {
-    let _turn = BUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // The watcher is on the bus before the tray and has no host: the item registers, but nothing would show it.
     let host = Rc::new(Cell::new(false));
     let (registered, items) = async_channel::unbounded();
