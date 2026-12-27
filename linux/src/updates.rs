@@ -265,7 +265,8 @@ pub fn state_home(variable: Option<std::ffi::OsString>, home: &std::path::Path) 
     match variable.map(PathBuf::from) {
         Some(dir)
             if dir.is_absolute()
-                && dir.components().collect::<PathBuf>() == dir
+                // `PathBuf` equality compares components, which ignore a trailing slash; the text must match as Go's `Clean` does.
+                && dir.components().collect::<PathBuf>().as_os_str() == dir.as_os_str()
                 && !dir
                     .components()
                     .any(|c| matches!(c, Component::ParentDir | Component::CurDir)) =>
