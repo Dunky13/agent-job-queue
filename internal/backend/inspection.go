@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -17,6 +16,8 @@ import (
 	"github.com/Dunky13/agent-job-queue/internal/policy"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"github.com/google/shlex"
+
+	"github.com/Dunky13/agent-job-queue/internal/trustedexec"
 )
 
 var genericTitles = map[string]bool{"Shell batch": true, "Python batch": true, "Validation batch": true, "Active validation batch": true}
@@ -169,7 +170,7 @@ func ProjectDescription(g *Gate, directory string) Object {
 	result := Object{"project": project, "branch": "", "directory": directory}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/git", "-C", directory, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel", "--abbrev-ref", "HEAD")
+	cmd := trustedexec.CommandContext(ctx, "/usr/bin/git", "-C", directory, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel", "--abbrev-ref", "HEAD")
 	cmd.Env = envList(g.ControlEnv)
 	output, err := cmd.Output()
 	if err == nil {

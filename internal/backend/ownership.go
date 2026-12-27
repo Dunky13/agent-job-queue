@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -17,6 +16,8 @@ import (
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
+
+	"github.com/Dunky13/agent-job-queue/internal/trustedexec"
 )
 
 func jsonEqual(a, b any) bool {
@@ -27,7 +28,7 @@ func jsonEqual(a, b any) bool {
 func identityCommand(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd := trustedexec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
 	cmd.WaitDelay = time.Second
 	// Its own group: a job's cancel signals the worker's group, and must not kill the probe.

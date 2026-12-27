@@ -3,17 +3,19 @@ package backend
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/trustedexec"
 )
 
 const hookConcurrency = 4
@@ -155,7 +157,7 @@ func (r *hookRunner) run(plugin queuePlugin, relative, event string, input []byt
 	// exit before its descendants, and reaping it would allow its PGID to be
 	// reused during the remaining deadline. The hook receives only its event
 	// on stdin; the supervisor's status and release pipes are closed in it.
-	cmd := exec.Command("/bin/sh", "-c", `"$1" 3>&- 4<&-
+	cmd := trustedexec.CommandContext(context.Background(), "/bin/sh", "-c", `"$1" 3>&- 4<&-
 status=$?
 printf '%s\n' "$status" >&3
 IFS= read -r _ <&4
