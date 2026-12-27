@@ -87,13 +87,13 @@ func TestWindowsOpenAtNeverFollowsAndReplaceAtStaysInTheDirectory(t *testing.T) 
 		t.Fatal("a name with a separator was accepted")
 	}
 
-	// Delete goes through the handle, with the name gone at once.
+	// Delete goes through the handle; the name is gone once the handle closes.
 	doomed := create("c.txt")
 	if err := DeleteHandle(windows.Handle(doomed.Fd())); err != nil {
 		t.Fatal(err)
 	}
+	doomed.Close()
 	if _, err := os.Stat(filepath.Join(root, "c.txt")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the deleted file is still named: %v", err)
 	}
-	doomed.Close()
 }

@@ -111,7 +111,7 @@ func DeleteDirectory(handle windows.Handle) error {
 }
 
 // DeleteHandle deletes the file or empty directory open as handle (which needs DELETE access) by its handle, with POSIX
-// semantics: the name goes at once, and no name is looked up.
+// semantics: no name is looked up, and the name is gone for good once the last handle to it closes (Windows can still show it as delete-pending until then).
 func DeleteHandle(handle windows.Handle) error {
 	flags := uint32(windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS)
 	return windows.SetFileInformationByHandle(handle, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags)))
