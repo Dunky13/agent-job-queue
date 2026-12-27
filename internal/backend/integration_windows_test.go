@@ -4,6 +4,7 @@ package backend
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io/fs"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
 
@@ -479,41 +481,50 @@ func TestWindowsIntegrationPinsTheDirectories(t *testing.T) {
 	}
 }
 
-// A directory opened to write shares no write access, so an empty directory cannot be turned into a junction after it
-// was checked, and a second update is told the directory is in use. Readers still get in.
-func TestWindowsIntegrationWritePinStopsOtherWriters(t *testing.T) {
-	f := windowsIntegrationSetup(t)
-	windowsIntegrationWrite(t, f.claude, []byte("# mine\n"))
-	directory := filepath.Dir(f.claude)
-	openForWrite := func() error {
-		name, err := windows.UTF16PtrFromString(directory)
-		if err != nil {
-			t.Fatal(err)
-		}
-		handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, integrationShareAll, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-		if err == nil {
-			windows.CloseHandle(handle)
-		}
+// windowsIntegrationJunction turns an empty directory into a junction to target, which mklink cannot do to a directory
+// that exists but which a process that can open it for writing can.
+func windowsIntegrationJunction(directory, target string) error {
+	name, err := windows.UTF16PtrFromString(directory)
+	if err != nil {
 		return err
 	}
-	parent, err := integrationWalk(f.claude, false, true)
+	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, integrationShareAll, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(handle)
+	substitute, printed := utf16.Encode([]rune(`\??\`+target)), utf16.Encode([]rune(target))
+	buffer := make([]byte, 16+(len(substitute)+1)*2+(len(printed)+1)*2)
+	binary.LittleEndian.PutUint32(buffer[0:], 0xA0000003) // IO_REPARSE_TAG_MOUNT_POINT
+	binary.LittleEndian.PutUint16(buffer[4:], uint16(len(buffer)-8))
+	binary.LittleEndian.PutUint16(buffer[10:], uint16(len(substitute)*2))
+	binary.LittleEndian.PutUint16(buffer[12:], uint16((len(substitute)+1)*2))
+	binary.LittleEndian.PutUint16(buffer[14:], uint16(len(printed)*2))
+	for index, unit := range append(append(substitute, 0), append(printed, 0)...) {
+		binary.LittleEndian.PutUint16(buffer[16+index*2:], unit)
+	}
+	var returned uint32
+	return windows.DeviceIoControl(handle, windows.FSCTL_SET_REPARSE_POINT, &buffer[0], uint32(len(buffer)), nil, 0, &returned, nil)
+}
+
+// An empty directory made here can become a junction after it was checked. The lock file must not land in the target,
+// and the update must refuse.
+func TestWindowsIntegrationDirectoryTurnedIntoAJunctionLeavesNothing(t *testing.T) {
+	f := windowsIntegrationSetup(t)
+	target := filepath.Join(f.root, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := openForWrite(); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
-		t.Fatalf("a writer opened the pinned directory: %v", err)
+	hooks := integrationHooks{write: integrationPrivateWrite, pinned: func() {
+		if err := windowsIntegrationJunction(filepath.Dir(f.claude), target); err != nil {
+			t.Skipf("this account cannot turn a directory into a junction: %v", err)
+		}
+	}}
+	if err := integrationChange("claude", "install", hooks); err == nil || err.Error() != integrationReparseMessage {
+		t.Fatalf("install = %v, want the reparse refusal", err)
 	}
-	if err := IntegrationChange("claude", "install"); !errors.Is(err, errIntegrationBusy) {
-		t.Fatalf("install in a directory held for writing = %v", err)
-	}
-	if row := windowsIntegrationRow(t, "claude"); row["error"] != nil || row["configured"] != false {
-		t.Fatalf("status while the directory is held: %v", row)
-	}
-	if err := parent.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := openForWrite(); err != nil {
-		t.Fatalf("the directory stays pinned after Close: %v", err)
+	if names := windowsIntegrationEntries(t, target); len(names) != 0 {
+		t.Fatalf("the junction's target holds %v", names)
 	}
 }
 

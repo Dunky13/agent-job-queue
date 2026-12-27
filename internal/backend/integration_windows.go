@@ -138,7 +138,7 @@ func integrationInspect(file *os.File) (integrationIdentity, error) {
 var (
 	errIntegrationReparse = errors.New(integrationReparseMessage)
 	errIntegrationText    = errors.New(integrationNotTextMessage)
-	errIntegrationBusy    = errors.New("Instructions directory is in use by another program or another update; try again when it finishes")
+	errIntegrationBusy    = errors.New("Instructions directory is in use by another program; try again when it finishes")
 )
 
 // integrationFileSafe is the Unix rule for the file itself: regular, single-link, owned by the current user, and
@@ -196,9 +196,9 @@ const integrationChildBudget = 60
 
 // integrationDirectory is the pinned directory that holds the instructions, with every directory above it. Each
 // handle has list access and does not share delete, so no directory of the path can be renamed or replaced while the
-// value is open. The one that holds the file, when it is opened to write, also has write access and does not share
-// write, so no other handle can write to it, which stops an empty directory being turned into a junction. The files in
-// it are still opened by their full path, not relative to the handle; see ADR 0015.
+// value is open. It shares write, because the rename of a file into the directory opens it for writing and a handle
+// that withheld that would refuse our own replacement. The files in it are opened by their full path, not relative to
+// the handle; see ADR 0015.
 type integrationDirectory struct {
 	path       string
 	chain      []*os.File
@@ -217,9 +217,17 @@ func (directory *integrationDirectory) Close() error {
 	return first
 }
 
-// sync flushes the pinned directory, which needs the write access of a write pin.
-func (directory *integrationDirectory) sync() error {
-	return windows.FlushFileBuffers(windows.Handle(directory.chain[len(directory.chain)-1].Fd()))
+// stillDirectory says the pinned directory is not a reparse point. Another handle may write to it, so an empty
+// directory can be turned into a junction after it was checked; the handle answers for the object it holds.
+func (directory *integrationDirectory) stillDirectory() error {
+	var data windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(directory.chain[len(directory.chain)-1].Fd()), &data); err != nil {
+		return err
+	}
+	if data.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return errIntegrationReparse
+	}
+	return nil
 }
 
 const (
@@ -280,18 +288,13 @@ func integrationPathParts(path string) (string, []string, error) {
 	return volume, parts, nil
 }
 
-// integrationParent walks the path for reading, and with create makes the missing directories (the Unix signature).
-func integrationParent(path string, create bool) (*integrationDirectory, error) {
-	return integrationWalk(path, create, false)
-}
-
-// integrationWalk walks the path from the drive root, pinning each directory, and returns the one that holds the
-// file; write opens that one for writing too. The trust anchor is the user's profile directory (a known folder, never
+// integrationParent walks the path from the drive root, pinning each directory, and returns the one that holds the
+// file. The trust anchor is the user's profile directory (a known folder, never
 // an environment variable) when the path is under it, or else the path's first directory owned by the current user.
 // From the anchor down every directory must satisfy integrationDirectorySafe; above it each must still be a real
 // directory. With create, missing directories below the anchor are made owner-only, and any made here are removed
 // again when the walk refuses.
-func integrationWalk(path string, create, write bool) (*integrationDirectory, error) {
+func integrationParent(path string, create bool) (*integrationDirectory, error) {
 	volume, parts, err := integrationPathParts(path)
 	if err != nil {
 		return nil, err
@@ -324,10 +327,7 @@ func integrationWalk(path string, create, write bool) (*integrationDirectory, er
 			current = filepath.Join(current, parts[index])
 		}
 		final := index == len(parts)-1
-		access, share := uint32(windows.FILE_LIST_DIRECTORY), uint32(windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
-		if final && write {
-			access, share = windows.FILE_LIST_DIRECTORY|windows.GENERIC_WRITE, windows.FILE_SHARE_READ
-		}
+		const access, share = windows.FILE_LIST_DIRECTORY, windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE
 		file, identity, openErr := integrationOpenDirectory(current, access, share)
 		if errors.Is(openErr, fs.ErrNotExist) && create && anchored {
 			if err := winsec.CreateDirectory(current); err != nil && !errors.Is(err, fs.ErrExist) {
@@ -428,6 +428,9 @@ func integrationReadPath(path string) ([]byte, *integrationIdentity, error) {
 }
 
 func integrationSameFile(parent *integrationDirectory, path string, data []byte, before *integrationIdentity) error {
+	if err := parent.stillDirectory(); err != nil {
+		return err
+	}
 	actual, current, err := integrationRead(parent, filepath.Base(path))
 	if err != nil {
 		return err
@@ -500,9 +503,11 @@ func integrationApplyAccess(file *os.File, access string) error {
 }
 
 // Hooks belong to the operation, so concurrency tests need no global mutable state. write creates a file in the
-// directory and returns it open; replaced runs after the replacement, once the new file's handle is closed.
+// directory and returns it open; pinned runs once the directory is pinned and replaced after the replacement, once the
+// new file's handle is closed.
 type integrationHooks struct {
 	write    func(*integrationDirectory, string, []byte) (*os.File, error)
+	pinned   func() // after the walk, before anything is created
 	replaced func()
 }
 
@@ -535,16 +540,30 @@ func integrationChange(runner, action string, hooks integrationHooks) error {
 			return nil
 		}
 	}
-	parent, err := integrationWalk(path, action == "install", true)
+	parent, err := integrationParent(path, action == "install")
 	if err != nil {
 		return err
 	}
 	defer parent.Close()
-	lock, err := openPrivate(filepath.Join(parent.path, ".agent-job-queue.lock"), openLockFile)
+	if hooks.pinned != nil {
+		hooks.pinned()
+	}
+	lockPath := filepath.Join(parent.path, ".agent-job-queue.lock")
+	_, statErr := lstat(lockPath)
+	fresh := errors.Is(statErr, fs.ErrNotExist)
+	lock, err := openPrivate(lockPath, openLockFile)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
+	// A directory turned into a junction after it was checked would have taken the lock file into the link's target.
+	if err := parent.stillDirectory(); err != nil {
+		if fresh {
+			_ = lock.Close()
+			_ = os.Remove(lockPath)
+		}
+		return err
+	}
 	held, err := integrationInspect(lock)
 	if err != nil {
 		return err
@@ -586,7 +605,7 @@ func integrationChange(runner, action string, hooks integrationHooks) error {
 		if err := backup.Close(); err != nil {
 			return err
 		}
-		if err := parent.sync(); err != nil {
+		if err := syncDirectory(parent.path); err != nil {
 			return err
 		}
 	}
@@ -619,5 +638,5 @@ func integrationChange(runner, action string, hooks integrationHooks) error {
 	if hooks.replaced != nil {
 		hooks.replaced()
 	}
-	return parent.sync()
+	return syncDirectory(parent.path)
 }
