@@ -154,7 +154,14 @@ func defaultDataDirectory(home string) (string, error) {
 	return filepath.Join(home, ".local/share/agent-heavy"), nil
 }
 
+// defaultConfigDirectory is under the local application data folder. A test binary may name another with
+// AGENT_HEAVY_TEST_CONFIG, so a test never writes the real runners.json; testing.Testing is false in every release binary.
 func defaultConfigDirectory(string) (string, error) {
+	if testing.Testing() {
+		if directory := os.Getenv("AGENT_HEAVY_TEST_CONFIG"); directory != "" {
+			return directory, nil
+		}
+	}
 	folder, err := winsec.LocalAppData()
 	if err != nil {
 		return "", err

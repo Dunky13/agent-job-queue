@@ -6,14 +6,11 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode"
 
 	"golang.org/x/sys/unix"
 )
@@ -50,18 +47,6 @@ func integrationDirectorySafe(descriptor int, final bool) error {
 		return errors.New("Instructions directory must be owned by you and not group/world-writable")
 	}
 	return nil
-}
-
-func integrationValidPath(path string) bool {
-	if !filepath.IsAbs(path) {
-		return false
-	}
-	for _, part := range strings.Split(path, string(filepath.Separator)) {
-		if part == ".." {
-			return false
-		}
-	}
-	return true
 }
 
 func integrationParent(path string, create bool) (*os.File, error) {
@@ -153,80 +138,6 @@ func integrationReadPath(path string) ([]byte, *integrationIdentity, error) {
 	}
 	defer parent.Close()
 	return integrationRead(parent, filepath.Base(path))
-}
-
-func (runner integrationRunner) target() (string, error) {
-	home, configured := "", false
-	if runner.HomeVariable != "" {
-		home, configured = os.LookupEnv(runner.HomeVariable)
-	}
-	if !configured && runner.directory == "" {
-		// User entry without a configured home variable: the file is absolute or relative to the user's home.
-		path := runner.InstructionFile
-		if !filepath.IsAbs(path) {
-			path = integrationHome() + "/" + path
-		}
-		if !integrationValidPath(path) {
-			return "", fmt.Errorf("%s instruction file must be a path without '..'", runner.Name)
-		}
-		return filepath.Clean(path), nil
-	}
-	if !configured {
-		home = filepath.Join(integrationHome(), runner.directory)
-	}
-	if !integrationValidPath(home) {
-		return "", fmt.Errorf("%s must be an absolute directory without '..'", runner.HomeVariable)
-	}
-	if runner.override != "" {
-		override := filepath.Join(home, runner.override)
-		content, info, err := integrationReadPath(override)
-		if err != nil {
-			return "", err
-		}
-		// Go's unicode.IsSpace matches Rust's White_Space property, including lossy UTF-8 handling.
-		if info != nil && strings.TrimFunc(string(content), unicode.IsSpace) != "" {
-			return override, nil
-		}
-	}
-	return filepath.Join(home, filepath.Base(runner.InstructionFile)), nil
-}
-
-func IntegrationSnapshot() Object {
-	rows := []Object{}
-	runners, registryErr := integrationRunners()
-	for _, runner := range runners {
-		row := Object{"id": runner.ID, "name": runner.Name, "path": nil, "configured": false, "error": nil}
-		path, err := runner.target()
-		if err == nil {
-			row["path"] = path
-			var content []byte
-			content, _, err = integrationReadPath(path)
-			if err == nil {
-				var managed bool
-				_, _, managed, err = integrationManaged(content)
-				row["configured"] = managed
-				if runner.maxBytes > 0 && managed && len(content) > runner.maxBytes {
-					row["configured"] = false
-					err = fmt.Errorf("%s instructions exceed its default %d KiB instruction budget", runner.Name, runner.maxBytes/1024)
-				}
-			}
-		}
-		if err != nil {
-			row["error"] = err.Error()
-		}
-		rows = append(rows, row)
-	}
-	if registryErr != nil {
-		registryPath, _ := integrationRegistryPath()
-		rows = append(rows, Object{"id": integrationRegistryErrorID, "name": "Runner registry", "path": registryPath, "configured": false, "error": registryErr.Error()})
-	}
-	// registry is where the user lists another harness, as Go resolves it (the XDG configuration directory on Linux), so a
-	// shell words "list it in ..." with the file this build reads, not a path it guessed.
-	var registry any
-	if path, err := integrationRegistryPath(); err == nil {
-		registry = path
-	}
-	return Object{"runners": rows, "instruction": IntegrationInstruction(), "registry": registry}
 }
 
 func integrationSameFile(parent *os.File, path string, data []byte, before *integrationIdentity) error {
@@ -330,39 +241,9 @@ func integrationChange(runner, action string, hooks integrationHooks) error {
 	if err != nil {
 		return err
 	}
-	start, end, managed, err := integrationManaged(data)
-	if err != nil {
+	replacement, err := integrationReplacement(spec, action, data)
+	if err != nil || replacement == nil {
 		return err
-	}
-	var replacement []byte
-	if action == "install" && managed {
-		separator := 0
-		if bytes.HasPrefix(data[start:end], []byte("\n\n")) {
-			separator = 2
-		}
-		current := integrationBlock(separator)
-		if bytes.Equal(data[start+separator:end], current) {
-			return nil
-		}
-		// An earlier instruction text is replaced in place.
-		replacement = append(append(append([]byte{}, data[:start+separator]...), current...), data[end:]...)
-	} else if action == "install" {
-		separator := 0
-		if len(data) > 0 {
-			separator = 2
-		}
-		replacement = append(append(append([]byte{}, data...), bytes.Repeat([]byte{'\n'}, separator)...), integrationBlock(separator)...)
-	} else {
-		if !managed {
-			return nil
-		}
-		replacement = append(append([]byte{}, data[:start]...), data[end:]...)
-	}
-	if len(replacement) > integrationMaxBytes {
-		return errors.New("Resulting instructions exceed the 1 MiB safety limit")
-	}
-	if action == "install" && spec.maxBytes > 0 && len(replacement) > spec.maxBytes {
-		return fmt.Errorf("%s instructions would exceed its default %d KiB instruction budget", spec.Name, spec.maxBytes/1024)
 	}
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {
@@ -404,69 +285,4 @@ func integrationChange(runner, action string, hooks integrationHooks) error {
 		return err
 	}
 	return parent.Sync()
-}
-
-func IntegrationMain(args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Agent integration: status, install, or remove is required")
-		return 2
-	}
-	action, runner, jsonOutput := args[0], "", false
-	if action != "status" && action != "install" && action != "remove" {
-		fmt.Fprintln(os.Stderr, "Agent integration: unknown action")
-		return 2
-	}
-	for index := 1; index < len(args); index++ {
-		switch args[index] {
-		case "--json":
-			jsonOutput = true
-		case "--runner":
-			index++
-			if index >= len(args) || !integrationRunnerID.MatchString(args[index]) {
-				fmt.Fprintln(os.Stderr, "Agent integration: invalid --runner")
-				return 2
-			}
-			runner = args[index]
-		default:
-			fmt.Fprintln(os.Stderr, "Agent integration: unknown argument")
-			return 2
-		}
-	}
-	if action != "status" && runner == "" {
-		fmt.Fprintln(os.Stderr, "Agent integration: --runner is required for install/remove")
-		return 2
-	}
-	if action != "status" {
-		if err := IntegrationChange(runner, action); err != nil {
-			fmt.Fprintf(os.Stderr, "Agent integration: %v\n", err)
-			return 1
-		}
-	}
-	state := IntegrationSnapshot()
-	if jsonOutput {
-		if err := json.NewEncoder(os.Stdout).Encode(state); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		return 0
-	}
-	exit := 0
-	for _, row := range state["runners"].([]Object) {
-		status := "Not configured by this app"
-		if row["configured"] == true {
-			status = "Configured by this app"
-		}
-		if row["error"] != nil {
-			status = row["error"].(string)
-			if runner == "" || row["id"] == runner {
-				exit = 1
-			}
-		}
-		path := "Invalid instruction directory"
-		if row["path"] != nil {
-			path = row["path"].(string)
-		}
-		fmt.Printf("%s: %s\n  %s\n", row["name"], status, path)
-	}
-	return exit
 }

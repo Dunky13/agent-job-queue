@@ -4,7 +4,6 @@ package backend
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -691,32 +690,6 @@ func TestIntegrationSnapshotNamesTheRegistry(t *testing.T) {
 	}
 }
 
-// integrationGolden writes or checks one status the Linux shell reads strictly. The paths in it are those of a fixed
-// account, never the machine's: the temporary home the scenario used is replaced before the comparison.
-func integrationGolden(t *testing.T, name, home string) {
-	t.Helper()
-	body, err := json.Marshal(IntegrationSnapshot())
-	if err != nil {
-		t.Fatal(err)
-	}
-	body = bytes.ReplaceAll(body, []byte(home), []byte("/srv/queue-account"))
-	var indented bytes.Buffer
-	if err := json.Indent(&indented, body, "", "  "); err != nil {
-		t.Fatal(err)
-	}
-	indented.WriteByte('\n')
-	path := filepath.Join("../../native/tests/fixtures", name)
-	if *updateStatusContract {
-		if err := os.WriteFile(path, indented.Bytes(), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, indented.Bytes()) {
-		t.Errorf("%s is stale (%v). Regenerate it on Linux with: go test -p 2 ./internal/backend -run '^TestIntegrationContractGolden$' -update", path, err)
-	}
-}
-
 // The instruction names the packaged command, which differs on macOS, so the golden is Linux's.
 func TestIntegrationContractGolden(t *testing.T) {
 	if runtime.GOOS != "linux" {
@@ -735,11 +708,11 @@ func TestIntegrationContractGolden(t *testing.T) {
 	if err := os.Chmod(f.claude, 0666); err != nil {
 		t.Fatal(err)
 	}
-	integrationGolden(t, "agents-status-linux.json", f.home)
+	integrationGolden(t, "agents-status-linux.json", f.home, "/srv/queue-account", "Regenerate it on Linux with")
 
 	// A registry Go cannot load keeps the built-in rows and adds its error row.
 	integrationTestWrite(t, registry, []byte(`[{"id":"Bad Id","name":"Bad","instructionFile":"a.md"}]`))
-	integrationGolden(t, "agents-status-registry-error-linux.json", f.home)
+	integrationGolden(t, "agents-status-registry-error-linux.json", f.home, "/srv/queue-account", "Regenerate it on Linux with")
 }
 
 // On Linux the registry lives in the configuration directory the paths record holds, which XDG_CONFIG_HOME sets when setup
