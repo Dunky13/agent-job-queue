@@ -1,7 +1,7 @@
 # Reads the running app's Queue page the way a screen reader does, through UI Automation, and prints what it
 # finds as JSON: each List with its name and the ListItems inside it, with their names and their place in the set.
 # Run with Windows PowerShell (powershell.exe), whose .NET Framework ships the UI Automation client.
-param([Parameter(Mandatory)][int]$ProcessId, [switch]$Meters, [switch]$Controls, [switch]$Dialog, [switch]$Selected, [switch]$Accelerators)
+param([Parameter(Mandatory)][int]$ProcessId, [switch]$Meters, [switch]$Controls, [switch]$Dialog, [switch]$Selected, [switch]$Accelerators, [string]$Focus = '')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $automation = [System.Windows.Automation.AutomationElement]
@@ -61,6 +61,14 @@ function Find-All($scope, $element, $type) {
 # PositionInSet and SizeOfSet have no managed constants; these are UIA_PositionInSetPropertyId and UIA_SizeOfSetPropertyId.
 $position = [System.Windows.Automation.AutomationProperty]::LookupById(30152)
 $size = [System.Windows.Automation.AutomationProperty]::LookupById(30153)
+if ($Focus) {
+  # Puts the keyboard on the named control, as Tab or a screen reader's cursor does, so a real key press that follows reaches it.
+  $target = $window.FindAll('Descendants', [System.Windows.Automation.Automation]::ControlViewCondition) | Where-Object { $_.Current.Name -eq $Focus -and $_.Current.IsKeyboardFocusable } | Select-Object -First 1
+  if ($null -eq $target) { throw "UI Automation has no keyboard-focusable control named '$Focus'." }
+  $target.SetFocus()
+  ConvertTo-Json -Compress -InputObject ([pscustomobject]@{ name = $Focus; focused = $target.Current.HasKeyboardFocus })
+  exit 0
+}
 if ($Controls) {
   # The settings pages' controls as a screen reader meets them in the control view: menus, number boxes, the switch and buttons, each with its name, its
   # state and (where it has one) its toggle state, range or value, and its status, which says why its data is not valid. (The managed client has no
@@ -70,7 +78,7 @@ if ($Controls) {
     $type = $element.Current.ControlType.ProgrammaticName
     if ($type -notin 'ControlType.ComboBox', 'ControlType.Spinner', 'ControlType.Button', 'ControlType.Edit') { continue }
     $patterns = @($element.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName })
-    $info = [ordered]@{ name = $element.Current.Name; type = $type; enabled = $element.Current.IsEnabled; status = $element.Current.ItemStatus; toggle = $null; minimum = $null; maximum = $null; value = $null }
+    $info = [ordered]@{ name = $element.Current.Name; type = $type; enabled = $element.Current.IsEnabled; status = $element.Current.ItemStatus; help = $element.Current.HelpText; focused = $element.Current.HasKeyboardFocus; toggle = $null; minimum = $null; maximum = $null; value = $null }
     if ($patterns -contains 'TogglePatternIdentifiers.Pattern') { $info.toggle = $element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState.ToString() }
     if ($patterns -contains 'RangeValuePatternIdentifiers.Pattern') {
       $range = $element.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current

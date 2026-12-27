@@ -15,6 +15,12 @@ internal interface IQueueBackend
     /// <summary>The headroom and the range Go accepts, which the Scheduling page reads when it opens and on Refresh (not with every poll).</summary>
     Task<ResourceSettings> ReadSettingsAsync(CancellationToken cancellation);
 
+    /// <summary>Every coding agent Go manages and whether the queue's instructions are in its file, which the Agents page reads when it opens and on Refresh (not with every poll).</summary>
+    Task<AgentIntegration> ReadAgentsAsync(CancellationToken cancellation);
+
+    /// <summary>Installs or removes the queue's instructions for one agent (<c>install</c> or <c>remove</c>) and answers with the status after the change.</summary>
+    Task<AgentIntegration> ChangeAgentAsync(string action, string runner, CancellationToken cancellation);
+
     /// <summary>The latest 64 KB of a job's output, for the inspector.</summary>
     Task<string> ReadLogAsync(string path, CancellationToken cancellation);
 
@@ -28,6 +34,8 @@ internal sealed class CliBackend(QueueClient client) : IQueueBackend
     public Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation) => client.ChangeAsync(command, cancellation);
     public Task<Advice> ReadAdviceAsync(CancellationToken cancellation) => client.AdviceAsync(cancellation);
     public Task<ResourceSettings> ReadSettingsAsync(CancellationToken cancellation) => client.SettingsAsync(cancellation);
+    public Task<AgentIntegration> ReadAgentsAsync(CancellationToken cancellation) => client.AgentsAsync(QueueCommand.AgentsStatus, cancellation);
+    public Task<AgentIntegration> ChangeAgentAsync(string action, string runner, CancellationToken cancellation) => client.AgentsAsync(QueueCommand.Agents(action, runner), cancellation);
     public Task<string> ReadLogAsync(string path, CancellationToken cancellation) => LogTail.ReadAsync(path, cancellation);
     public IDesktop Desktop { get; } = new ShellDesktop();
 }
@@ -36,9 +44,58 @@ internal sealed class CliBackend(QueueClient client) : IQueueBackend
 /// A recorded status for the screenshots and the launch check. A change it accepts is applied to the recorded status, as
 /// the daemon would: Run next moves the job to the front of its lane, so the real change path can be exercised end to end.
 /// </summary>
-internal sealed class FixtureBackend(string path, string? advicePath = null, string? settingsPath = null) : IQueueBackend
+internal sealed class FixtureBackend(string path, string? advicePath = null, string? settingsPath = null, string? agentsPath = null, string? agentsRefusal = null) : IQueueBackend
 {
-    private System.Text.Json.Nodes.JsonObject? state, settings;
+    private System.Text.Json.Nodes.JsonObject? state, settings, agents;
+
+    /// <summary>How many times the agents were read, which the launch check uses to prove when the Agents page reads them.</summary>
+    public int AgentReads { get; private set; }
+
+    /// <summary>Whether the next read of the agents fails, which the launch check uses to prove the page says so.</summary>
+    public bool FailNextAgents { get; set; }
+
+    // The recorded agents are Go's own answer (agents-status-*.json, written by TestIntegrationContractGolden); without one the recorded queue has none to give.
+    public Task<AgentIntegration> ReadAgentsAsync(CancellationToken cancellation)
+    {
+        AgentReads++;
+        if (FailNextAgents)
+        {
+            FailNextAgents = false;
+            throw new ClientException("The recorded queue did not answer the agents.");
+        }
+        return Task.FromResult(AgentIntegration.Parse(RecordedAgents().ToJsonString()));
+    }
+
+    private System.Text.Json.Nodes.JsonObject RecordedAgents()
+    {
+        // A controller that cannot answer, as Go's Windows command cannot yet: every read and change fails with its sentence, as the page is told it.
+        if (agentsRefusal is not null) throw new ClientException(agentsRefusal);
+        if (agentsPath is null) throw new ClientException("The recorded queue has no agents.");
+        return agents ??= System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(agentsPath))!.AsObject();
+    }
+
+    // A change is applied to the recorded answer as Go would answer it: an agent Go gave a reason for is refused with it, the others take the
+    // section in or out. The page's own commands are recorded, exactly as the controller would have received them.
+    public async Task<AgentIntegration> ChangeAgentAsync(string action, string runner, CancellationToken cancellation)
+    {
+        var command = QueueCommand.Agents(action, runner);
+        var recorded = RecordedAgents();
+        Changes.Add([.. command.Arguments]);
+#if TEST_HOOKS
+        TestJournal.Write("sent " + string.Join(' ', command.Arguments));
+#endif
+        if (HoldChange is { } held) await held.Task.ConfigureAwait(false);
+        if (RefuseNextChange is { } refusal)
+        {
+            RefuseNextChange = null;
+            throw new ClientException(refusal);
+        }
+        var row = recorded["runners"]!.AsArray().FirstOrDefault(r => (string?)r!["id"] == runner)
+            ?? throw new ClientException("Agent integration: invalid --runner");
+        if ((string?)row["error"] is { } reason) throw new ClientException("Agent integration: " + reason);
+        row["configured"] = action == "install";
+        return AgentIntegration.Parse(recorded.ToJsonString());
+    }
 
     /// <summary>How many times the headroom was read, which the launch check uses to prove when the Scheduling page reads it.</summary>
     public int SettingsReads { get; private set; }
@@ -106,6 +163,12 @@ internal sealed class FixtureBackend(string path, string? advicePath = null, str
 #if TEST_HOOKS
     /// <summary>Replaces the recorded queue, as the daemon changing it would; the next read shows it.</summary>
     public void Replace(string json) => state = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+
+    /// <summary>Replaces the recorded agents, as the person editing <c>runners.json</c> would; the next read shows them.</summary>
+    public void ReplaceAgents(string json) => agents = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+
+    /// <summary>The recorded agents as they stand, which the launch check edits.</summary>
+    public string RecordedAgentsJson() => RecordedAgents().ToJsonString();
 #endif
 
     // A recorded run has no log file; the Mac's fixture says the same.
@@ -181,6 +244,10 @@ internal sealed class PendingBackend : IQueueBackend
     public Task<Advice> ReadAdviceAsync(CancellationToken cancellation) => throw new ClientException("The queue has not answered yet.");
 
     public Task<ResourceSettings> ReadSettingsAsync(CancellationToken cancellation) => throw new ClientException("The queue has not answered yet.");
+
+    public Task<AgentIntegration> ReadAgentsAsync(CancellationToken cancellation) => throw new ClientException("The queue has not answered yet.");
+
+    public Task<AgentIntegration> ChangeAgentAsync(string action, string runner, CancellationToken cancellation) => throw new ClientException("The queue has not answered yet.");
 
     public Task<string> ReadLogAsync(string path, CancellationToken cancellation) => Task.FromResult("");
 
