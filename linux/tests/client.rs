@@ -149,7 +149,12 @@ const REMOTE_SCRIPTS: &[(&str, &str)] = &[
     ),
     (
         "remote-refused",
-        "echo '{\"error\":\"Use at least 4 characters. No special characters required.\"}'\nexit 125",
+        "echo '{\"error\":\"Use at least 4 characters. No special characters required.\",\"kind\":\"password\"}'\nexit 125",
+    ),
+    // A Go failure that is not about the password: the controller's lock, a failed enable.
+    (
+        "remote-locked",
+        "echo '{\"error\":\"Remote service registry is busy\"}'\nexit 125",
     ),
     ("remote-contract", "echo '{\"jobs\":[]}'"),
 ];
@@ -410,7 +415,7 @@ fn phone_access_is_read_and_changed_through_the_macs_commands() {
             .is_err()
     );
     match controller("remote-refused").phone_configure("abc") {
-        Err(ClientError::Failed(text)) => {
+        Err(ClientError::PasswordRefused(text)) => {
             assert_eq!(
                 text,
                 "Use at least 4 characters. No special characters required."
@@ -487,8 +492,25 @@ fn go_s_refusal_is_shown_whole_whatever_the_password() {
         "My port is 8443",
     ] {
         match controller("remote-refused").phone_configure(password) {
-            Err(ClientError::Failed(text)) => assert_eq!(text, go, "{password}"),
+            Err(ClientError::PasswordRefused(text)) => assert_eq!(text, go, "{password}"),
             other => panic!("{other:?}"),
         }
     }
+}
+
+/// Only Go's refusal of the password is about the password: another structured failure of Go's is told in its words and is not.
+#[test]
+fn only_a_password_refusal_is_about_the_password() {
+    match controller("remote-locked").phone_configure("correct horse") {
+        Err(ClientError::Failed(text)) => assert_eq!(text, "Remote service registry is busy"),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        controller("remote-locked").phone_enabled(true),
+        Err(ClientError::Failed(_))
+    ));
+    assert!(matches!(
+        controller("remote-echo").phone_configure("correct horse"),
+        Err(ClientError::Failed(_))
+    ));
 }

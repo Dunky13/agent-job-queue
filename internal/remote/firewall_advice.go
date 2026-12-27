@@ -51,12 +51,14 @@ type firewallFacts struct {
 // zoneName is what a firewalld zone is called; anything else is never put in a command to copy.
 var zoneName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 
-// advice is the advice these facts call for, or nil when there is none or the facts are not believable.
+// advice is the advice these facts call for, or nil when there is none or the port is not believable. A zone that is not a plain
+// name leaves out firewalld's command only: ufw's is about another firewall and stays.
 func (f firewallFacts) advice() *firewallAdvice {
-	if f.Port < 1024 || f.Port > 65535 || f.Zone != "" && !zoneName.MatchString(f.Zone) {
+	if f.Port < 1024 || f.Port > 65535 {
 		return nil
 	}
-	return linuxFirewallAdvice(f.Port, f.Firewalld, f.Zone, f.FirewalldOpen, f.UFW)
+	firewalld := f.Firewalld && (f.Zone == "" || zoneName.MatchString(f.Zone))
+	return linuxFirewallAdvice(f.Port, firewalld, f.Zone, f.FirewalldOpen, f.UFW)
 }
 
 // recordFirewallAdvice asks the host firewall (once, when access is enabled or when the person asks again) and keeps what it found.

@@ -69,11 +69,12 @@ type remotePaths struct {
 // appStartsService is true where the app, not a launch registration, starts the service once enable has recorded the choice.
 func (p remotePaths) appStartsService() bool { return p.managedApp != "" || p.linuxApp }
 
-// refuseTestMode fails closed: a published build never moves its state, settings and tools to a test mode's, whoever set the
-// variables that ask for it.
+// refuseTestMode fails closed: a published Linux build never moves its state, settings and tools to a test mode's, whoever set the
+// variables that ask for it. Only the Linux build links `published` (scripts/build-linux.sh): the Mac's and Windows' release
+// `agent-remote` is still run in test mode by the release smoke tests, so they are not refused here.
 func refuseTestMode(p remotePaths, published bool) error {
 	if published && (p.testing || p.installTesting) {
-		return errors.New("Test mode is not available in a published build")
+		return errors.New("Test mode is not available in a published Linux build")
 	}
 	return nil
 }
@@ -719,10 +720,10 @@ type preparedConfiguration struct {
 func prepareConfiguration(value map[string]json.RawMessage) (*preparedConfiguration, error) {
 	password, ok := text(value["password"])
 	if !ok || utf8.RuneCountInString(password) < 4 || !printable(password) {
-		return nil, errors.New("Use at least 4 characters. No special characters required.")
+		return nil, passwordRefusal("Use at least 4 characters. No special characters required.")
 	}
 	if len(password) > 72 {
-		return nil, errors.New("Password must be at most 72 UTF-8 bytes for bcrypt")
+		return nil, passwordRefusal("Password must be at most 72 UTF-8 bytes for bcrypt")
 	}
 	port := int64(defaultPort)
 	if value["port"] != nil {
@@ -1931,7 +1932,18 @@ func runMain(arguments []string, inputReader io.Reader, prepare func(map[string]
 	return 0
 }
 
+// passwordRefusal is Go's refusal of the password itself. It alone is printed with `"kind": "password"`, so a shell marks the
+// password field for it and for nothing else (a lock, a failed enable and a bad port are not about the password).
+type passwordRefusal string
+
+func (e passwordRefusal) Error() string { return string(e) }
+
 func printFailure(err error) int {
-	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"error": err.Error()})
+	failure := map[string]any{"error": err.Error()}
+	var refusal passwordRefusal
+	if errors.As(err, &refusal) {
+		failure["kind"] = "password"
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(failure)
 	return 125
 }

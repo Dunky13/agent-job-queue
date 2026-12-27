@@ -125,7 +125,7 @@ case "$*" in
   input=$(cat)
   echo "$input" >> "$d/stdin"
   case "$input" in
-  '{{"password":"abc"}}') echo '{{"error":"Use at least 4 characters. No special characters required."}}'; exit 125 ;;
+  '{{"password":"abc"}}') echo '{{"error":"Use at least 4 characters. No special characters required.","kind":"password"}}'; exit 125 ;;
   '{{"password":"echo-me-1234"}}') echo 'Cannot use echo-me-1234 here' >&2; exit 125 ;;
   '{{"password":"correct horse"}}') if [ ! -f "$d/current-enabled" ]; then cp "$d/saved" "$d/current"; fi; cat "$d/current" ;;
   *) exit 8 ;;
@@ -466,6 +466,11 @@ fn live_walkthrough(app: &adw::Application, shared: &serde_json::Value) {
     settle(&shell);
     let texts = phone_page.shown_text();
     assert!(has(&texts, "Cannot use [redacted] here"), "{texts:?}");
+    // That failure is not Go's refusal of the password, so the field is not marked: only the page says it.
+    assert!(!gtk::test_accessible_has_state(
+        &accessible(phone_page.password_row()),
+        gtk::AccessibleState::Invalid
+    ));
     assert!(!texts.iter().any(|t| t.contains("echo-me-1234")));
     // Access is on already, so the password is only changed: one command, no enable, and the helper is not told again.
     phone_page.password_row().set_text("correct horse");

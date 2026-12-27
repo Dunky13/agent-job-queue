@@ -31,6 +31,8 @@ pub enum ClientError {
     Failed(String),
     /// The controller answered with JSON this app does not understand.
     Contract(String),
+    /// Go refused the password itself (`"kind": "password"`), in its own words; the one failure that is about the password field.
+    PasswordRefused(String),
 }
 
 impl fmt::Display for ClientError {
@@ -43,7 +45,7 @@ impl fmt::Display for ClientError {
                 d.as_secs()
             ),
             Self::Overflow => f.write_str("The queue response exceeds the 2 MB display limit."),
-            Self::Failed(text) => f.write_str(text),
+            Self::Failed(text) | Self::PasswordRefused(text) => f.write_str(text),
             Self::Contract(why) => write!(
                 f,
                 "The queue answered with a response this app does not understand: {why}"
@@ -349,7 +351,11 @@ impl Client {
         if command.structured_errors
             && let Ok(failure) = serde_json::from_slice::<Failure>(&out)
         {
-            return Err(ClientError::Failed(failure.error));
+            return Err(if failure.kind.as_deref() == Some("password") {
+                ClientError::PasswordRefused(failure.error)
+            } else {
+                ClientError::Failed(failure.error)
+            });
         }
         let secret = command
             .input

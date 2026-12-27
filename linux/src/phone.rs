@@ -164,7 +164,19 @@ pub fn parse(bytes: &[u8]) -> Result<Status, ClientError> {
     if fits {
         Ok(status)
     } else {
-        Err(ClientError::Failed(copy::UNEXPECTED.into()))
+        // The answer is not one this app believes: a break of the contract, whatever words the page then uses (`copy::UNEXPECTED`).
+        Err(ClientError::Contract(
+            "a value this answer cannot have".into(),
+        ))
+    }
+}
+
+/// What the page says of a failure: Go's and the system's words as they are, and for an answer this app does not understand the
+/// page's own sentence (a contract break is classed as one, and the queue's wording would name the wrong thing).
+pub fn words(error: &ClientError) -> String {
+    match error {
+        ClientError::Contract(_) => copy::UNEXPECTED.to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -183,17 +195,13 @@ pub fn password_in(input: &[u8]) -> Option<String> {
         .map(String::from)
 }
 
-/// The most characters of a password looked for in a controller's output: no one types more, and Go refuses a password over 72
-/// bytes, so a longer one saved nothing.
-const REDACT_LIMIT: usize = 4096;
-
 /// What a controller's own raw output may say: never the password, nor any run of four or more of its characters (a controller
 /// that echoes it cut off, or in pieces); a password shorter than four is replaced whole. One pass over the text, linear in it
 /// and in the password. Go's own sentences are not passed through this: Go never echoes the password (a Go test pins it), and
 /// replacing letters in them garbles the only feedback on a refused password.
 pub fn redact(text: &str, password: &str) -> String {
     const RUN: usize = 4;
-    let secret: Vec<char> = password.chars().take(REDACT_LIMIT).collect();
+    let secret: Vec<char> = password.chars().collect();
     if secret.is_empty() {
         return text.to_string();
     }
@@ -1033,7 +1041,7 @@ mod tests {
         let text = format!(
             "{}{}{}",
             "#".repeat(500_000),
-            &password[1000..1400],
+            &password[60_000..60_400],
             "~".repeat(500_000)
         );
         let started = std::time::Instant::now();
@@ -1046,7 +1054,7 @@ mod tests {
         assert!(
             out.len() < text.len()
                 && out.contains("[redacted]")
-                && !out.contains(&password[1000..1010])
+                && !out.contains(&password[60_000..60_010])
         );
         // And a long password against an output that has none of it changes nothing.
         let plain = "#".repeat(1_000_000);

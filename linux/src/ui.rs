@@ -318,6 +318,8 @@ pub struct Shell {
     permissions_env: RefCell<permissions::Environment>,
     permissions_recorded: Cell<bool>,
     permissions_reads: Cell<u32>,
+    /// The bus the notification service is looked for on: the session's, unless a test names another.
+    notifications_bus: RefCell<Option<gio::DBusConnection>>,
     /// How the desktop's notification settings are opened: the real launcher, or a test's.
     settings_opener: RefCell<SettingsOpener>,
     /// Settings > About and updates: what Go said of this build and of the newest one, and the choice about automatic checks.
@@ -1023,6 +1025,7 @@ impl Shell {
             permissions_env: RefCell::new(permissions::this_session()),
             permissions_recorded: Cell::new(false),
             permissions_reads: Cell::new(0),
+            notifications_bus: RefCell::new(None),
             settings_opener: RefCell::new(Box::new(permissions::open_notification_settings)),
             updates,
             updates_recording: RefCell::default(),
@@ -2846,7 +2849,7 @@ impl Shell {
                         }
                         failure => {
                             state.error = Some(match failure {
-                                Ok(Err(error)) => error.to_string(),
+                                Ok(Err(error)) => phone::words(&error),
                                 _ => phone::copy::READER_STOPPED.into(),
                             });
                         }
@@ -2962,7 +2965,7 @@ impl Shell {
                 }
                 failure => {
                     let why = match failure {
-                        Ok(Err(error)) => error.to_string(),
+                        Ok(Err(error)) => phone::words(&error),
                         _ => phone::copy::CHANGE_STOPPED.into(),
                     };
                     shell.end_phone_change(|state| state.error = Some(why));
@@ -3031,8 +3034,8 @@ impl Shell {
                     let (saved, why, about) = match failure {
                         Ok(Err((saved, error))) => {
                             // What the controller printed was scrubbed once, off this thread, before it got here.
-                            let about = saved.is_none() && matches!(error, ClientError::Failed(_));
-                            (saved, error.to_string(), about)
+                            let about = matches!(error, ClientError::PasswordRefused(_));
+                            (saved, phone::words(&error), about)
                         }
                         _ => (None, phone::copy::CHANGE_STOPPED.into(), false),
                     };
@@ -3074,7 +3077,11 @@ impl Shell {
         self.update_permissions();
         let shell = Rc::clone(self);
         glib::spawn_future_local(async move {
-            let up = permissions::notifications_available().await;
+            let bus = shell.notifications_bus.borrow().clone();
+            let up = match bus {
+                Some(connection) => permissions::notifications_on(&connection).await,
+                None => permissions::notifications_available().await,
+            };
             shell.permissions_env.borrow_mut().notifications = Some(up);
             shell.update_permissions();
         });
@@ -3327,6 +3334,12 @@ impl Shell {
         *self.permissions_env.borrow_mut() = env;
         self.permissions_recorded.set(true);
         self.update_permissions();
+    }
+
+    /// Looks for the notification service on this bus instead of the session's, for the tests.
+    #[doc(hidden)]
+    pub fn set_notifications_bus(&self, connection: gio::DBusConnection) {
+        *self.notifications_bus.borrow_mut() = Some(connection);
     }
 
     /// Another way to open the desktop's notification settings, for the tests.

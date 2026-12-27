@@ -3,6 +3,7 @@ package remote
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"os"
 	"path/filepath"
@@ -266,10 +267,10 @@ func TestAFirewallFileThatIsNotFactsShowsNothing(t *testing.T) {
 	}
 }
 
-// A published build never takes the state, settings and tools of a test mode, whoever set the variables.
+// A published Linux build never takes the state, settings and tools of a test mode, whoever set the variables.
 func TestAPublishedBuildRefusesTestMode(t *testing.T) {
 	for name, p := range map[string]remotePaths{"test mode": {testing: true}, "installer test mode": {installTesting: true}} {
-		if err := refuseTestMode(p, true); err == nil || !strings.Contains(err.Error(), "published build") {
+		if err := refuseTestMode(p, true); err == nil || !strings.Contains(err.Error(), "published Linux build") {
 			t.Errorf("%s in a published build: %v", name, err)
 		}
 		if err := refuseTestMode(p, false); err != nil {
@@ -281,23 +282,109 @@ func TestAPublishedBuildRefusesTestMode(t *testing.T) {
 	}
 }
 
-// Go never echoes what configure was given, so the shell shows its sentence as it is: a refusal names no part of the input.
+// Go never echoes what configure was given, so the shell shows its sentences as Go wrote them. Every refusal on the path from standard
+// input to the hash is driven here with a distinctive input: none names a run of four characters of it, and only Go's refusal of
+// the password itself is of the kind "password".
 func TestConfigureRefusalsNeverContainTheInput(t *testing.T) {
-	for _, password := range []string{"abc", "pass\nword", "tab\tbed", "nul\x00char", strings.Repeat("é", 37), strings.Repeat("longpassword", 8)} {
-		data, _ := json.Marshal(map[string]any{"password": password})
-		fields, _ := decodeObject(data)
-		_, err := prepareConfiguration(fields)
+	secret := "xq7vkrwzpl-9482"
+	long := strings.Repeat(secret, 5) // 75 bytes: over bcrypt's limit
+	quote := func(value string) string { encoded, _ := json.Marshal(value); return string(encoded) }
+	for name, input := range map[string]struct {
+		stdin    string
+		password bool
+	}{
+		"a short password":           {`{"password":"xq7"}`, true},
+		"a password over 72":         {`{"password":` + quote(long) + `}`, true},
+		"a control character":        {`{"password":` + quote(secret+"\n") + `}`, true},
+		"not a string":               {`{"password":123456789}`, true},
+		"null":                       {`{"password":null}`, true},
+		"not JSON":                   {secret, false},
+		"JSON that is not an object": {`[` + quote(secret) + `]`, false},
+		"another key":                {`{"password":` + quote(secret) + `,"` + secret + `":1}`, false},
+		"no password":                {`{"port":8443}`, false},
+		"oversize":                   {`{"password":` + quote(secret) + `,"pad":"` + strings.Repeat("x", 5000) + `"}`, false},
+		"a port out of range":        {`{"password":` + quote(secret) + `,"port":80}`, false},
+		"a port that is text":        {`{"password":` + quote(secret) + `,"port":` + quote(secret) + `}`, false},
+		"limits that are text":       {`{"password":` + quote(secret) + `,"auth_admission":` + quote(secret) + `}`, false},
+		"limits with a stray key":    {`{"password":` + quote(secret) + `,"auth_admission":{"` + secret + `":1}}`, false},
+	} {
+		fields, err := readConfigurationInput(strings.NewReader(input.stdin))
 		if err == nil {
-			t.Fatalf("accepted %q", password)
+			_, err = prepareConfiguration(fields)
 		}
-		runs := []string{password}
-		if len(password) >= 4 {
-			runs = append(runs, password[:4])
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
 		}
-		for _, run := range runs {
-			if len(run) >= 3 && strings.Contains(err.Error(), run) {
-				t.Errorf("the refusal of %q names %q: %v", password, run, err)
+		var refusal passwordRefusal
+		if got := errors.As(err, &refusal); got != input.password {
+			t.Errorf("%s: kind password = %v: %v", name, got, err)
+		}
+		for _, run := range runsOf(secret, 4) {
+			if strings.Contains(err.Error(), run) {
+				t.Errorf("%s: the refusal names %q of the input: %v", name, run, err)
 			}
 		}
+	}
+}
+
+// runsOf is every run of n bytes of text.
+func runsOf(text string, n int) []string {
+	var runs []string
+	for start := 0; start+n <= len(text); start++ {
+		runs = append(runs, text[start:start+n])
+	}
+	return runs
+}
+
+// The refusal is printed as JSON with its kind only for the password, and as Go wrote it.
+func TestAPasswordRefusalIsPrintedWithItsKind(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the controller's lock needs Unix tools")
+	}
+	fixtureController(t)
+	for stdin, want := range map[string]string{
+		`{"password":"abc"}`:                           `{"error":"Use at least 4 characters. No special characters required.","kind":"password"}`,
+		`{"password":"correct horse","port":80}`:       `{"error":"Port must be from 1024 to 65535"}`,
+		`{"password":"correct horse","surprise":true}`: `{"error":"Configure accepts only password, optional port and auth_admission"}`,
+	} {
+		_, output := runConfigure(t, stdin)
+		if strings.TrimSpace(output) != want {
+			t.Errorf("%s printed %s, want %s", stdin, output, want)
+		}
+	}
+}
+
+func runConfigure(t *testing.T, stdin string) (int, string) {
+	t.Helper()
+	output, err := os.CreateTemp(t.TempDir(), "remote-stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := os.Stdout
+	os.Stdout = output
+	code := runMain([]string{"configure"}, strings.NewReader(stdin), prepareConfiguration, defaultLifecycleContext)
+	os.Stdout = original
+	if err := output.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(output.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, string(raw)
+}
+
+// A zone that is not a plain name leaves out firewalld's command and keeps ufw's, which is about another firewall.
+func TestAnUnbelievableZoneKeepsUfwsAdvice(t *testing.T) {
+	advice := firewallFacts{Port: 8743, Firewalld: true, Zone: "home; sudo rm -rf /", UFW: true}.advice()
+	if advice == nil || !slices.Equal(advice.Commands, []string{"sudo ufw allow 8743/tcp"}) {
+		t.Fatalf("%v", advice)
+	}
+	if (firewallFacts{Port: 8743, Firewalld: true, Zone: "no zone"}).advice() != nil {
+		t.Error("advice from nothing but a zone that is not believed")
+	}
+	if (firewallFacts{Port: 80, UFW: true}).advice() != nil {
+		t.Error("advice for a port that is not believable")
 	}
 }

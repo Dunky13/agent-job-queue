@@ -195,16 +195,16 @@ pub fn permissions_page(app: &adw::Application) {
     );
 }
 
-/// A private session bus the test owns: no service directory, so nothing can be started on it and nothing runs on it but what the
-/// test puts there. It ends with the value.
+/// A private session bus the test owns. By default it has no service directory, so nothing can be started on it and nothing runs on
+/// it but what the test puts there; a test may give it one. It ends with the value, and the guard exists before anything can fail.
 struct PrivateBus {
-    child: std::process::Child,
+    child: Option<std::process::Child>,
     address: String,
-    _directory: std::path::PathBuf,
+    directory: std::path::PathBuf,
 }
 
 impl PrivateBus {
-    fn start() -> Self {
+    fn start(services: &[(&str, &str)]) -> Self {
         use std::io::BufRead;
         let directory = std::env::temp_dir().join(format!(
             "agent-queue-gtk-bus-{}-{}",
@@ -214,34 +214,51 @@ impl PrivateBus {
                 .unwrap()
                 .subsec_nanos()
         ));
-        std::fs::create_dir_all(&directory).unwrap();
-        let config = directory.join("bus.conf");
+        let service_dir = directory.join("services");
+        std::fs::create_dir_all(&service_dir).unwrap();
+        // The directory is the guard's from here on: a panic below removes it, and ends the daemon once there is one.
+        let mut bus = Self {
+            child: None,
+            address: String::new(),
+            directory,
+        };
+        for (name, exec) in services {
+            std::fs::write(
+                service_dir.join(format!("{name}.service")),
+                format!("[D-BUS Service]\nName={name}\nExec={exec}\n"),
+            )
+            .unwrap();
+        }
+        let servicedir = if services.is_empty() {
+            String::new()
+        } else {
+            format!("<servicedir>{}</servicedir>", service_dir.display())
+        };
+        let config = bus.directory.join("bus.conf");
         std::fs::write(
             &config,
             format!(
-                "<busconfig><type>session</type><listen>unix:tmpdir={}</listen><auth>EXTERNAL</auth>\
+                "<busconfig><type>session</type><listen>unix:tmpdir={}</listen><auth>EXTERNAL</auth>{servicedir}\
                  <policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>\
                  <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
-                directory.display()
+                bus.directory.display()
             ),
         )
         .unwrap();
-        let mut child = std::process::Command::new("dbus-daemon")
+        let child = std::process::Command::new("dbus-daemon")
             .arg(format!("--config-file={}", config.display()))
             .args(["--nofork", "--print-address=1"])
             .stdout(std::process::Stdio::piped())
             .spawn()
             .expect("dbus-daemon starts");
+        let stdout = bus.child.insert(child).stdout.take().unwrap();
         let mut address = String::new();
-        std::io::BufReader::new(child.stdout.take().unwrap())
+        std::io::BufReader::new(stdout)
             .read_line(&mut address)
             .unwrap();
         assert!(address.starts_with("unix:"), "the bus said {address:?}");
-        Self {
-            child,
-            address: address.trim().to_string(),
-            _directory: directory,
-        }
+        bus.address = address.trim().to_string();
+        bus
     }
 
     fn connect(&self) -> gio::DBusConnection {
@@ -269,9 +286,11 @@ impl PrivateBus {
 
 impl Drop for PrivateBus {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self._directory);
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_dir_all(&self.directory);
     }
 }
 
@@ -287,16 +306,51 @@ fn probe(connection: &gio::DBusConnection) -> bool {
     answered.get().unwrap()
 }
 
-/// The notification service is looked for on the bus. Both answers are checked on private buses, whatever this runner's own session
-/// has: on one with no service the answer is no, and the same bus, once something owns the freedesktop name, says yes; GNOME Shell's
-/// own name counts too. The window that the app runs asks the session bus, and shows what it was told.
+/// What the Permissions window says of the notification service when it looks on this bus: nothing before it is told, then the word
+/// and the tone of the answer.
+fn window_says(app: &adw::Application, connection: &gio::DBusConnection) -> String {
+    // A live window asks the bus; no controller runs for this page.
+    let shell = Shell::new(
+        app,
+        Source::Live(agent_queue::client::Client::new("/nonexistent/agent-heavy")),
+    );
+    shell.set_notifications_bus(connection.clone());
+    shell.window.present();
+    super::settle_first_layout(&shell);
+    shell.show(Page::Permissions);
+    let page = shell.permissions_page().clone();
+    let first = || page.words()[0].label().to_string();
+    assert_eq!(
+        first(),
+        shown::CHECKING,
+        "nothing is claimed before the bus answers"
+    );
+    while first() == shown::CHECKING {
+        glib::MainContext::default().iteration(true);
+    }
+    let word = first();
+    let tone = if word == shown::AVAILABLE {
+        "aq-tone-positive"
+    } else {
+        "aq-tone-caution"
+    };
+    assert!(page.words()[0].has_css_class(tone), "{word}");
+    shell.window.destroy();
+    word
+}
+
+/// The notification service is looked for on the bus, and the window shows what the bus said. Every answer is checked on a private
+/// bus whatever this runner's own session has: no service says unavailable; a service that owns the freedesktop name, GNOME Shell's
+/// own name, and a service that can be started (named in a service directory, never started: its program would fail) each say
+/// available.
 fn notification_service(app: &adw::Application) {
-    let empty = PrivateBus::start();
+    let empty = PrivateBus::start(&[]);
     let connection = empty.connect();
     assert!(
         !probe(&connection),
         "a bus with no notification service says there is none"
     );
+    assert_eq!(window_says(app, &connection), shown::UNAVAILABLE);
     for name in ["org.freedesktop.Notifications", "org.gtk.Notifications"] {
         let acquired = Rc::new(Cell::new(false));
         let flag = acquired.clone();
@@ -313,36 +367,18 @@ fn notification_service(app: &adw::Application) {
             glib::MainContext::default().iteration(true);
         }
         assert!(probe(&connection), "a service owns {name}");
+        assert_eq!(window_says(app, &connection), shown::AVAILABLE, "{name}");
         gio::bus_unown_name(owner);
         drop(owning);
     }
     drop(empty);
 
-    // The window asks this session's bus, which may have a service or not: it shows what it was told, in the word and the tone
-    // that go with it, and claims nothing before it is told.
-    let shell = Shell::new(
-        app,
-        Source::Live(agent_queue::client::Client::new("/nonexistent/agent-heavy")),
+    // A service the bus can start counts: it is named in a service directory and nothing owns the name.
+    let startable = PrivateBus::start(&[("org.freedesktop.Notifications", "/bin/false")]);
+    let connection = startable.connect();
+    assert!(
+        probe(&connection),
+        "a service that can be started is available"
     );
-    shell.window.present();
-    super::settle_first_layout(&shell);
-    shell.show(Page::Permissions);
-    let page = shell.permissions_page().clone();
-    let first = || page.words()[0].label().to_string();
-    assert_eq!(
-        first(),
-        shown::CHECKING,
-        "nothing is claimed before the bus answers"
-    );
-    while first() == shown::CHECKING {
-        glib::MainContext::default().iteration(true);
-    }
-    let (word, tone) = if first() == shown::AVAILABLE {
-        (shown::AVAILABLE, "aq-tone-positive")
-    } else {
-        (shown::UNAVAILABLE, "aq-tone-caution")
-    };
-    assert_eq!(first(), word);
-    assert!(page.words()[0].has_css_class(tone));
-    shell.window.destroy();
+    assert_eq!(window_says(app, &connection), shown::AVAILABLE);
 }

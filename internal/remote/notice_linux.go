@@ -5,6 +5,7 @@ package remote
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -60,10 +61,21 @@ func firewallTool() string {
 func firewallCommand(ctx context.Context, tool string, arguments ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, firewallCallTimeout)
 	defer cancel()
+	environment, err := controlEnvironment(false)
+	if err != nil {
+		return "", err
+	}
 	command := exec.CommandContext(ctx, tool, arguments...)
 	command.WaitDelay = time.Second
-	output, err := command.Output()
-	return string(output), err
+	// As c.command runs a tool: the minimal environment (firewall-cmd is a Python program, and the session's PYTHONPATH is not
+	// ours to run), its own process group and bounded output; the messages are read in the C locale.
+	command.Env = append(environment, "LC_ALL=C")
+	ownProcessGroup(command)
+	output := &boundedBuffer{limit: 1 << 16}
+	command.Stdout = output
+	command.Stderr = io.Discard
+	err = command.Run()
+	return output.String(), err
 }
 
 const firewallCallTimeout = 3 * time.Second
