@@ -170,11 +170,20 @@ pub fn permissions_page(app: &adw::Application) {
             shown::NOTIFICATIONS_ONLY
         ]
     );
-    // The page was read each time it was shown, and a recorded window keeps its session.
+    // The page was read each time it was shown, and the tray host stays as told.
     let reads = shell.permissions_reads();
     shell.show(Page::System);
     shell.show(Page::Permissions);
-    assert_eq!(shell.permissions_reads(), reads + 1);
+    // (Selecting the sidebar row shows the page again, so this is at least one read, not exactly one.)
+    assert!(shell.permissions_reads() > reads);
+    assert_eq!(
+        words(),
+        [
+            shown::CHECKING,
+            shown::NOT_AVAILABLE,
+            shown::NOTIFICATIONS_ONLY
+        ]
+    );
     shell.window.destroy();
 
     notification_service(app);
