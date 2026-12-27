@@ -60,7 +60,7 @@ docker run --rm --init --tmpfs /tmp:size=768m,mode=1777,exec \
       apt-get update -qq
       DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Cache::archives=/target/apt install -y -qq --no-install-recommends \
         build-essential pkg-config libgtk-4-dev libadwaita-1-dev adwaita-icon-theme librsvg2-common xvfb x11-utils x11-xserver-utils dbus rustup ca-certificates util-linux procps
-      # Debian 13 packages rustc 1.85.1, below the crate's rust-version, so the pinned toolchain comes from rustup. The package is
+      # Debian 13 packages rustc 1.85.1, below the crate rust-version, so the pinned toolchain comes from rustup. The package is
       # rustup 1.27, which cannot read rust-toolchain.toml, so the channel is read here. The toolchain lives in the cached /cargo.
       export RUSTUP_HOME=/cargo/rustup CARGO_HOME=/cargo
       rustup toolchain install "$(sed -En "s/^channel = .(.*)./\1/p" linux/rust-toolchain.toml)" --profile minimal --component clippy --component rustfmt --no-self-update
