@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -184,14 +185,26 @@ func TestWindowsIntegrationCodexOverrideTakesPrecedence(t *testing.T) {
 	}
 }
 
-// windowsIntegrationAccess is the owner and access list of a path in SDDL, read by name for the assertion.
+// windowsIntegrationAccess is what decides access in a path's security descriptor, read by name for the assertion: the
+// owner, whether the access list is protected from inheritance, and its entries in order. It leaves out the primary group,
+// which only POSIX-subsystem programs read and which the new file does not get, and the auto-inherited control bit, which
+// is bookkeeping that Windows sets itself when it applies an unprotected list (the original may lack it).
 func windowsIntegrationAccess(t *testing.T, path string) string {
 	t.Helper()
 	descriptor, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return descriptor.String()
+	owner, _, err := descriptor.Owner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	control, _, err := descriptor.Control()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sddl := descriptor.String()
+	return "owner " + owner.String() + ", protected " + strconv.FormatBool(control&windows.SE_DACL_PROTECTED != 0) + ", entries " + sddl[strings.Index(sddl, "("):]
 }
 
 func TestWindowsIntegrationPreservesTheFileAccess(t *testing.T) {
