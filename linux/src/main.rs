@@ -512,8 +512,8 @@ enum TrayCommand {
 }
 
 /// Runs the tray on its own thread, where its blocking D-Bus calls (registering, and waiting for the
-/// service on every update) cannot stall the window. `ready` says once whether a host took the icon:
-/// stock GNOME has none, and the app then runs in background mode with notifications.
+/// service on every update) cannot stall the window. `ready` says whether a host took the icon, at the start and then each
+/// time a host comes or goes: stock GNOME has none, and the app then runs in background mode with notifications.
 fn start_tray(
     events: &async_channel::Sender<Event>,
     ready: &async_channel::Sender<bool>,

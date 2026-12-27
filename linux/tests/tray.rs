@@ -153,7 +153,7 @@ fn the_tray_waits_for_a_watcher_that_comes_late_and_follows_it_away_and_back() {
     assert!(next(&hosts, "the host came back"), "the host came back");
     next(&items, "the item registered again");
     owner.leave();
-    let _ = handle.shutdown();
+    handle.shutdown().wait();
 }
 
 fn a_watcher_without_a_host_is_no_tray_until_a_host_registers_and_again_when_it_leaves() {
@@ -195,5 +195,5 @@ fn a_watcher_without_a_host_is_no_tray_until_a_host_registers_and_again_when_it_
         "the host unregistered"
     );
     owner.leave();
-    let _ = handle.shutdown();
+    handle.shutdown().wait();
 }

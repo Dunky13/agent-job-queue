@@ -140,7 +140,7 @@ impl Tray for AgentTray {
     fn tray_unavailable(&self, _reason: Error) -> bool {
         self.down.store(true, Ordering::Release);
         let _ = self.host.send_blocking(false);
-        // Keep the service: the watcher may come back (a restarted shell, a late login).
+        // Keep the service: the watcher, or a host on it, may come back (a restarted shell, a late login).
         true
     }
 
