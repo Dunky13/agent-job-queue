@@ -22,4 +22,8 @@ Debian 13's packaged `rustc` is 1.85.1, so building the app from source with dis
 
 ## Evidence
 
-Filled in from the pull request's CI; see the PR description for the per-job results.
+- `cargo update -p ksni` resolves zbus 6.9.0 and drops zbus 5.13.2; Tokio is not in the tree. `cargo fmt --check` passes locally.
+- CI on the code head (9289e090, PR 246): `Linux app dependencies (cargo deny)` passes with no ignore in `deny.toml`. `Linux app` passes on native (Ubuntu 24.04, libadwaita 1.5), Debian 13 (rustc 1.89.0 from rustup), Fedora 45 and Arch. Each runs `cargo clippy -D warnings` where gated (native, Debian 13), the unit tests, the GTK tests and `linux/tests/tray.rs` (`the_tray_waits_for_a_watcher_that_comes_late_and_follows_it_away_and_back`, which runs the real ksni service on a private session bus). `Linux packages (build and lint)` passes.
+- Rust 1.89 lints that the 1.85.1 pin did not have, fixed rather than allowed: `collapsible_if` (let chains are stable from 1.88; 19 sites in `linux/src`, `linux/src/main.rs` and the GTK tests) and `cloned_ref_to_slice_refs` (`std::slice::from_ref`). No `allow` was added.
+- First CI round failed only on `shellcheck` (an apostrophe in a comment inside the container script) and on those lints; both fixed in this PR.
+- GTK cannot build on macOS, so nothing Linux-specific ran locally beyond `cargo update`, `cargo metadata` and `cargo fmt`; CI is the proof.
