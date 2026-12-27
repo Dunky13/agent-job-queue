@@ -391,7 +391,7 @@ fn the_phone_status_fixtures_parse_and_say_what_go_says() {
         );
         assert!(
             broken(&|v| {
-                v.as_object_mut().unwrap().remove("firewall");
+                v.as_object_mut().unwrap().remove("port");
             }),
             "{name}: a field Go drops"
         );
