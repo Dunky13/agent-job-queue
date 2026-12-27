@@ -274,10 +274,10 @@ impl Files {
             return Status::TurnedOff;
         }
         // The session skips an entry whose TryExec program is gone, so it is as good as broken.
-        if let Ok(try_exec) = file.string(GROUP, "TryExec") {
-            if !program_exists(try_exec.as_str()) {
-                return Status::Broken(try_exec.to_string());
-            }
+        if let Ok(try_exec) = file.string(GROUP, "TryExec")
+            && !program_exists(try_exec.as_str())
+        {
+            return Status::Broken(try_exec.to_string());
         }
         let program = file
             .string(GROUP, "Exec")

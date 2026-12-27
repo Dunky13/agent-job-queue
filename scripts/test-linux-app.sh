@@ -28,8 +28,8 @@ go run -p 2 ./cmd/queue-tool shift-fixture --input native/tests/fixtures/status-
 test "$(grep -o '"legacyOccupied":false,"limit":1,' "$cache/bin/fixture-linux.json" | wc -l)" -eq 1
 sed 's/"legacyOccupied":false,"limit":1,/"legacyOccupied":false,"limit":2,/' "$cache/bin/fixture-linux.json" >"$cache/bin/fixture-linux-limit2.json"
 screenshots=${SCREENSHOTS:-}
-# Lints deny warnings only where the toolchain is the pinned one (linux/rust-toolchain.toml; Debian 13 ships the same
-# rustc), so a newer clippy on Fedora or Arch cannot fail a build with no code change. The acceptance tests must run.
+# Lints deny warnings only where the toolchain is the pinned one (linux/rust-toolchain.toml; the Debian 13 container installs
+# it with rustup), so a newer clippy on Fedora or Arch cannot fail a build with no code change. The acceptance tests must run.
 deny=
 [[ $image == native || ${image%%@*} == debian:13 ]] && deny=1
 if [[ $image == native ]]; then
@@ -59,7 +59,12 @@ docker run --rm --init --tmpfs /tmp:size=768m,mode=1777,exec \
       # Downloaded packages go to the bind-mounted target directory, not the small layer of the container.
       apt-get update -qq
       DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Cache::archives=/target/apt install -y -qq --no-install-recommends \
-        build-essential pkg-config libgtk-4-dev libadwaita-1-dev adwaita-icon-theme librsvg2-common xvfb x11-utils x11-xserver-utils dbus cargo rustc rustfmt rust-clippy ca-certificates util-linux procps
+        build-essential pkg-config libgtk-4-dev libadwaita-1-dev adwaita-icon-theme librsvg2-common xvfb x11-utils x11-xserver-utils dbus rustup ca-certificates util-linux procps
+      # Debian 13 packages rustc 1.85.1, below the crate rust-version, so the pinned toolchain comes from rustup. The package is
+      # rustup 1.27, which has no argument-less `rustup toolchain install` (1.28), so the channel is read here; cargo then picks
+      # it up from rust-toolchain.toml in linux/. The toolchain lives in the cached /cargo.
+      export RUSTUP_HOME=/cargo/rustup CARGO_HOME=/cargo
+      rustup toolchain install "$(sed -En "s/^channel = .(.*)./\1/p" linux/rust-toolchain.toml)" --profile minimal --component clippy --component rustfmt --no-self-update
     elif command -v dnf >/dev/null; then
       dnf install -y -q --setopt=cachedir=/target/dnf gcc pkgconf-pkg-config gtk4-devel libadwaita-devel adwaita-icon-theme librsvg2 xorg-x11-server-Xvfb xdpyinfo xrandr dbus-daemon cargo rust rustfmt clippy ca-certificates util-linux shadow-utils procps-ng
     else
@@ -79,6 +84,6 @@ docker run --rm --init --tmpfs /tmp:size=768m,mode=1777,exec \
     useradd -u "$HOST_UID" -g "$HOST_GID" -m -d /home/runner runner 2>/dev/null || true
     chown -R "$HOST_UID:$HOST_GID" /cargo /target
     exec setpriv --reuid="$HOST_UID" --regid="$HOST_GID" --init-groups env \
-      HOME=/home/runner CARGO_HOME=/cargo CARGO_TARGET_DIR=/target AGENT_QUEUE_TEST_BIN=/heavybin AGENT_QUEUE_SCREENSHOTS="${SCREENSHOTS_DIR:-}" AGENT_QUEUE_DENY_WARNINGS="$AGENT_QUEUE_DENY_WARNINGS" AGENT_QUEUE_REQUIRE_APP=1 CARGO_INCREMENTAL=0 \
+      HOME=/home/runner CARGO_HOME=/cargo RUSTUP_HOME=/cargo/rustup CARGO_TARGET_DIR=/target AGENT_QUEUE_TEST_BIN=/heavybin AGENT_QUEUE_SCREENSHOTS="${SCREENSHOTS_DIR:-}" AGENT_QUEUE_DENY_WARNINGS="$AGENT_QUEUE_DENY_WARNINGS" AGENT_QUEUE_REQUIRE_APP=1 CARGO_INCREMENTAL=0 \
       PATH=/usr/local/bin:/usr/bin:/bin bash scripts/linux-app-checks.sh
   '

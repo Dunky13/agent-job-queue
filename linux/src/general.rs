@@ -147,10 +147,10 @@ impl General {
             if !widget.is_visible() {
                 return;
             }
-            if let Some(label) = widget.downcast_ref::<gtk::Label>() {
-                if !label.label().is_empty() {
-                    out.push(label.label().to_string());
-                }
+            if let Some(label) = widget.downcast_ref::<gtk::Label>()
+                && !label.label().is_empty()
+            {
+                out.push(label.label().to_string());
             }
             let mut child = widget.first_child();
             while let Some(c) = child {

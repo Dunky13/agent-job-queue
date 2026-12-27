@@ -32,10 +32,11 @@ fn settle(shell: &Rc<Shell>) {
 /// The text a row draws in its label with this style class ("title" or "subtitle"): what a person reads, after markup.
 fn drawn(row: &adw::SwitchRow, class: &str) -> String {
     fn find(widget: &gtk::Widget, class: &str) -> Option<String> {
-        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
-            if label.has_css_class(class) && widget.is_visible() {
-                return Some(label.text().to_string());
-            }
+        if let Some(label) = widget.downcast_ref::<gtk::Label>()
+            && label.has_css_class(class)
+            && widget.is_visible()
+        {
+            return Some(label.text().to_string());
         }
         let mut child = widget.first_child();
         while let Some(c) = child {
@@ -625,7 +626,7 @@ fn live_changes(app: &adw::Application, saved: &str, retry: &str) {
         &accessible(&gamma),
         gtk::AccessibleState::Invalid
     ));
-    assert_eq!(page.announced().0, [sentence.clone()]);
+    assert_eq!(page.announced().0, std::slice::from_ref(&sentence));
     assert_eq!(
         &log()[reads_before..],
         [
@@ -652,7 +653,7 @@ fn live_changes(app: &adw::Application, saved: &str, retry: &str) {
     assert!(page.shown_text().contains(&saved.to_string()));
     assert_eq!(
         page.announced().0,
-        [sentence.clone()],
+        std::slice::from_ref(&sentence),
         "nothing more was said of the refusal"
     );
     assert_eq!(page.announced().1.len(), 3, "each save is announced");

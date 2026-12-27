@@ -282,7 +282,7 @@ fn live(app: &adw::Application) {
     );
     let line = updates::copy::AVAILABLE_LINE.replace("{}", "0.1.0 · build 7");
     assert!(page.shown_text().contains(&line));
-    assert_eq!(page.announced(), [line.clone()]);
+    assert_eq!(page.announced(), std::slice::from_ref(&line));
     assert!(
         outcomes.borrow().is_empty(),
         "a person who pressed the button is looking at the answer"

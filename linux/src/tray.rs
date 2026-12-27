@@ -8,7 +8,7 @@
 use crate::model::{List, Mark, Snapshot};
 use ksni::blocking::TrayMethods;
 use ksni::menu::{MenuItem, StandardItem};
-use ksni::{Category, OfflineReason, Status, Tray};
+use ksni::{Category, Error, Status, Tray};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -62,9 +62,9 @@ pub struct AgentTray {
     pub summary: Summary,
     /// Where the symbolic mark icons are, for a desktop that has no installed copy.
     icon_dir: String,
-    /// Told each time the desktop's StatusNotifierWatcher appears (`true`) or goes away (`false`).
+    /// Told each time a tray host appears (`true`: a StatusNotifierWatcher with a registered host) or goes away (`false`).
     host: async_channel::Sender<bool>,
-    /// The watcher is away right now (it was not there at the start, or it left).
+    /// There is no tray host right now (no watcher, or a watcher with no registered host, at the start or since).
     down: Arc<AtomicBool>,
 }
 
@@ -132,20 +132,20 @@ impl Tray for AgentTray {
         self.icon_dir.clone()
     }
 
-    fn watcher_online(&self) {
+    fn tray_available(&self) {
         self.down.store(false, Ordering::Release);
         let _ = self.host.send_blocking(true);
     }
 
-    fn watcher_offline(&self, _reason: OfflineReason) -> bool {
+    fn tray_unavailable(&self, _reason: Error) -> bool {
         self.down.store(true, Ordering::Release);
         let _ = self.host.send_blocking(false);
-        // Keep the service: the watcher may come back (a restarted shell, a late login).
+        // Keep the service: the watcher, or a host on it, may come back (a restarted shell, a late login).
         true
     }
 
     /// Primary click opens the window.
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         self.send(Event::OpenWindow);
     }
 
@@ -161,7 +161,7 @@ impl Tray for AgentTray {
         let action = |text: &str, event: Event| -> MenuItem<Self> {
             StandardItem {
                 label: text.into(),
-                activate: Box::new(move |tray: &mut Self| tray.send(event)),
+                activate: Box::new(move |tray: &mut Self, _xdg_token| tray.send(event)),
                 ..Default::default()
             }
             .into()

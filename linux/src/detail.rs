@@ -290,10 +290,10 @@ impl Detail {
         detail.widget.connect_map({
             let detail = Rc::downgrade(&detail);
             move |_| {
-                if let Some(detail) = detail.upgrade() {
-                    if detail.wants_focus.replace(false) {
-                        detail.done.grab_focus();
-                    }
+                if let Some(detail) = detail.upgrade()
+                    && detail.wants_focus.replace(false)
+                {
+                    detail.done.grab_focus();
                 }
             }
         });
@@ -359,10 +359,10 @@ impl Detail {
                 .iter()
                 .zip(self.shown.borrow().iter().zip(&wanted))
             {
-                if old != new {
-                    if let Field::Text { value, .. } = new {
-                        label.set_label(&shown_value(value));
-                    }
+                if old != new
+                    && let Field::Text { value, .. } = new
+                {
+                    label.set_label(&shown_value(value));
                 }
             }
             if self.shown.borrow().iter().zip(&wanted).any(|(a, b)| {
