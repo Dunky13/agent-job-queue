@@ -323,11 +323,11 @@ impl Supervise {
     pub fn stop(mut self) {
         let _ = self.send(Control::Stop);
         self.commands = None;
-        if let Some(mut child) = self.child.take() {
-            if !matches!(child.wait_timeout(STOP_GRACE), Ok(Some(_))) {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+        if let Some(mut child) = self.child.take()
+            && !matches!(child.wait_timeout(STOP_GRACE), Ok(Some(_)))
+        {
+            let _ = child.kill();
+            let _ = child.wait();
         }
         self.lifeline = None;
     }

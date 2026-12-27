@@ -508,10 +508,11 @@ impl Scheduling {
             let (weak, ask) = (Rc::downgrade(&scheduling), hooks.headroom.clone());
             row.connect_value_notify(move |row| {
                 let value = row.value().round() as i64;
-                if let Some(page) = weak.upgrade() {
-                    if !page.syncing.get() && page.known[index].replace(value) != value {
-                        ask(key, value);
-                    }
+                if let Some(page) = weak.upgrade()
+                    && !page.syncing.get()
+                    && page.known[index].replace(value) != value
+                {
+                    ask(key, value);
                 }
             });
         }
@@ -601,7 +602,7 @@ impl Scheduling {
         self.headroom_missing.set_visible(false);
         let range = &settings.range;
         self.headroom_caption.set_label(
-            words::fill(copy::HEADROOM_CAPTION, &[range.text.clone()])
+            words::fill(copy::HEADROOM_CAPTION, std::slice::from_ref(&range.text))
                 .trim()
                 .to_string()
                 .as_str(),
@@ -636,10 +637,10 @@ impl Scheduling {
             if !widget.is_visible() {
                 return;
             }
-            if let Some(label) = widget.downcast_ref::<gtk::Label>() {
-                if !label.label().is_empty() {
-                    out.push(label.label().to_string());
-                }
+            if let Some(label) = widget.downcast_ref::<gtk::Label>()
+                && !label.label().is_empty()
+            {
+                out.push(label.label().to_string());
             }
             let mut child = widget.first_child();
             while let Some(c) = child {
