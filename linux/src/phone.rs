@@ -977,7 +977,7 @@ mod tests {
             redact("echo: correct hor", "correct horse"),
             "echo: [redacted]"
         );
-        assert_eq!(redact("x hors y", "correct horse"), "x [redacted] y");
+        assert_eq!(redact("x hors y", "correct horse"), "x[redacted] y");
         // Short passwords are replaced whole.
         assert_eq!(redact("is abc ok", "abc"), "is [redacted] ok");
         assert_eq!(

@@ -150,6 +150,9 @@ func TestLinuxAppStartsItsOwnService(t *testing.T) {
 // A status read runs no tool: the advice is worked out when access is enabled or when the person asks again, kept with the state, and
 // read back for the port in use. The probe is a seam, so no test asks this host's firewall.
 func TestFirewallAdviceIsKeptAndRecomputedOnRequest(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Linux install: the service tools it stops are Unix's")
+	}
 	c := fixtureController(t)
 	c.p.linuxApp = true
 	if err := writePrivate(c.p.config, testSettings()); err != nil {
