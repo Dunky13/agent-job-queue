@@ -116,6 +116,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [WP10, Linux: the Agents row group](wp10-linux-agents.md)
 - [WP10, Linux: single instance and reopen, keyboard shortcuts and app commands](wp10-linux-instance-shortcuts.md)
 - [WP10, Linux: About and updates](wp10-linux-about-updates.md)
+- [WP10, Linux: notifications for failures and attention in background mode](wp10-linux-background-notifications.md)
 - [WP10, Windows: the System row group](wp10-windows-system.md)
 - [WP10, Windows: the Scheduling row group and Start at login](wp10-windows-scheduling.md)
 - [WP10, Windows: the Agents row group](wp10-windows-agents.md)

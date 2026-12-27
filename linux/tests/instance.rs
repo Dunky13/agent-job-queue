@@ -83,6 +83,10 @@ impl Running {
     fn start(bus: &Bus, extra: &[&str]) -> Self {
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests/fixtures/queue.json");
+        Self::start_on(bus, &fixture, extra)
+    }
+
+    fn start_on(bus: &Bus, fixture: &Path, extra: &[&str]) -> Self {
         let mut args = vec!["--fixture", fixture.to_str().unwrap(), "--debug-requests"];
         args.extend_from_slice(extra);
         let mut child = command(&bus.address, &bus.dir, &args)
@@ -430,4 +434,65 @@ fn a_running_app_is_never_configured_by_a_launch() {
     let (status, said) = forward(&bus, &["agent-queue", "--page", "System"]);
     assert_eq!((status, said.len()), (0, 0));
     assert_eq!(app.next("a forwarded page"), "request: page System");
+}
+
+/// Go's own attention state (`invalidDrainFile` in `status-variants.json`) as a status file of its own, in the bus's directory.
+fn attention_fixture(bus: &Bus) -> std::path::PathBuf {
+    let variants: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../native/tests/fixtures/status-variants.json"),
+        )
+        .expect("status-variants.json"),
+    )
+    .expect("status-variants.json parses");
+    let path = bus.dir.join("attention.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&variants["invalidDrainFile"]).unwrap(),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn a_state_that_needs_attention_is_a_notification_while_nothing_shows_it_and_the_window_takes_it_back()
+ {
+    let _one = serial();
+    let bus = Bus::start("attention-background");
+    let fixture = attention_fixture(&bus);
+    // A login launch has no window, and the private bus has no tray host: background mode. The queue needs attention from the
+    // first reading, so the one notification is sent, with the Queue page as what it opens. Which of the two lines comes first
+    // is the app's own order, so both are awaited.
+    let mut app = Running::start_on(&bus, &fixture, &["--background"]);
+    let mut first = [app.next("its login launch"), app.next("the notification")];
+    first.sort();
+    assert_eq!(
+        first,
+        [
+            "request: background",
+            "request: notification queue-attention opens page Queue"
+        ]
+    );
+    // The window appears: the notification is withdrawn (said before the request, which is told once the window is up).
+    let (status, errors) = launch(&bus, &["--open-window"]);
+    assert!(status.success(), "{status:?}: {errors}");
+    assert_eq!(
+        app.next("the notification taken back"),
+        "request: notification queue-attention withdrawn"
+    );
+    assert_eq!(app.next("--open-window"), "request: present");
+}
+
+#[test]
+fn a_launch_that_shows_the_window_sends_no_notification() {
+    let _one = serial();
+    let bus = Bus::start("attention-window");
+    let fixture = attention_fixture(&bus);
+    let mut app = Running::start_on(&bus, &fixture, &[]);
+    assert_eq!(app.next("its own launch"), "request: present");
+    // The next thing the app says is the next request it serves: a notification sent before it would be said first.
+    let (status, errors) = launch(&bus, &["--page", "Scheduling"]);
+    assert!(status.success(), "{status:?}: {errors}");
+    assert_eq!(app.next("--page Scheduling"), "request: page Scheduling");
 }

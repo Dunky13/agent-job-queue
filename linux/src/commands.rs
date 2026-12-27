@@ -159,6 +159,25 @@ pub fn install(
     request("open-window", Request::Present);
     request("settings", Request::Settings);
     request("about", Request::Page(Page::Updates));
+    // What a notification's default action runs (`notify::OPEN_JOB`, `notify::OPEN_PAGE`): they carry what to show.
+    let (jobs, pages) = (shell.clone(), shell.clone());
+    let open_job = gio::SimpleAction::new("open-job", Some(glib::VariantTy::INT64));
+    open_job.connect_activate(move |_, target| {
+        if let (Some(shell), Some(id)) = (jobs(), target.and_then(|t| t.get::<i64>())) {
+            serve(&shell, Request::Job(id), true, None);
+        }
+    });
+    app.add_action(&open_job);
+    let open_page = gio::SimpleAction::new("open-page", Some(glib::VariantTy::STRING));
+    open_page.connect_activate(move |_, target| {
+        let page = target
+            .and_then(|t| t.get::<String>())
+            .and_then(|title| Page::all().find(|page| page.title() == title));
+        if let (Some(shell), Some(page)) = (pages(), page) {
+            serve(&shell, Request::Page(page), true, None);
+        }
+    });
+    app.add_action(&open_page);
 
     let open: RefCell<glib::WeakRef<gtk::ShortcutsWindow>> = RefCell::new(glib::WeakRef::new());
     let (weak_app, shell_of) = (app.downgrade(), shell.clone());

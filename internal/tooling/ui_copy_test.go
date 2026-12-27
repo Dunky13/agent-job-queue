@@ -44,7 +44,7 @@ func TestQueueCopyIsTheMacsWords(t *testing.T) {
 	if err := json.Unmarshal(raw, &copy); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"queueRows", "systemPage", "queueControls", "schedulingPage", "loginPage", "commands", "agentsPage", "aboutPage"} {
+	for _, key := range []string{"queueRows", "systemPage", "queueControls", "schedulingPage", "loginPage", "commands", "agentsPage", "aboutPage", "backgroundNotifications"} {
 		if len(copy[key]) == 0 {
 			t.Fatalf("ui-copy.json has no %s", key)
 		}
@@ -80,7 +80,7 @@ func TestQueueCopyIsTheMacsWords(t *testing.T) {
 		}
 	}
 	counts := map[string]int{}
-	for _, key := range []string{"queueRows", "systemPage", "queueControls", "schedulingPage", "loginPage", "commands", "agentsPage", "aboutPage"} {
+	for _, key := range []string{"queueRows", "systemPage", "queueControls", "schedulingPage", "loginPage", "commands", "agentsPage", "aboutPage", "backgroundNotifications"} {
 		before := len(strs)
 		var tree any
 		if err := json.Unmarshal(copy[key], &tree); err != nil {

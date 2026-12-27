@@ -28,6 +28,8 @@ struct App {
     /// The tray lives on its own thread, because every D-Bus call to it can block.
     tray: RefCell<Option<mpsc::Sender<TrayCommand>>>,
     tray_state: Cell<TrayState>,
+    /// Sends the failures and attention states nothing else shows (background mode).
+    background: RefCell<Option<Rc<notify::Background>>>,
     supervisor: RefCell<Option<Supervisor>>,
     summary: RefCell<Summary>,
     /// The startup text already shown, so a failure that lasts is told once, not on every update.
@@ -182,9 +184,18 @@ fn main() -> ExitCode {
                 ));
             }
             *ctx.shell.borrow_mut() = Some(window.clone());
+            let background = notify::Background::new(
+                window.window.upcast_ref(),
+                options.shows_window(),
+                AppSink {
+                    app: app.clone(),
+                    log: options.log_requests,
+                },
+            );
+            *ctx.background.borrow_mut() = Some(background.clone());
             *ctx.tray.borrow_mut() = Some(start_tray(&events, &tray_ready));
-            let (hook_ctx, hook_app) = (ctx.clone(), app.clone());
-            *window.on_reading.borrow_mut() = Some(Box::new(move |previous, next| {
+            let hook_ctx = ctx.clone();
+            *window.on_reading.borrow_mut() = Some(Box::new(move |next| {
                 let reading = Summary::of(next);
                 {
                     let mut summary = hook_ctx.summary.borrow_mut();
@@ -201,11 +212,7 @@ fn main() -> ExitCode {
                     );
                 }
                 hook_ctx.publish();
-                if hook_ctx.tray_state.get() == TrayState::Absent {
-                    if let Some(notice) = notify::notice(previous, next) {
-                        send_notification(&hook_app, &notice.title, &notice.body);
-                    }
-                }
+                background.reading(next);
             }));
             if let Source::Live(client) = &source {
                 // The helpers start on the supervisor's thread; nothing here waits for them.
@@ -312,6 +319,9 @@ fn main() -> ExitCode {
             while let Ok(up) = tray_ready_inbox.recv().await {
                 ctx.tray_state
                     .set(if up { TrayState::Up } else { TrayState::Absent });
+                if let Some(background) = ctx.background.borrow().as_ref() {
+                    background.tray(up);
+                }
                 // A login launch with no tray host shows nothing at all: say once that the app runs, and take it back
                 // when a host appears (ADR 0016).
                 match notice.host_changed(up) {
@@ -490,10 +500,33 @@ fn told(log: bool, what: &str) {
     }
 }
 
+/// The startup failure's notification, while no tray host shows it.
 fn send_notification(app: &adw::Application, title: &str, body: &str) {
     let notification = gio::Notification::new(title);
     notification.set_body(Some(body));
-    app.send_notification(Some("queue-state"), &notification);
+    app.send_notification(Some("startup-failure"), &notification);
+}
+
+/// Sends the background-mode notifications through the application, and says each in the request log (`--debug-requests`).
+struct AppSink {
+    app: adw::Application,
+    log: bool,
+}
+
+impl notify::Sink for AppSink {
+    fn send(&self, alert: &notify::Alert) {
+        told(
+            self.log,
+            &format!("notification {} opens {}", alert.id, alert.opens.said()),
+        );
+        self.app
+            .send_notification(Some(&alert.id), &alert.notification());
+    }
+
+    fn withdraw(&self, id: &str) {
+        told(self.log, &format!("notification {id} withdrawn"));
+        self.app.withdraw_notification(id);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]

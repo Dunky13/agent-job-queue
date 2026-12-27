@@ -17,6 +17,8 @@ use std::rc::Rc;
 
 #[path = "gtk/agents.rs"]
 mod agents;
+#[path = "gtk/background.rs"]
+mod background;
 #[path = "gtk/commands.rs"]
 mod commands;
 #[path = "gtk/scheduling.rs"]
@@ -364,6 +366,10 @@ fn main() {
     // one notification per new build.
     updates::updates_page(&app);
 
+    // 20. The notifications row: a failed job and the attention state reach the person as a notification in background mode, once
+    // each, and are taken back when a window or a tray host shows them; in window or tray mode nothing is sent.
+    background::background_notifications(&app);
+
     // Steps that count before and after assert their own span; this one is the whole run, so a warning in a step that does not
     // count (or between steps) fails too.
     assert_eq!(
@@ -373,7 +379,7 @@ fn main() {
         WARNED.lock().unwrap()
     );
 
-    println!("ok: 19 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    println!("ok: 20 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
 /// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,

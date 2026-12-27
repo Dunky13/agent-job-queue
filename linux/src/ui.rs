@@ -131,8 +131,8 @@ fn headroom_index(key: Headroom) -> usize {
 /// Told what a scheduled update check decided about the notification.
 pub type UpdateHook = Box<dyn Fn(updates::Outcome)>;
 
-/// Told of each reading with the one before it.
-pub type ReadingHook = Box<dyn Fn(Option<&Snapshot>, &Snapshot)>;
+/// Told of each reading.
+pub type ReadingHook = Box<dyn Fn(&Snapshot)>;
 
 const GROUPS: [(List, &str, &str); 3] = [
     (List::Running, "Running", ""),
@@ -1511,7 +1511,7 @@ impl Shell {
         }
         self.apply_selection();
         if let Some(hook) = self.on_reading.borrow().as_ref() {
-            hook(self.last.borrow().as_ref(), &snapshot);
+            hook(&snapshot);
         }
         *self.last.borrow_mut() = Some(snapshot);
     }
@@ -1801,6 +1801,14 @@ impl Shell {
         *id.borrow_mut() = Some(handler);
         self.window.queue_draw();
         clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
+    }
+
+    /// Whether the last reading has the job: a notification can outlive it.
+    pub fn has_job(&self, id: i64) -> bool {
+        self.last
+            .borrow()
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.jobs.iter().any(|job| job.id == id))
     }
 
     /// Shows the job's detail in the inspector.

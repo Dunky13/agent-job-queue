@@ -26,6 +26,8 @@ pub enum Request {
     /// `--setup`: show the setup window. The setup window is its own parity row; until it lands the request shows the main
     /// window, where the startup failure and its Retry already are.
     Setup,
+    /// A failure's notification: the Queue page with that job's detail open, or the Queue page when the job is gone.
+    Job(i64),
     /// Settings… (Ctrl+Comma, the tray): the Settings page the window is on, else General, as the Mac's `show(.settings)` does.
     Settings,
 }
@@ -224,6 +226,15 @@ pub fn serve(
         Request::Page(page) => {
             shell.show(page);
             format!("page {}", page.title())
+        }
+        Request::Job(id) => {
+            shell.show(Page::Queue);
+            if shell.has_job(id) {
+                shell.open_detail(id);
+                format!("job {id}")
+            } else {
+                format!("page Queue (job {id} is gone)")
+            }
         }
         Request::Setup => "setup".to_string(),
         Request::Settings => {
