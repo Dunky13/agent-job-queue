@@ -132,8 +132,8 @@ pub fn permissions_page(app: &adw::Application) {
         }));
     }
     let seen = recorder(&shell);
-    page.links()[0].activate();
-    page.links()[1].activate();
+    adw::prelude::ActionRowExt::activate(&page.links()[0]);
+    adw::prelude::ActionRowExt::activate(&page.links()[1]);
     assert_eq!(*opened.borrow(), [Desktop::Gnome]);
     assert_eq!(
         &seen.borrow()[..],
@@ -142,7 +142,7 @@ pub fn permissions_page(app: &adw::Application) {
     assert!(shell.toasts_shown().is_empty());
     // A program that cannot be started is told in words.
     fail.set(true);
-    page.links()[0].activate();
+    adw::prelude::ActionRowExt::activate(&page.links()[0]);
     assert_eq!(
         shell.toasts_shown(),
         [shown::OPEN_FAILED.replace("{}", "no such program")]

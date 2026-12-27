@@ -207,7 +207,10 @@ pub fn phone_access(app: &adw::Application) {
     );
     assert!(named(&switch) && !disabled(&switch));
     // The sign-in: the username Go names, a password field with its name, and the button of an enabled service.
-    assert_eq!(phone_page.username_row().subtitle().as_str(), "agent");
+    assert_eq!(
+        phone_page.username_row().subtitle().as_deref(),
+        Some("agent")
+    );
     assert!(named(phone_page.password_row()));
     assert_eq!(
         phone_page.save_button().label().as_deref(),
@@ -222,8 +225,7 @@ pub fn phone_access(app: &adw::Application) {
         phone_page
             .address_row()
             .subtitle()
-            .as_str()
-            .contains(&ready.url)
+            .is_some_and(|text| text.contains(&ready.url))
     );
     for button in [
         phone_page.copy_address_button().upcast_ref::<gtk::Widget>(),
