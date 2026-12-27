@@ -1,10 +1,9 @@
-// Package trustedexec starts external programs by absolute path, and on Windows only from a location a standard user
-// cannot write to.
+// Package trustedexec starts the Unix and macOS tools the controllers name by a rooted path, and on Windows starts none.
 //
-// The tools the controllers run are Unix and macOS programs named by a rooted path such as /bin/launchctl or /usr/bin/git.
-// On Windows Go resolves a rooted path without a drive against the current drive's root, so /bin/launchctl would run
-// C:\bin\launchctl.exe, a folder any local user can create. Check and CommandContext refuse such a path, and any other
-// path outside the Windows and Program Files folders, with an error that names it.
+// A rooted path such as /bin/launchctl or /usr/bin/git means nothing on Windows, where Go resolves it against the current
+// drive's root: /bin/launchctl would run C:\bin\launchctl.exe, a folder any local user can create. Check and CommandContext
+// refuse every path there, with ErrRefused, so a call that is reached on Windows fails closed instead of running whatever a
+// user planted. On Unix they accept every path, as the callers always ran them.
 package trustedexec
 
 import (

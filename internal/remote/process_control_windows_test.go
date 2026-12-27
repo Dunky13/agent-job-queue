@@ -205,6 +205,9 @@ func TestWindowsStaleIdentityIsNeverSignalled(t *testing.T) {
 
 // A process that leads no Job Object of this service is not a group it may signal, and says so rather than seeming gone.
 func TestWindowsProcessWithoutAGroupIsRefusedAsAGroupAndSignalledAsAProcess(t *testing.T) {
+	previous := groupRundown
+	groupRundown = 0 // a process that is not ending is refused at once; the wait has its own test
+	t.Cleanup(func() { groupRundown = previous })
 	h := start(t, "idle", false)
 	if _, err := processGroupOf(h.pid, h.birth); !errors.Is(err, winproc.ErrNotMember) {
 		t.Fatalf("a process with no group answered %v", err)
@@ -222,6 +225,39 @@ func TestWindowsProcessWithoutAGroupIsRefusedAsAGroupAndSignalledAsAProcess(t *t
 	waitEnded(t, "the process", h.leader)
 	if code := h.cmd.ProcessState.ExitCode(); code != winproc.TerminatedCode {
 		t.Fatalf("the process exited %d, not %d", code, winproc.TerminatedCode)
+	}
+}
+
+// A leader whose group has no name is given the moment its owner's end takes: if the leader ends in that time it was gone, and
+// is not reported as a process that leads no group.
+func TestWindowsLeaderWithNoNamedGroupThatEndsReadsAsGone(t *testing.T) {
+	previous := groupRundown
+	groupRundown = 30 * time.Second
+	t.Cleanup(func() { groupRundown = previous })
+	h := start(t, "idle", false)
+	answered := make(chan error, 1)
+	go func() { _, err := processGroupOf(h.pid, h.birth); answered <- err }()
+	if err := windows.TerminateProcess(h.leader, winproc.TerminatedCode); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-answered:
+		if err != syscall.ESRCH {
+			t.Fatalf("a leader that ended answered %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the group lookup did not return when the leader ended")
+	}
+}
+
+// Forcing a process to end returns when it has ended, so the look at the service's records that follows never finds it half gone.
+func TestWindowsForcedEndReturnsWhenTheProcessIsGone(t *testing.T) {
+	h := start(t, "idle", false)
+	if err := signalProcess(h.pid, h.birth, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if event, err := windows.WaitForSingleObject(h.leader, 0); err != nil || event != windows.WAIT_OBJECT_0 {
+		t.Fatalf("the process still ran when the forced end returned: %d %v", event, err)
 	}
 }
 
@@ -308,13 +344,30 @@ func TestWindowsBirthOfAProcessThatCannotBeOpenedReadsAsGone(t *testing.T) {
 	}
 }
 
-// As a standard user, the System process and any other account's process may not be opened. Asking for one's birth is an
-// answer, never an error, which would wedge reconciling.
-func TestWindowsBirthOfAnotherAccountsProcessIsNeverAnErrorAsStandardUser(t *testing.T) {
-	const systemProcess = 4
+// As a standard user, a process another account owns may not be opened. Asking for its birth is an answer, never an error,
+// which would wedge reconciling. The test looks for a process this user is actually denied, so it exercises the access denied
+// branch itself; on a machine where the restricted user can open every process there is none, and the branch is covered by
+// the injected-error test above.
+func TestWindowsBirthOfAProcessAStandardUserCannotOpenIsNeverAnError(t *testing.T) {
 	wintest.AsStandardUser(t, func() {
-		if birth, err := (&controller{}).platformBirth(systemProcess); err != nil {
-			t.Fatalf("birth of the System process: %q, %v", birth, err)
+		denied, found := 4, false
+		snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer windows.CloseHandle(snapshot)
+		entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
+		for err = windows.Process32First(snapshot, &entry); err == nil && !found; err = windows.Process32Next(snapshot, &entry) {
+			if _, openErr := winproc.Birth(int(entry.ProcessID)); errors.Is(openErr, windows.ERROR_ACCESS_DENIED) {
+				denied, found = int(entry.ProcessID), true
+			}
+		}
+		if !found {
+			t.Log("this restricted user can open every process, so the access denied branch is covered by the injected-error test only")
+			denied = 4
+		}
+		if birth, err := (&controller{}).platformBirth(denied); err != nil || found && birth != "" {
+			t.Fatalf("birth of process %d, which this user may not open: %q, %v", denied, birth, err)
 		}
 	})
 }

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/paths"
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
@@ -169,12 +170,31 @@ func gone(err error) error {
 // openGroup opens the group the process pid with the recorded creation time leads, holding the leader so its PID stays its
 // own. A running process that leads no Job Object of its own is refused: it is not a group this service can signal.
 func openGroup(pid int, birth string) (*winproc.Worker, error) {
-	worker, err := winproc.VerifyService(winproc.Identity{PID: pid, Birth: birth})
+	id := winproc.Identity{PID: pid, Birth: birth}
+	worker, err := winproc.VerifyService(id)
 	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+		// A group lives only while its owner holds it, and ends with it (kill on close). A leader that still runs with no
+		// group named may be one whose owner has just gone, and whose members the kernel is still ending, so give it the
+		// moment that takes, on its handle, before calling it a process that leads no group.
+		process, openErr := winproc.OpenIdentified(id, 0)
+		if openErr != nil {
+			return nil, gone(openErr)
+		}
+		defer process.Close()
+		if process.WaitExit(groupRundown) {
+			return nil, syscall.ESRCH
+		}
 		return nil, fmt.Errorf("%w: process %d leads no Job Object", winproc.ErrNotMember, pid)
 	}
 	return worker, gone(err)
 }
+
+// groupRundown is how long a leader with no named group is given to end, when its owner has gone. A variable for a test.
+var groupRundown = 2 * time.Second
+
+// killWait is how long a forced end waits for the process to be gone. TerminateProcess is asynchronous; an end that has
+// not finished could be seen by the next look at the service's records as a process still running with its group gone.
+const killWait = 5 * time.Second
 
 // processGroupOf is the group id of the process: its own PID when it leads a Job Object this service made, which is the only
 // group a service child is ever in. Anything else is an error, which the caller treats as an identity it cannot verify.
@@ -212,6 +232,7 @@ func signalProcess(pid int, birth string, signal syscall.Signal) error {
 		}
 		return err
 	}
+	process.WaitExit(killWait)
 	return nil
 }
 

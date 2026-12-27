@@ -314,6 +314,58 @@ func TestWindowsStartGroupThatCannotResumeKillsTheLeader(t *testing.T) {
 	}
 }
 
+// A leader that is not yet in the job when assignment fails is ended only by the failure path's own kill: the Job Object has
+// nothing to close it for. Without that kill the suspended leader would never exit and the start would never return.
+func TestWindowsStartGroupThatCannotAssignKillsTheLeader(t *testing.T) {
+	previous := assignProcess
+	var identity Identity
+	assignProcess = func(_, process windows.Handle) error {
+		pid, err := windows.GetProcessId(process)
+		if err != nil {
+			return err
+		}
+		birth, err := Birth(int(pid))
+		if err != nil {
+			return err
+		}
+		identity = Identity{int(pid), birth}
+		return errors.New("assignment refused for the test")
+	}
+	t.Cleanup(func() { assignProcess = previous })
+	cmd := exec.Command(selfExe(t))
+	cmd.Env = environment("exit5")
+	started := make(chan error, 1)
+	go func() {
+		worker, err := StartGroup(cmd)
+		if err == nil {
+			worker.Close()
+			err = errors.New("a leader that could not be assigned was reported started")
+		}
+		started <- err
+	}()
+	select {
+	case err := <-started:
+		if err == nil || !strings.Contains(err.Error(), "assignment refused for the test") {
+			t.Fatalf("the start answered %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the failed start left the leader suspended and was not able to reap it")
+	}
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() == 5 {
+		t.Fatalf("the leader was not ended by the failure path before it ran: %v", cmd.ProcessState)
+	}
+	name, err := identity.ServiceJobName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job, err := OpenWorkerJob(name); !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		if err == nil {
+			job.Close()
+		}
+		t.Fatalf("the failed start left its Job Object open: %v", err)
+	}
+}
+
 var procGetProcessHandleCount = kernel32.NewProc("GetProcessHandleCount")
 
 func handleCount(t *testing.T) uint32 {

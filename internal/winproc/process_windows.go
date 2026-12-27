@@ -87,6 +87,13 @@ func Describe(pid int) string {
 	return fmt.Sprintf("%d %s %s", pid, image, state)
 }
 
+// WaitExit waits up to limit for the process to end and says whether it did. It waits on the handle, so it returns the moment
+// the process ends and never meets another process that reuses the PID.
+func (p *Process) WaitExit(limit time.Duration) bool {
+	event, err := windows.WaitForSingleObject(p.handle, uint32(limit.Milliseconds()))
+	return err == nil && event == windows.WAIT_OBJECT_0
+}
+
 // Terminate ends the process the way SIGKILL does. The handle needs PROCESS_TERMINATE (see OpenProcess).
 func (p *Process) Terminate() error { return windows.TerminateProcess(p.handle, TerminatedCode) }
 

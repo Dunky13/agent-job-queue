@@ -11,6 +11,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// assignProcess is AssignProcessToJobObject, a variable so a test can make the assignment fail.
+var assignProcess = windows.AssignProcessToJobObject
+
 // StartGroup starts cmd as the leader of a process group this process creates and owns: a named Job Object (see
 // ServiceJobName) holding the leader and everything it starts. Go's exec.Cmd has no hook between creating a process and
 // letting it run, so the leader is created suspended, assigned to the Job Object, and only then resumed: it never runs
@@ -73,7 +76,7 @@ func StartGroup(cmd *exec.Cmd) (worker *Worker, err error) {
 			job.Close() // kill-on-close: nothing the failed start created can outlive it
 		}
 	}()
-	if err = windows.AssignProcessToJobObject(job.handle, process.handle); err != nil {
+	if err = assignProcess(job.handle, process.handle); err != nil {
 		return nil, fmt.Errorf("cannot put the process in its Job Object: %w", err)
 	}
 	if err = resumeStarted(process, id.PID); err != nil {

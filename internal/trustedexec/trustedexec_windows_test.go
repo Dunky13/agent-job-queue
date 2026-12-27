@@ -10,11 +10,13 @@ import (
 	"testing"
 )
 
-// The Unix tools the controllers name have no Windows meaning, and a rooted path is what a planted C:\bin would answer.
-func TestWindowsRefusesUnixToolPathsAndFolderWritableByUsers(t *testing.T) {
-	for _, path := range []string{`/bin/launchctl`, `\bin\launchctl`, `/usr/bin/git`, `C:\bin\launchctl.exe`, `C:\usr\bin\git.exe`, `launchctl`, `..\cmd.exe`, `C:cmd.exe`} {
-		if err := Check(path); err == nil {
-			t.Fatalf("%q was accepted", path)
+// Nothing is run through this package on Windows: not a Unix tool path, not a folder a user can write to, and not even a
+// program in the system directory, because a name cannot show a location to be trustworthy.
+func TestWindowsRefusesEveryPath(t *testing.T) {
+	system := filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
+	for _, path := range []string{`/bin/launchctl`, `\bin\launchctl`, `/usr/bin/git`, `C:\bin\launchctl.exe`, `launchctl`, `..\cmd.exe`, `C:cmd.exe`, system, "C:\\W\u0130NDOWS\\System32\\cmd.exe", filepath.Join(os.TempDir(), "tool.exe")} {
+		if err := Check(path); !errors.Is(err, ErrRefused) {
+			t.Fatalf("%q answered %v", path, err)
 		}
 		cmd := CommandContext(context.Background(), path)
 		if cmd.Err == nil {
@@ -23,22 +25,5 @@ func TestWindowsRefusesUnixToolPathsAndFolderWritableByUsers(t *testing.T) {
 		if err := cmd.Run(); !errors.Is(err, ErrRefused) {
 			t.Fatalf("%q answered %v", path, err)
 		}
-	}
-	if err := Check(filepath.Join(os.TempDir(), "tool.exe")); err == nil {
-		t.Fatal("a program in the temporary folder was accepted")
-	}
-}
-
-func TestWindowsAcceptsAProgramInTheWindowsDirectory(t *testing.T) {
-	system := filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
-	if err := Check(system); err != nil {
-		t.Fatal(err)
-	}
-	cmd := CommandContext(context.Background(), system, "/c", "exit", "0")
-	if cmd.Err != nil {
-		t.Fatal(cmd.Err)
-	}
-	if err := cmd.Run(); err != nil {
-		t.Fatal(err)
 	}
 }
