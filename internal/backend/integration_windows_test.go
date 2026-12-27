@@ -926,6 +926,12 @@ func TestWindowsIntegrationChecks(t *testing.T) {
 			t.Errorf("path %s: %v, want ok = %v", path, err, ok)
 		}
 	}
+	// What the kernel answers to a create under a directory that became a junction reads as the reparse refusal.
+	for _, kernel := range []error{windows.ERROR_CANT_RESOLVE_FILENAME, &fs.PathError{Op: "open", Path: "x", Err: windows.ERROR_CANT_RESOLVE_FILENAME}, &fs.PathError{Op: "open", Path: "x", Err: winsec.ErrReparse}} {
+		if integrationOpenFailure(kernel) != errIntegrationReparse {
+			t.Errorf("%v is not worded as the reparse refusal", kernel)
+		}
+	}
 	if err := integrationText([]byte("# plain\r\n\xEF\xBB\xBFmid")); err != nil {
 		t.Fatal(err)
 	}

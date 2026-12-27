@@ -131,9 +131,12 @@ func junction(t *testing.T, directory, target string) {
 	}
 }
 
-// The core claim of the handle-relative design, on the kernel: a child made under a held directory handle goes into the
-// directory the handle holds, even when that directory has since become a junction, and never into the junction's target.
-func TestWindowsOpenAtUnderAHeldDirectoryThatBecameAJunctionStaysInIt(t *testing.T) {
+// The core claim of the handle-relative design, on the kernel: a child made under a held directory handle whose directory
+// has since become a junction must never appear in the junction's target. The kernel may put it in the directory the handle
+// holds or refuse; on the CI images (Windows Server 2022 and 2025) it refuses with ERROR_CANT_RESOLVE_FILENAME. The test
+// pins that observed outcome, so a different kernel behaviour shows as a failure to read, while the property (nothing in
+// the target) is asserted whichever it is.
+func TestWindowsOpenAtUnderAHeldDirectoryThatBecameAJunctionNeverReachesItsTarget(t *testing.T) {
 	root := t.TempDir()
 	held, target := filepath.Join(root, "held"), filepath.Join(root, "target")
 	for _, directory := range []string{held, target} {
@@ -155,15 +158,15 @@ func TestWindowsOpenAtUnderAHeldDirectoryThatBecameAJunctionStaysInIt(t *testing
 		name    string
 		options uint32
 	}{{"made-directory", windows.FILE_DIRECTORY_FILE}, {"made-file", 0}} {
-		handle, created, err := OpenAt(directory, child.name, child.options, windows.FILE_CREATE, windows.FILE_GENERIC_READ, shareAll)
-		if err != nil || !created {
-			t.Fatalf("make %s under the held directory: created %v, %v (report this: the kernel does not behave as the design assumes)", child.name, created, err)
-		}
-		windows.CloseHandle(handle)
-		if handle, _, err := OpenAt(directory, child.name, child.options, windows.FILE_OPEN, windows.FILE_GENERIC_READ, shareAll); err != nil {
-			t.Fatalf("%s is not in the held directory: %v", child.name, err)
-		} else {
+		handle, _, err := OpenAt(directory, child.name, child.options, windows.FILE_CREATE, windows.FILE_GENERIC_READ, shareAll)
+		switch {
+		case err == nil:
 			windows.CloseHandle(handle)
+			t.Errorf("%s was made under the held directory: the kernel no longer refuses it, so check that it landed in that directory and update the design notes", child.name)
+		case errors.Is(err, windows.ERROR_CANT_RESOLVE_FILENAME):
+			t.Logf("%s: refused as expected: %v", child.name, err)
+		default:
+			t.Errorf("%s: refused with %v, not ERROR_CANT_RESOLVE_FILENAME as observed before", child.name, err)
 		}
 	}
 	entries, err := os.ReadDir(target)

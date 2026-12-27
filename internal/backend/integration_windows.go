@@ -306,7 +306,8 @@ const (
 // integrationOpenFailure words what the kernel's refusals to open a child mean here.
 func integrationOpenFailure(err error) error {
 	switch {
-	case errors.Is(err, winsec.ErrReparse):
+	case errors.Is(err, winsec.ErrReparse), errors.Is(err, windows.ERROR_CANT_RESOLVE_FILENAME):
+		// The second is what the kernel answers to a create under a held directory that has become a junction.
 		return errIntegrationReparse
 	case errors.Is(err, windows.ERROR_SHARING_VIOLATION):
 		return errIntegrationBusy
