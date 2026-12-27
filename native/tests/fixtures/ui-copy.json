@@ -179,6 +179,20 @@
     "other": ["Other harness", "Copy the queue instructions into the harness's shared instructions, or list it in ~/.config/agent-heavy/runners.json to manage it here.", "Queue instructions"],
     "unexpected": "Agent integration returned an unexpected runner list."
   },
+  "aboutPage": {
+    "title": "About",
+    "version": "Version",
+    "unknownVersion": "Unknown version",
+    "untrackedBuild": "{} · untracked build",
+    "build": "{} · build {}{}",
+    "untrackedSuffix": " (untracked)",
+    "noBuildNumber": "This installation has no published build number.",
+    "updates": "Updates",
+    "untrackedReason": "This is an untracked build. Only published builds check for updates.",
+    "releases": "Open the releases page",
+    "check": "Check for Updates…",
+    "available": "Agent Queue {} is available"
+  },
   "commands": {
     "openWindow": "Open Agent Queue",
     "settings": "Settings…",

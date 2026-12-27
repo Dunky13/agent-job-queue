@@ -16,6 +16,8 @@ use std::time::Duration;
 
 /// How often the window and the tray read the queue.
 const POLL_SECONDS: u32 = 2;
+/// The one update notification's id: a second send replaces it, and a current build takes it back.
+const UPDATE_NOTIFICATION_ID: &str = "update-available";
 /// The least time between two starts of `supervise`, as on the Mac.
 const RESTART_THROTTLE: Duration = Duration::from_secs(10);
 
@@ -155,6 +157,15 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            if let (Some(path), Source::Fixture(..)) = (&options.updates, &source) {
+                match std::fs::read(path) {
+                    Ok(bytes) => window.set_updates_recording(bytes),
+                    Err(error) => {
+                        eprintln!("agent-queue: cannot read {path}: {error}");
+                        std::process::exit(1);
+                    }
+                }
+            }
             if let (Some(mode), Source::Fixture(..)) = (&options.login, &source) {
                 window.set_login_item(agent_queue::autostart::LoginItem::recorded(
                     agent_queue::autostart::State {
@@ -208,6 +219,23 @@ fn main() -> ExitCode {
                     updates.clone(),
                 );
                 *ctx.supervisor.borrow_mut() = Some(supervisor);
+            }
+            // The notification for a new build: one per build, sent whether or not a window or a tray shows, because the daily check
+            // may be the only thing that tells the person (background mode).
+            let update_app = app.clone();
+            *window.on_update.borrow_mut() = Some(Box::new(move |outcome| match outcome {
+                agent_queue::updates::Outcome::Send(text) => {
+                    let notification = gio::Notification::new(&text.title);
+                    notification.set_body(Some(&text.body));
+                    update_app.send_notification(Some(UPDATE_NOTIFICATION_ID), &notification);
+                }
+                agent_queue::updates::Outcome::Withdraw => {
+                    update_app.withdraw_notification(UPDATE_NOTIFICATION_ID)
+                }
+                agent_queue::updates::Outcome::Nothing => {}
+            }));
+            if matches!(source, Source::Live(_)) {
+                window.start_update_schedule();
             }
             window.refresh();
             // The Queue page shows the advice hint and Scheduling the headroom: both are read as the window starts (a request that

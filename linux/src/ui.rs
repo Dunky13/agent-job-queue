@@ -21,6 +21,7 @@ use crate::scheduling::{self, Pickers, Scheduling};
 use crate::style;
 use crate::system::copy::controls as controls_copy;
 use crate::system::{AdviceView, HostMeters, System, announce};
+use crate::updates::{self, Updates};
 use crate::words::{self, Clock};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -72,6 +73,30 @@ impl Source {
         }
     }
 
+    /// What Go says of this build and, unless `installed_only`, of the newest one the signed feed names: Go's answer, or the
+    /// recording a capture was given. A recording with nothing to compare is an untracked build, which fetches nothing.
+    pub fn read_updates(
+        &self,
+        installed_only: bool,
+        recorded: Option<&[u8]>,
+    ) -> Result<updates::Report, ClientError> {
+        match (self, recorded) {
+            (_, Some(bytes)) => updates::parse(bytes),
+            (Source::Live(client), None) => client.update_check(installed_only),
+            (Source::Fixture(..), None) => updates::parse(
+                br#"{"schemaVersion":1,"state":"untracked","version":null,"build":null,"latest":null}"#,
+            ),
+        }
+    }
+
+    /// Where the update preference is kept: only a live app keeps one.
+    pub fn update_store(&self) -> updates::Store {
+        match self {
+            Source::Live(_) => updates::Store::for_this_user(),
+            Source::Fixture(..) => updates::Store::none(),
+        }
+    }
+
     /// The login item: this app's own autostart entry, or, for a recording, one that only remembers.
     pub fn login_item(&self) -> LoginItem {
         match self {
@@ -102,6 +127,9 @@ fn headroom_index(key: Headroom) -> usize {
         Headroom::Cpu => 1,
     }
 }
+
+/// Told what a scheduled update check decided about the notification.
+pub type UpdateHook = Box<dyn Fn(updates::Outcome)>;
 
 /// Told of each reading with the one before it.
 pub type ReadingHook = Box<dyn Fn(Option<&Snapshot>, &Snapshot)>;
@@ -234,6 +262,17 @@ pub struct Shell {
     toasts_shown: RefCell<Vec<String>>,
     copy_announced: RefCell<Vec<String>>,
     agents_sent: RefCell<Vec<(String, String)>>,
+    /// Settings > About and updates: what Go said of this build and of the newest one, and the choice about automatic checks.
+    updates: Rc<Updates>,
+    updates_state: RefCell<updates::State>,
+    updates_recording: RefCell<Option<Vec<u8>>>,
+    updates_store: RefCell<updates::Store>,
+    updates_reads: Cell<u32>,
+    updates_checks: Cell<u32>,
+    /// Scheduled checks run only once the app starts them (`start_update_schedule`): a capture or a test never reaches the network.
+    updates_scheduled: Cell<bool>,
+    /// Told what a scheduled check decided about the notification.
+    pub on_update: RefCell<Option<UpdateHook>>,
     /// Settings > General: the login item as the autostart entry says it is now.
     general: Rc<General>,
     login: RefCell<LoginItem>,
@@ -478,6 +517,32 @@ impl Shell {
                 }
             }
         }));
+        let updates = Updates::new(updates::Hooks {
+            check: Rc::new({
+                let me = me.clone();
+                move || {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.check_updates(false);
+                    }
+                }
+            }),
+            automatic: Rc::new({
+                let me = me.clone();
+                move |on| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.set_automatic_updates(on);
+                    }
+                }
+            }),
+            open: Rc::new({
+                let me = me.clone();
+                move |url| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.desktop(Request::OpenUri(url));
+                    }
+                }
+            }),
+        });
         let agents = Agents::new(
             Rc::new({
                 let me = me.clone();
@@ -648,10 +713,16 @@ impl Shell {
         stack.add_named(&general.page, Some(Page::General.title()));
         stack.add_named(&scheduling.page, Some(Page::Scheduling.title()));
         stack.add_named(&agents.page, Some(Page::Agents.title()));
+        stack.add_named(&updates.page, Some(Page::Updates.title()));
         for page in Page::all().filter(|page| {
             !matches!(
                 page,
-                Page::Queue | Page::System | Page::General | Page::Scheduling | Page::Agents
+                Page::Queue
+                    | Page::System
+                    | Page::General
+                    | Page::Scheduling
+                    | Page::Agents
+                    | Page::Updates
             )
         }) {
             stack.add_named(&placeholder(page), Some(page.title()));
@@ -819,6 +890,17 @@ impl Shell {
             holding: Cell::new(false),
             wanted: [Cell::new(None), Cell::new(None)],
             headroom_sent: RefCell::default(),
+            updates_store: RefCell::new(source.update_store()),
+            updates_state: RefCell::new(updates::State {
+                preference: source.update_store().load(),
+                ..updates::State::default()
+            }),
+            updates,
+            updates_recording: RefCell::default(),
+            updates_reads: Cell::new(0),
+            updates_checks: Cell::new(0),
+            updates_scheduled: Cell::new(false),
+            on_update: RefCell::new(None),
             agents,
             agents_state: RefCell::default(),
             agents_recording: RefCell::default(),
@@ -1032,6 +1114,7 @@ impl Shell {
                 match page {
                     Some(Page::General) => shell.read_login(),
                     Some(Page::Agents) => shell.read_agents(),
+                    Some(Page::Updates) => shell.read_updates(),
                     Some(Page::Queue | Page::System | Page::Scheduling) => {
                         *shell.save_error.borrow_mut() = None;
                         shell.read_advice();
@@ -1114,6 +1197,7 @@ impl Shell {
             }
             Page::General => self.read_login(),
             Page::Agents => self.read_agents(),
+            Page::Updates => self.read_updates(),
             _ => {}
         }
         self.content.set_title(page.title());
@@ -2570,6 +2654,188 @@ impl Shell {
         self.agents.update(&self.agents_state.borrow().view());
     }
 
+    /// Reads this build's version and number, as the page opens: Go's `update-check --installed`, no network. One operation at a
+    /// time, as the Mac's `refreshInstalled` is.
+    pub fn read_updates(self: &Rc<Self>) {
+        if self.updates_state.borrow().busy != updates::Busy::No {
+            return;
+        }
+        self.updates_state.borrow_mut().busy = updates::Busy::Reading;
+        self.updates_reads.set(self.updates_reads.get() + 1);
+        self.update_updates();
+        let (shell, source, recorded) = (
+            Rc::clone(self),
+            self.source.clone(),
+            self.updates_recording.borrow().clone(),
+        );
+        glib::spawn_future_local(async move {
+            let result =
+                gtk::gio::spawn_blocking(move || source.read_updates(true, recorded.as_deref()))
+                    .await;
+            {
+                let mut state = shell.updates_state.borrow_mut();
+                match result {
+                    Ok(Ok(report)) => state.apply_read(report),
+                    failure => {
+                        state.error = Some(failure_text(failure));
+                        state.error_event += 1;
+                    }
+                }
+                state.busy = updates::Busy::No;
+            }
+            shell.update_updates();
+        });
+    }
+
+    /// Asks Go whether a newer build exists: **Check for Updates…**, or the daily check when the person has allowed it. The
+    /// attempt is recorded when it starts, so a failing network is tried again tomorrow and not every hour. Only a scheduled
+    /// check can send the notification (a person who pressed the button is looking at the answer).
+    pub fn check_updates(self: &Rc<Self>, scheduled: bool) {
+        if self.updates_state.borrow().busy != updates::Busy::No {
+            return;
+        }
+        {
+            let mut state = self.updates_state.borrow_mut();
+            state.busy = updates::Busy::Checking;
+            state.preference.last_checked = updates::now();
+            self.save_updates_preference(&state.preference);
+        }
+        self.updates_checks.set(self.updates_checks.get() + 1);
+        self.update_updates();
+        let (shell, source, recorded) = (
+            Rc::clone(self),
+            self.source.clone(),
+            self.updates_recording.borrow().clone(),
+        );
+        glib::spawn_future_local(async move {
+            let result =
+                gtk::gio::spawn_blocking(move || source.read_updates(false, recorded.as_deref()))
+                    .await;
+            let outcome = {
+                let mut state = shell.updates_state.borrow_mut();
+                state.busy = updates::Busy::No;
+                match result {
+                    Ok(Ok(report)) => {
+                        let outcome = if scheduled {
+                            Some(updates::after_scheduled_check(
+                                &report,
+                                &mut state.preference,
+                            ))
+                        } else {
+                            updates::after_button_check(&report)
+                        };
+                        state.apply_read(report);
+                        shell.save_updates_preference(&state.preference);
+                        outcome
+                    }
+                    failure => {
+                        state.error =
+                            Some(words::fill(updates::copy::FAILED, &[failure_text(failure)]));
+                        state.error_event += 1;
+                        None
+                    }
+                }
+            };
+            shell.update_updates();
+            if let (Some(outcome), Some(hook)) = (outcome, shell.on_update.borrow().as_ref()) {
+                hook(outcome);
+            }
+        });
+    }
+
+    /// The switch for the daily check. It is off until the person allows it, and is kept across restarts; a choice that cannot be
+    /// saved is told and not made.
+    pub fn set_automatic_updates(self: &Rc<Self>, on: bool) {
+        {
+            let mut state = self.updates_state.borrow_mut();
+            if state.preference.automatic == on {
+                return;
+            }
+            state.preference.automatic = on;
+            if let Err(why) = self.updates_store.borrow().save(&state.preference) {
+                state.preference.automatic = !on;
+                state.error = Some(words::fill(updates::copy::SAVE_FAILED, &[why]));
+                state.error_event += 1;
+            } else {
+                state.error = None;
+            }
+        }
+        self.update_updates();
+        // Turning checks off says the person no longer wants update notices: one still showing goes too.
+        if !on && self.updates_state.borrow().error.is_none() {
+            if let Some(hook) = self.on_update.borrow().as_ref() {
+                hook(updates::Outcome::Withdraw);
+            }
+        }
+        self.update_tick();
+    }
+
+    /// Runs the scheduled check when it is due and nothing is on its way.
+    pub fn update_tick(self: &Rc<Self>) {
+        if self.updates_scheduled.get()
+            && updates::due(&self.updates_state.borrow().preference, updates::now())
+        {
+            self.check_updates(true);
+        }
+    }
+
+    /// Starts the daily schedule: a check now if one is due (the app has run before), then the clock is looked at every hour.
+    pub fn start_update_schedule(self: &Rc<Self>) {
+        self.updates_scheduled.set(true);
+        self.update_tick();
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_seconds_local(3600, move || match weak.upgrade() {
+            Some(shell) => {
+                shell.update_tick();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+    }
+
+    fn save_updates_preference(&self, preference: &updates::Preference) {
+        if let Err(why) = self.updates_store.borrow().save(preference) {
+            eprintln!("agent-queue: cannot save the update preference: {why}");
+        }
+    }
+
+    fn update_updates(&self) {
+        self.updates.update(&self.updates_state.borrow().view());
+    }
+
+    /// Shows a recorded answer of `update-check` instead of asking Go (a capture, a test).
+    pub fn set_updates_recording(&self, bytes: Vec<u8>) {
+        *self.updates_recording.borrow_mut() = Some(bytes);
+    }
+
+    /// Another preference file, for the tests: the state it holds is read as the app starts.
+    #[doc(hidden)]
+    pub fn set_update_store(&self, store: updates::Store) {
+        self.updates_state.borrow_mut().preference = store.load();
+        *self.updates_store.borrow_mut() = store;
+        self.update_updates();
+    }
+
+    #[doc(hidden)]
+    pub fn updates_page(&self) -> &Rc<Updates> {
+        &self.updates
+    }
+
+    #[doc(hidden)]
+    pub fn updates_preference(&self) -> updates::Preference {
+        self.updates_state.borrow().preference.clone()
+    }
+
+    /// The reads and the checks asked of Go, and whether one is on its way, for the tests.
+    #[doc(hidden)]
+    pub fn updates_counts(&self) -> (u32, u32, bool) {
+        (
+            self.updates_reads.get(),
+            self.updates_checks.get(),
+            self.updates_state.borrow().busy != updates::Busy::No,
+        )
+    }
+
     /// Puts text on the clipboard and says so with `done`, as the GNOME HIG asks for a copy that shows nothing itself: a toast,
     /// and for a screen reader the sentence, unless libadwaita 1.6 or later, whose toast overlay announces each toast itself.
     pub fn copy(self: &Rc<Self>, text: String, done: &str) {
@@ -3408,4 +3674,14 @@ fn placeholder(page: Page) -> adw::PreferencesPage {
     let preferences = adw::PreferencesPage::new();
     preferences.add(&group);
     preferences
+}
+
+/// What a failed read or check says: the client's words, or that the reader stopped.
+fn failure_text(
+    result: Result<Result<updates::Report, ClientError>, impl std::fmt::Debug>,
+) -> String {
+    match result {
+        Ok(Err(error)) => error.to_string(),
+        _ => "The update checker stopped unexpectedly.".into(),
+    }
 }

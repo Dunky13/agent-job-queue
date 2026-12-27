@@ -72,7 +72,8 @@ The owner decided that Linux updates come through package managers, with the app
 
 ### Updates
 
-- The app reads `latest.json` from Pages and, when a newer build exists, shows it on the About and updates page and sends one notification: "Agent Queue N is available. Update it with your package manager." It never downloads or installs anything.
+- The app asks Go (`agent-heavy update-check --json`, ADR 0014) whether a newer build exists. Go reads the signed Sparkle feed, `appcast.xml` on Pages, the file the Mac reads, and believes it only when the EdDSA signature Sparkle wrote into it verifies with the Mac's public key (`packaging/sparkle/public-ed-key.txt`). `latest.json` is not used: it carries no signature. When a newer build exists the app shows it on the About and updates page and sends one notification: "Agent Queue N is available. Update it with your package manager." It never downloads or installs anything.
+- The check matches the Mac's privacy (see [updates](../updates.md#linux)): one HTTPS GET of that file and nothing else, no system profile, off until the person allows it, then once a day and on demand.
 - After the package manager replaces the files under a running app, the app notices that `agent-heavy version --build` on disk now differs from its own build, shows **Restart to finish the update**, and on that action runs the Go restart gate (ADR 0014) before relaunching. Until then the old processes keep running from their already-open files, and builds never mix (ADR 0014 decision 9): the old daemon starts workers from its own running image, a new CLI that meets the old daemon re-executes the daemon's image, and launches from a binary on disk (`supervise`, `agent-remote serve`) refuse a binary whose build differs from the launching process's own and point to the restart gate.
 
 ## Consequences

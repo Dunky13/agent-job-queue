@@ -2,7 +2,7 @@
 # Build the Linux release payload on a native Linux x86_64 runner: agent-heavy and agent-remote with cgo, so
 # the passwd home lookup reaches SSSD, LDAP and systemd-homed (ADR 0016), and the Rust app in release mode.
 # Lay them out as the tree every package installs, and archive it for the AUR package.
-# Usage: scripts/build-linux.sh [DIST_DIR]    (BUILD overrides the build number; the tests build N and N+1)
+# Usage: scripts/build-linux.sh [DIST_DIR]    (BUILD hand-numbers a build, which is then not published)
 # Writes DIST_DIR/tree, DIST_DIR/agent-queue-VERSION-BUILD-linux-x86_64.tar.gz and DIST_DIR/build.env.
 # Needs Go, a C compiler, Rust, and the GTK 4 and libadwaita development packages (libadwaita 1.5 is the floor).
 set -euo pipefail
@@ -10,12 +10,17 @@ root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 dist=${1:-$root/dist/linux}
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || { echo 'build-linux.sh runs on native Linux x86_64 only' >&2; exit 1; }
 version=${VERSION:-$(cat "$root/VERSION")}
-build=${BUILD:-$(cd "$root" && go run -p 2 ./cmd/queue-build-info --version "$version" --field build)}
-# A pull request build has no release build number (0): number it by the CI run and mark it not publishable.
-# package-linux.sh gives such a build a prerelease version that sorts below every release, and the repositories
-# workflow refuses it.
-publishable=1
-if [[ $build == 0 ]]; then build=${GITHUB_RUN_NUMBER:-0}; publishable=0; fi
+# Published only when queue-build-info numbers the build as a release (the Mac's rule). A pull request build has no release
+# build number (0): number it by the CI run and mark it not publishable. A build numbered by hand with BUILD is not published
+# either. package-linux.sh gives such a build a prerelease version that sorts below every release, the repositories workflow
+# refuses it, and the app reports it untracked for updates (it never compares its number with the feed's).
+publishable=0
+if [[ -n ${BUILD:-} ]]; then
+  build=$BUILD
+else
+  build=$(cd "$root" && go run -p 2 ./cmd/queue-build-info --version "$version" --field build)
+  if [[ $build == 0 ]]; then build=${GITHUB_RUN_NUMBER:-0}; else publishable=1; fi
+fi
 [[ $build =~ ^[1-9][0-9]*$ ]] || { printf 'Invalid build number: %s\n' "$build" >&2; exit 1; }
 date=$(git -C "$root" log -1 --format=%cs 2>/dev/null) || date=$(date -u +%F)
 tree="$dist/tree"
@@ -32,7 +37,7 @@ hardened() {
 
 for command in agent-heavy agent-remote; do
   (cd "$root" && CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -buildmode=pie \
-    -ldflags="-s -w -X github.com/Dunky13/agent-job-queue/internal/buildinfo.build=$build -linkmode=external -extldflags=-Wl,-z,relro,-z,now" \
+    -ldflags="-s -w -X github.com/Dunky13/agent-job-queue/internal/buildinfo.build=$build -X github.com/Dunky13/agent-job-queue/internal/buildinfo.version=$version -X github.com/Dunky13/agent-job-queue/internal/buildinfo.published=$publishable -linkmode=external -extldflags=-Wl,-z,relro,-z,now" \
     -o "$tree/usr/bin/$command" "./cmd/$command")
   # A pure-Go build would look the home directory up in /etc/passwd only.
   grep -q 'CGO_ENABLED=1' < <(go version -m "$tree/usr/bin/$command") || { echo "$command was not built with cgo" >&2; exit 1; }

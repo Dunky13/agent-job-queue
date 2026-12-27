@@ -67,6 +67,26 @@ const SCRIPTS: &[(&str, &str)] = &[
         "agents-refused",
         "echo 'Agent integration: Another agent integration update is running; try again when it finishes' >&2\nexit 1",
     ),
+    (
+        "update-installed",
+        concat!(
+            "[ \"$*\" = \"update-check --installed --json\" ] || exit 9\ncat '",
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/tests/fixtures/update-check-installed-linux.json'"
+        ),
+    ),
+    (
+        "update-check",
+        concat!(
+            "[ \"$*\" = \"update-check --json\" ] || exit 9\ncat '",
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/tests/fixtures/update-check-available-linux.json'"
+        ),
+    ),
+    (
+        "update-unreachable",
+        "echo 'agent-heavy: The update feed could not be reached' >&2\nexit 125",
+    ),
     ("fail", "echo 'queue is closed' >&2\nexit 3"),
     (
         "structured",
@@ -257,6 +277,34 @@ fn the_agents_are_read_and_changed_through_the_macs_commands() {
     // An answer this app does not understand is a contract error, not an empty list.
     assert!(matches!(
         controller("contract").agents_status(),
+        Err(ClientError::Contract(_))
+    ));
+}
+
+/// The update check is `agent-heavy update-check [--installed] --json`: the installed side with no network, the check with it.
+/// Go's refusal (a feed that cannot be read or verified) is shown in Go's words and never as a state.
+#[test]
+fn the_update_check_asks_go_and_shows_its_answer_or_its_refusal() {
+    use agent_queue::updates::Kind;
+    let installed = controller("update-installed").update_check(true).unwrap();
+    assert_eq!(
+        (installed.state, installed.build),
+        (Kind::Unchecked, Some(6))
+    );
+    let checked = controller("update-check").update_check(false).unwrap();
+    assert_eq!(checked.state, Kind::Available);
+    assert_eq!(checked.latest.unwrap().build, 7);
+    // The argv is exactly Go's: each stand-in exits 9 for the other command.
+    assert!(controller("update-check").update_check(true).is_err());
+    assert!(controller("update-installed").update_check(false).is_err());
+    match controller("update-unreachable").update_check(false) {
+        Err(ClientError::Failed(text)) => {
+            assert_eq!(text, "agent-heavy: The update feed could not be reached")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        controller("contract").update_check(false),
         Err(ClientError::Contract(_))
     ));
 }

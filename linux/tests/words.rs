@@ -621,3 +621,51 @@ fn the_command_names_are_the_shared_copy() {
     }
     assert_eq!(names.as_object().unwrap().len(), 7);
 }
+
+/// The About and updates page's Mac words are the shared copy's (`aboutPage`); the words only this platform has (Sparkle says them
+/// on the Mac) name no Mac and use no em dash, and the package manager is how the new build comes (ADR 0016).
+#[test]
+fn the_about_copy_is_the_shared_copy() {
+    use agent_queue::updates::copy as shown;
+    let page = &copy()["aboutPage"];
+    let text = |key: &str| page[key].as_str().unwrap().to_string();
+    for (have, key) in [
+        (shown::ABOUT, "title"),
+        (shown::VERSION, "version"),
+        (shown::UNKNOWN_VERSION, "unknownVersion"),
+        (shown::UNTRACKED_BUILD, "untrackedBuild"),
+        (shown::BUILD, "build"),
+        (shown::UNTRACKED_SUFFIX, "untrackedSuffix"),
+        (shown::NO_PUBLISHED_BUILD, "noBuildNumber"),
+        (shown::UPDATES, "updates"),
+        (shown::UNTRACKED_REASON, "untrackedReason"),
+        (shown::RELEASES, "releases"),
+        (shown::CHECK, "check"),
+        (shown::AVAILABLE_TITLE, "available"),
+    ] {
+        assert_eq!(have, text(key), "{key}");
+    }
+    for own in [
+        shown::NOTIFICATION_BODY,
+        shown::AVAILABLE_LINE,
+        shown::UP_TO_DATE,
+        shown::CHECKING,
+        shown::READING,
+        shown::FAILED,
+        shown::AUTOMATIC,
+        shown::AUTOMATIC_NOTE,
+        shown::SAVE_FAILED,
+        shown::UNEXPECTED,
+    ] {
+        assert!(!own.contains("Mac") && !own.contains('\u{2014}'), "{own}");
+    }
+    assert!(
+        shown::AVAILABLE_LINE.contains("package manager")
+            && shown::NOTIFICATION_BODY.contains("package manager")
+    );
+    // The notification names the build as the page does: the Mac's title with the version and the build.
+    assert_eq!(
+        shown::AVAILABLE_LINE,
+        format!("{}. {}", shown::AVAILABLE_TITLE, shown::NOTIFICATION_BODY)
+    );
+}

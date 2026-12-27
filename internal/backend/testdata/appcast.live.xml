@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>Agent Queue</title>
+    <link>https://github.com/Dunky13/agent-job-queue/releases</link>
+    <description>Agent Queue updates</description>
+    <language>en</language>
+    <item>
+      <title>Version 0.1.0 (840)</title>
+      <link>https://github.com/Dunky13/agent-job-queue/releases/tag/build-840-340fe88</link>
+      <sparkle:version>840</sparkle:version>
+      <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/Dunky13/agent-job-queue/releases/download/build-840-340fe88/Agent-Queue-0.1.0-universal.zip" length="23476711" type="application/octet-stream" sparkle:edSignature="upXE4Mp2qhcNhnXtmPM86oeQHVNjerliOayBqPWcD6K4LVGvuztdY5HMkvvgE+zT7pI/4JPURECAXS6ATy/kAA=="></enclosure>
+    </item>
+  </channel>
+</rss><!-- sparkle-signatures:
+edSignature: j1i4S/PsqShrZqnzXh6Ai3vMx6oqRCNHkWLdl/2xeK8nZqFTfp9Fz/MVb0Ra/7DbStgp5pOm58C17/h9LlCcBA==
+length: 1240
+-->
