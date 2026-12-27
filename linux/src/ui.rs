@@ -145,6 +145,12 @@ fn headroom_index(key: Headroom) -> usize {
 /// Told what a scheduled update check decided about the notification.
 pub type UpdateHook = Box<dyn Fn(updates::Outcome)>;
 
+/// Told when Go has recorded a choice about phone access, so the helper supervisor starts or stops the service.
+pub type PhoneHook = Box<dyn Fn(bool)>;
+
+/// Opens the desktop's notification settings; the words of a failure come back.
+pub type SettingsOpener = Box<dyn Fn(permissions::Desktop) -> Result<(), String>>;
+
 /// Told of each reading.
 pub type ReadingHook = Box<dyn Fn(&Snapshot)>;
 
@@ -287,14 +293,14 @@ pub struct Shell {
     /// The controller commands this window sent (`enable`, `disable`, `configure`), for the tests.
     phone_sent: RefCell<Vec<String>>,
     /// Told after Go has recorded the choice, so the helper supervisor starts or stops the phone service.
-    pub on_phone_access: RefCell<Option<Box<dyn Fn(bool)>>>,
+    pub on_phone_access: RefCell<Option<PhoneHook>>,
     /// Settings > Permissions: what this session offers (the notification service, the tray host) and how it is told.
     permissions: Rc<Permissions>,
     permissions_env: RefCell<permissions::Environment>,
     permissions_recorded: Cell<bool>,
     permissions_reads: Cell<u32>,
     /// How the desktop's notification settings are opened: the real launcher, or a test's.
-    settings_opener: RefCell<Box<dyn Fn(permissions::Desktop) -> Result<(), String>>>,
+    settings_opener: RefCell<SettingsOpener>,
     /// Settings > About and updates: what Go said of this build and of the newest one, and the choice about automatic checks.
     updates: Rc<Updates>,
     updates_state: RefCell<updates::State>,

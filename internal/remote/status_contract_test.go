@@ -6,6 +6,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +38,9 @@ func TestLinuxFirewallAdvice(t *testing.T) {
 // The Linux shell parses `agent-remote status --json` strictly (an unknown or missing field is an error), against these files. They
 // are written from Go's own output; regenerate with `go test -p 2 ./internal/remote -run '^TestStatusContractGolden$' -update`.
 func TestStatusContractGolden(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Linux shell's fixtures hold slash-separated paths")
+	}
 	c := fixtureController(t)
 	fixedState := "/srv/queue-account/.local/state/agent-queue/remote"
 	certificate := strings.Replace(c.p.certificate, c.p.state, fixedState, 1)
@@ -88,6 +92,9 @@ func golden(t *testing.T, name string, document map[string]any) {
 
 // The status of an install the app supervises (every Linux install) has the shape of any other, and says who starts the service.
 func TestLinuxAppEnableRecordsTheChoiceAndStartsNothing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Linux install: the service tools it stops are Unix's")
+	}
 	c := fixtureController(t)
 	c.p.linuxApp = true
 	if err := writePrivate(c.p.config, testSettings()); err != nil {
