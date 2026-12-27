@@ -111,12 +111,6 @@ func newPaths() (remotePaths, error) {
 	p.firewallFile = filepath.Join(p.state, "firewall.json")
 	p.children = filepath.Join(p.state, "children")
 	if !p.testing {
-		if runtime.GOOS == "linux" {
-			// /usr/bin/agent-remote is no bundle, and no Linux install has a managed app to complete or an installation record to
-			// trust: the app owns the service, whatever file lies in the data directory.
-			p.linuxApp = true
-			return p, nil
-		}
 		installed, err := appservices.Load(home)
 		if err != nil {
 			return remotePaths{}, fmt.Errorf("Cannot read managed phone service ownership: %w", err)
@@ -128,7 +122,13 @@ func newPaths() (remotePaths, error) {
 		if err != nil {
 			return remotePaths{}, err
 		}
-		p.managedCandidate, _ = appservices.BundleForExecutable(executable)
+		if runtime.GOOS == "linux" {
+			// /usr/bin/agent-remote is no bundle, and no Linux install has a managed app to complete. The app owns the service
+			// even if a stray installation record names one (serviceAction asks linuxApp first).
+			p.linuxApp = true
+		} else {
+			p.managedCandidate, _ = appservices.BundleForExecutable(executable)
+		}
 	}
 	return p, nil
 }
@@ -817,12 +817,12 @@ func (c *controller) serviceAction(action string) error {
 	if c.p.installTesting {
 		return errors.New("Installer test mode cannot control phone access services")
 	}
-	if c.p.managedApp != "" {
-		return c.managedServiceAction(action)
-	}
 	if c.p.linuxApp {
 		// The app starts `agent-remote serve` after this command returns, and stopOwnedService ends it by its recorded process.
 		return nil
+	}
+	if c.p.managedApp != "" {
+		return c.managedServiceAction(action)
 	}
 	if c.p.testing {
 		if action != "stop" {

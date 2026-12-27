@@ -135,6 +135,13 @@ func TestLinuxAppStartsItsOwnService(t *testing.T) {
 	if c.waitsForServiceStart() {
 		t.Error("enable waits for a service that only the app starts")
 	}
+	// A stray installation record that names a Mac app does not send Linux to the Mac's launch tool.
+	c.p.managedApp = "/Applications/Agent Queue.app"
+	for _, action := range []string{"start", "stop"} {
+		if err := c.serviceAction(action); err != nil {
+			t.Fatalf("%s with a stray record: %v", action, err)
+		}
+	}
 	if !(remotePaths{managedApp: "/Applications/Agent Queue.app"}).appStartsService() || (remotePaths{}).appStartsService() {
 		t.Error("only a managed install or a Linux install is started by the app")
 	}
