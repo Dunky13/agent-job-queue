@@ -60,6 +60,8 @@ export const jobSchema = z.object({
   logPath: z.string(), phase: z.string(), phaseText: z.string(),
   tags: z.array(z.object({ accent: z.boolean(), text: z.string().min(1) })).max(64),
   waitDetail: z.string(), waitInline: z.boolean(),
+  // Go's answer to whether the job is its command's own failure (a kill or a stop is not one).
+  countsAsFailure: z.boolean(),
   // Go's rules for the row's detail line: the elapsed time's tone, and whether the line names the status.
   elapsedTone: toneSchema, statusInLine: z.boolean(),
   statusWord: z.string().min(1), tone: toneSchema, icon: z.literal(["running", "paused", "waiting", "failed", "succeeded", "stopped"]),

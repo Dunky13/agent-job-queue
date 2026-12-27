@@ -139,6 +139,8 @@ public sealed class Job
     public required string State { get; init; }
     /// <summary>Whether the row's detail line names the status word; a plain running job's does not.</summary>
     public required bool StatusInLine { get; init; }
+    /// <summary>Whether the job is its command's own failure, as the queue's recent failures count it (a kill or a stop is not one).</summary>
+    public required bool CountsAsFailure { get; init; }
     public required string StatusWord { get; init; }
     public required string? SubmittedAt { get; init; }
     public required List<Tag> Tags { get; init; }

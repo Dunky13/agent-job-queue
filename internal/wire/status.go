@@ -65,7 +65,11 @@ type Job struct {
 	CanCancel  bool       `json:"canCancel"`
 	CanReorder bool       `json:"canReorder"`
 	CanStart   bool       `json:"canStart"`
-	Directory  string     `json:"directory"`
+	// CountsAsFailure is whether the job is its command's own failure, as the queue's recentFailures counts it: it failed and
+	// has an end time, and a kill or a stop (exit 137 or 143, what a cancel leaves) is not one. A shell that tells a person
+	// of a failure tells it for the jobs with this set, whatever the job's tone is.
+	CountsAsFailure bool   `json:"countsAsFailure"`
+	Directory       string `json:"directory"`
 	// ElapsedTone is the tone of the running job's elapsed time: caution once it has run longer than its estimate,
 	// neutral otherwise. It is read when the status is, so it moves with the next reading.
 	ElapsedTone   string     `json:"elapsedTone"`

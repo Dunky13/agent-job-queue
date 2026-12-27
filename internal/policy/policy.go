@@ -394,13 +394,18 @@ func Tags(job wire.Job) []wire.Tag {
 	return tags
 }
 
-// RecentFailures counts the jobs that failed within the hour before now. A kill
-// or a stop (exit 137 or 143) is what a cancel leaves, not the command's own
-// failure.
+// CountsAsFailure is whether a job is its command's own failure: it failed and has an end time. A kill or a stop (exit 137
+// or 143) is what a cancel leaves, not the command's own failure. The queue's recent failures and every shell's failure
+// notification are this one answer.
+func CountsAsFailure(job wire.Job) bool {
+	return failed(job) && !(job.ExitCode != nil && (*job.ExitCode == 137 || *job.ExitCode == 143)) && job.FinishedAt != nil
+}
+
+// RecentFailures counts the jobs that count as a failure and finished within the hour before now.
 func RecentFailures(jobs []wire.Job, now time.Time) int {
 	count := 0
 	for _, job := range jobs {
-		if !failed(job) || job.ExitCode != nil && (*job.ExitCode == 137 || *job.ExitCode == 143) || job.FinishedAt == nil {
+		if !CountsAsFailure(job) {
 			continue
 		}
 		if finished, err := time.Parse(time.RFC3339, *job.FinishedAt); err == nil && now.Sub(finished) < time.Hour {
@@ -594,6 +599,7 @@ func Apply(snapshot *wire.Snapshot, settings wire.Settings, now time.Time) {
 		}
 		job.Actions = JobActions(*job, snapshot.Jobs)
 		job.StatusInLine, job.ElapsedTone = StatusInLine(*job), ElapsedTone(*job, now)
+		job.CountsAsFailure = CountsAsFailure(*job)
 	}
 	queue := &snapshot.Queue
 	queue.Mark = QueueMark(*queue)

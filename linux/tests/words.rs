@@ -622,6 +622,17 @@ fn the_command_names_are_the_shared_copy() {
     assert_eq!(names.as_object().unwrap().len(), 7);
 }
 
+/// The count a burst of failures is told with is the Mac's menu bar panel's ("3 failed recently"), in the shared copy.
+#[test]
+fn the_failure_count_is_the_shared_copy() {
+    assert_eq!(
+        agent_queue::notify::FAILED_RECENTLY,
+        copy()["backgroundNotifications"]["failedRecently"]
+            .as_str()
+            .unwrap()
+    );
+}
+
 /// The About and updates page's Mac words are the shared copy's (`aboutPage`); the words only this platform has (Sparkle says them
 /// on the Mac) name no Mac and use no em dash, and the package manager is how the new build comes (ADR 0016).
 #[test]

@@ -193,6 +193,9 @@
     "check": "Check for Updates…",
     "available": "Agent Queue {} is available"
   },
+  "backgroundNotifications": {
+    "failedRecently": "{} failed recently"
+  },
   "commands": {
     "openWindow": "Open Agent Queue",
     "settings": "Settings…",

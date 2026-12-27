@@ -174,6 +174,7 @@ public class ParserTests
     // The fields Go decides a row with are required and strict: a job without one, or with an elapsed tone the app does not know, is refused.
     [Theory]
     [InlineData("statusInLine")]
+    [InlineData("countsAsFailure")]
     [InlineData("elapsedTone")]
     public void AJobWithoutAGoRowFieldIsRefused(string member)
     {

@@ -136,6 +136,12 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
       capture "general-$login-wide" 1400x800 "$appearance" --fixture "$linux_status" --login "$login" --page General
     done
   done
+  # The notifications row (WP10): a failure's notification opens the Queue page with that job's detail, so that window is the capture
+  # (the notification itself is drawn by the desktop and cannot be captured here).
+  for appearance in light dark; do
+    capture failed-job-detail-wide 1400x800 "$appearance" --fixture "$linux_status" --select 3
+    capture failed-job-detail-narrow 700x500 "$appearance" --fixture "$linux_status" --select 3
+  done
   # The keyboard shortcuts window (WP10): the commands with their keys, light and dark. It is the window itself, not the main one.
   for appearance in light dark; do
     capture shortcuts 1400x800 "$appearance" --fixture "$linux_status" --debug-shortcuts
