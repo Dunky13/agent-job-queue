@@ -25,6 +25,15 @@ public sealed record QueueCommand
     public static QueueCommand Advice { get; } = new() { Arguments = ["advice", "--json"], Timeout = TimeSpan.FromSeconds(8) };
     /// <summary>The headroom and the range Go accepts for it, a read like the status. <c>settings get</c> prints JSON without a flag.</summary>
     public static QueueCommand SettingsGet { get; } = new() { Arguments = ["settings", "get"], Timeout = TimeSpan.FromSeconds(8) };
+    /// <summary>
+    /// Every coding agent Go manages, with its instruction file and whether the queue's section is in it. Not a poll: it reads the user's files, so
+    /// the Agents page asks when it opens and on Refresh. The Mac's <c>agentsStatus</c>, with the 25 seconds the Mac allows it.
+    /// </summary>
+    public static QueueCommand AgentsStatus { get; } = new() { Arguments = ["agents", "status", "--json"] };
+
+    /// <summary>Installs or removes the queue's marked section for one agent and answers with the status after the change (the Mac's <c>agents(_:runner:)</c>).</summary>
+    public static QueueCommand Agents(string action, string runner) => new() { Arguments = ["agents", action, "--runner", runner, "--json"] };
+
     public static QueueCommand Version { get; } = new() { Arguments = ["version", "--json"] };
     /// <summary>The operator's Stop draining: it keeps the queue paused and answers with the sentence to show.</summary>
     public static QueueCommand UndrainKeepPaused { get; } = new() { Arguments = ["undrain", "--keep-paused", "--json"] };

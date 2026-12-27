@@ -187,6 +187,13 @@ public class ParserTests
         Assert.Throws<ContractException>(() => SnapshotParser.Parse(Edit(r => r["jobs"]![0]!.AsObject()["elapsedTone"] = "orange"), "status"));
     }
 
+    // The deserializer does not apply nullable annotations to a list's elements, so a null job would reach the pages (and the duplicate-id check) as a null object.
+    [Fact]
+    public void ANullInsideAListIsRefusedAtTheBoundary()
+    {
+        Assert.Throws<ContractException>(() => SnapshotParser.Parse(Edit(r => r["jobs"]!.AsArray().Add(null)), "status"));
+    }
+
     [Fact]
     public void ADuplicateMemberIsRefused()
     {

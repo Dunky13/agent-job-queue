@@ -40,6 +40,10 @@ public sealed class QueueClient(string installDirectory, IProcessRunner? runner 
     public async Task<ResourceSettings> SettingsAsync(CancellationToken cancellation = default) =>
         ResourceSettings.Parse(await RunAsync(QueueCommand.SettingsGet, cancellation).ConfigureAwait(false));
 
+    /// <summary>The agents Go manages: <c>agents status</c>, or <c>agents install|remove</c>, which answer with the status after the change.</summary>
+    public async Task<AgentIntegration> AgentsAsync(QueueCommand command, CancellationToken cancellation = default) =>
+        AgentIntegration.Parse(await RunAsync(command, cancellation).ConfigureAwait(false));
+
     /// <summary>Runs an accepted change and returns the sentence Go wrote for it.</summary>
     public async Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation = default) =>
         StrictJson.Parse<ActionResult>(await RunAsync(command, cancellation).ConfigureAwait(false), "queue answer").Message;
