@@ -317,23 +317,6 @@ func CreateNew(path string) (*os.File, error) {
 	return os.NewFile(uintptr(handle), path), nil
 }
 
-// CreateDirectory creates one directory with the owner-only inheritable DACL ProtectDirectory gives, in one step, so it is
-// never visible with the parent's wider access. It fails if the path exists.
-func CreateDirectory(path string) error {
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return &fs.PathError{Op: "mkdir", Path: path, Err: err}
-	}
-	attributes, err := privateAttributes(true, "FA")
-	if err != nil {
-		return &fs.PathError{Op: "mkdir", Path: path, Err: err}
-	}
-	if err = windows.CreateDirectory(name, attributes); err != nil {
-		return &fs.PathError{Op: "mkdir", Path: path, Err: err}
-	}
-	return nil
-}
-
 // CreateExclusive creates path as a new private file and closes it again.
 func CreateExclusive(path string) error {
 	file, err := CreateNew(path)
@@ -754,7 +737,8 @@ type renameInfoEx struct {
 // still pending (a scanner or indexer holding the old file), is retried, because both clear
 // once that handle closes; any other error ends the attempt.
 func Replace(from, to string) error {
-	if _, err := windows.UTF16FromString(to); err != nil {
+	name, err := windows.UTF16FromString(to)
+	if err != nil {
 		return &fs.PathError{Op: "rename", Path: to, Err: err}
 	}
 	source, err := windows.UTF16PtrFromString(from)
@@ -774,17 +758,6 @@ func Replace(from, to string) error {
 		pause()
 	}
 	defer windows.CloseHandle(handle)
-	return ReplaceHandle(handle, from, to)
-}
-
-// ReplaceHandle is Replace for a caller that already holds the source open with DELETE access, so it can set
-// security on that same handle first and no name is resolved between the checks and the rename. from only
-// names the file for the fallback and for errors.
-func ReplaceHandle(handle windows.Handle, from, to string) error {
-	name, err := windows.UTF16FromString(to)
-	if err != nil {
-		return &fs.PathError{Op: "rename", Path: to, Err: err}
-	}
 	// The name is part of the structure: allocate header plus the UTF-16 name without its terminator.
 	size := int(unsafe.Offsetof(renameInfoEx{}.FileName)) + len(name)*2
 	buffer := make([]byte, size)

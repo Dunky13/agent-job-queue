@@ -5,8 +5,19 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 )
+
+// The registry's wording walks up from its file to a root. A root is its own parent on every platform, and the walk must
+// stop there: on Windows the old test for "/" never matched, so a path with no link in it looped forever.
+func TestIntegrationRegistryReadErrorEndsAtTheRoot(t *testing.T) {
+	err := integrationRegistryReadError(syscall.ENOTDIR)
+	if err == nil || !strings.HasPrefix(err.Error(), "runners.json cannot be read") {
+		t.Fatalf("error = %v", err)
+	}
+}
 
 // integrationGolden writes or checks one status a native shell reads strictly. The paths in it are those of a fixed
 // account, never the machine's: the temporary home the scenario used is replaced before the comparison, in the form

@@ -215,6 +215,7 @@ type integrationDirectory struct {
 	path       string
 	chain      []*os.File
 	made       []bool // the walk created this directory
+	names      []string
 	identities []integrationIdentity
 	identity   integrationIdentity // of the last directory
 }
@@ -250,15 +251,37 @@ func (directory *integrationDirectory) stillDirectory() error {
 	return nil
 }
 
-// removeCreated deletes the directories the walk created, deepest first, through their handles.
+// integrationFileID reads the volume serial and 128-bit file ID of an open object.
+func integrationFileID(handle windows.Handle) (fileIDInfo, error) {
+	var id fileIDInfo
+	err := windows.GetFileInformationByHandleEx(handle, windows.FileIdInfo, (*byte)(unsafe.Pointer(&id)), uint32(unsafe.Sizeof(id)))
+	return id, err
+}
+
+// removeCreated deletes the directories the walk created, deepest first. Each pin is closed, then the name is opened
+// again relative to its parent's pin, checked to be the directory that was made (the volume serial and file ID), and
+// deleted through that handle; a name that no longer is that directory is left and reported.
 func (directory *integrationDirectory) removeCreated() error {
 	var first error
-	for index := len(directory.chain) - 1; index >= 0; index-- {
-		if directory.made[index] {
-			if err := winsec.DeleteDirectory(windows.Handle(directory.chain[index].Fd())); err != nil && first == nil {
-				first = err
+	for index := len(directory.chain) - 1; index > 0; index-- {
+		if !directory.made[index] {
+			continue
+		}
+		directory.made[index] = false
+		_ = directory.chain[index].Close()
+		want := directory.identities[index]
+		err := winsec.DeleteChildAt(windows.Handle(directory.chain[index-1].Fd()), directory.names[index], func(handle windows.Handle) error {
+			id, err := integrationFileID(handle)
+			if err != nil {
+				return err
 			}
-			directory.made[index] = false
+			if id.VolumeSerialNumber != want.volume || id.FileID != want.id {
+				return errors.New("the name no longer holds the directory this update made")
+			}
+			return nil
+		})
+		if err != nil && first == nil {
+			first = err
 		}
 	}
 	return first
@@ -266,7 +289,7 @@ func (directory *integrationDirectory) removeCreated() error {
 
 // sync flushes the directory, through a second handle on the same object that has write access.
 func (directory *integrationDirectory) sync() error {
-	handle, _, err := winsec.OpenAt(directory.handle(), "", windows.FILE_DIRECTORY_FILE, windows.FILE_OPEN, windows.FILE_LIST_DIRECTORY|windows.FILE_WRITE_DATA, integrationShareAll)
+	handle, _, err := winsec.OpenAt(directory.handle(), "", windows.FILE_DIRECTORY_FILE, windows.FILE_OPEN, windows.FILE_LIST_DIRECTORY|windows.FILE_WRITE_DATA, integrationShareWrite)
 	if err != nil {
 		return err
 	}
@@ -344,7 +367,7 @@ func integrationPathParts(path string) (string, []string, error) {
 
 // integrationParent walks the path for reading, and with create makes the missing directories (the Unix signature).
 func integrationParent(path string, create bool) (*integrationDirectory, error) {
-	return integrationWalk(path, create, nil)
+	return integrationWalk(path, create, integrationHooks{})
 }
 
 // integrationWalk walks the path from the drive root, pinning each directory, and returns the one that holds the file.
@@ -352,8 +375,9 @@ func integrationParent(path string, create bool) (*integrationDirectory, error) 
 // profile directory (a known folder, never an environment variable) when the path is under it, or else the path's first
 // directory owned by the current user. Each directory must satisfy integrationDirectorySafe, strictly from the anchor
 // down. With create, missing directories below the anchor are made owner-only, and any made here are deleted again, by
-// handle, when the walk refuses. created runs after each directory is made, before it is checked (a test seam).
-func integrationWalk(path string, create bool, created func(string)) (*integrationDirectory, error) {
+// handle, when the walk refuses. hooks.created runs after each directory is made, before it is checked, and hooks.settled
+// once it is checked, before the next is opened (test seams).
+func integrationWalk(path string, create bool, hooks integrationHooks) (*integrationDirectory, error) {
 	volume, parts, err := integrationPathParts(path)
 	if err != nil {
 		return nil, err
@@ -400,7 +424,7 @@ func integrationWalk(path string, create bool, created func(string)) (*integrati
 	if err != nil {
 		return nil, err
 	}
-	parent.chain, parent.made, parent.identities = append(parent.chain, root), append(parent.made, false), append(parent.identities, integrationIdentity{})
+	parent.chain, parent.made, parent.identities, parent.names = append(parent.chain, root), append(parent.made, false), append(parent.identities, integrationIdentity{}), append(parent.names, "")
 	if err := check(root, volume+`\`, len(parts) == 0); err != nil {
 		return fail(err)
 	}
@@ -410,9 +434,7 @@ func integrationWalk(path string, create bool, created func(string)) (*integrati
 		var handle windows.Handle
 		handle, made, err = winsec.OpenAt(parent.handle(), part, windows.FILE_DIRECTORY_FILE, windows.FILE_OPEN, windows.FILE_LIST_DIRECTORY|integrationStatAccess, integrationShareWrite)
 		if errors.Is(err, fs.ErrNotExist) && create && anchored {
-			// A directory made here shares delete, with no delete access of its own, so that removing it again, through a
-			// second handle on the same object, is allowed; nothing else can rename what was just made without a handle to it.
-			handle, made, err = winsec.OpenAt(parent.handle(), part, windows.FILE_DIRECTORY_FILE, windows.FILE_CREATE, windows.FILE_LIST_DIRECTORY|integrationStatAccess, integrationShareAll)
+			handle, made, err = winsec.OpenAt(parent.handle(), part, windows.FILE_DIRECTORY_FILE, windows.FILE_CREATE, windows.FILE_LIST_DIRECTORY|integrationStatAccess, integrationShareWrite)
 			if errors.Is(err, fs.ErrExist) { // Another process made it first.
 				handle, made, err = winsec.OpenAt(parent.handle(), part, windows.FILE_DIRECTORY_FILE, windows.FILE_OPEN, windows.FILE_LIST_DIRECTORY|integrationStatAccess, integrationShareWrite)
 			}
@@ -421,15 +443,28 @@ func integrationWalk(path string, create bool, created func(string)) (*integrati
 			return fail(integrationOpenFailure(err))
 		}
 		file := os.NewFile(uintptr(handle), current)
-		parent.chain, parent.made, parent.identities = append(parent.chain, file), append(parent.made, made), append(parent.identities, integrationIdentity{})
-		if made && created != nil {
-			created(current)
+		// What was made is recorded by its ID at once, before anything can refuse, so that it can be found again to remove.
+		recorded := integrationIdentity{}
+		if made {
+			id, err := integrationFileID(handle)
+			if err != nil {
+				_ = file.Close()
+				return fail(errors.New("Instructions must be on an NTFS or ReFS volume"))
+			}
+			recorded.volume, recorded.id = id.VolumeSerialNumber, id.FileID
+		}
+		parent.chain, parent.made, parent.identities, parent.names = append(parent.chain, file), append(parent.made, made), append(parent.identities, recorded), append(parent.names, part)
+		if made && hooks.created != nil {
+			hooks.created(current)
 		}
 		if err := parent.stillDirectory(); err != nil {
 			return fail(err)
 		}
 		if err := check(file, current, index == len(parts)-1); err != nil {
 			return fail(err)
+		}
+		if hooks.settled != nil {
+			hooks.settled(current)
 		}
 	}
 	return parent, nil
@@ -562,15 +597,17 @@ func integrationApplyAccess(file *os.File, access string) error {
 }
 
 // Hooks belong to the operation, so concurrency tests need no global mutable state. write creates a file in the
-// directory and returns it open. The others are seams for a test: created runs after the walk makes a directory, pinned
-// once the directory is pinned, checked after the first comparison with the file, and replaced after the replacement,
-// once the new file's handle is closed.
+// directory and returns it open. The others are seams for a test, named for the moment they run: checked is after the
+// first comparison with the file, and replaced after the replacement, once the new file's handle is closed.
 type integrationHooks struct {
-	write    func(*integrationDirectory, string, []byte) (*os.File, error)
-	created  func(string)
-	pinned   func()
-	checked  func()
-	replaced func()
+	write      func(*integrationDirectory, string, []byte) (*os.File, error)
+	created    func(string) // the walk made a directory, before it is checked
+	settled    func(string) // the walk checked a directory, before it opens the next
+	pinned     func()       // the walk is done, before the directory is checked again
+	beforeLock func()       // the directory was checked again, before the lock is opened
+	locked     func()       // the lock is open, before the directory is checked again
+	checked    func()
+	replaced   func()
 }
 
 func IntegrationChange(runner, action string) error {
@@ -602,7 +639,7 @@ func integrationChange(runner, action string, hooks integrationHooks) (result er
 			return nil
 		}
 	}
-	parent, err := integrationWalk(path, action == "install", hooks.created)
+	parent, err := integrationWalk(path, action == "install", hooks)
 	if err != nil {
 		return err
 	}
@@ -613,10 +650,14 @@ func integrationChange(runner, action string, hooks integrationHooks) (result er
 	freshLock, replaced := false, false
 	defer func() {
 		if result != nil && !replaced {
+			// Each handle is closed right after it deletes its file: the name stays in its directory, delete-pending,
+			// until the handle closes, and the directories made here can only go once they are empty.
 			if file != nil {
 				if err := winsec.DeleteHandle(windows.Handle(file.Fd())); err != nil {
 					result = fmt.Errorf("%w (and its temporary file could not be removed: %v)", result, err)
 				}
+				_ = file.Close()
+				file = nil
 			}
 			if lock != nil && freshLock {
 				if err := winsec.DeleteHandle(windows.Handle(lock.Fd())); err != nil {
@@ -641,18 +682,24 @@ func integrationChange(runner, action string, hooks integrationHooks) (result er
 	if err := parent.stillDirectory(); err != nil {
 		return err
 	}
+	if hooks.beforeLock != nil {
+		hooks.beforeLock()
+	}
 	// The lock is held without delete sharing, so once it exists nobody can empty the directory under it.
 	handle, made, err := winsec.OpenAt(parent.handle(), ".agent-job-queue.lock", 0, windows.FILE_OPEN_IF, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE|windows.DELETE|integrationStatAccess, integrationShareWrite)
 	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		return errors.New("Unsafe agent integration lock")
 	}
-	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, winsec.ErrDeletePending) {
 		return errors.New("Another agent integration update is running; try again when it finishes")
 	}
 	if err != nil {
 		return integrationOpenFailure(err)
 	}
 	lock, freshLock = os.NewFile(uintptr(handle), "agent integration lock"), made
+	if hooks.locked != nil {
+		hooks.locked()
+	}
 	if err := parent.stillDirectory(); err != nil {
 		return err
 	}

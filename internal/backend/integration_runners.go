@@ -201,9 +201,13 @@ func registryWritableMessage() string {
 func integrationRegistryReadError(err error) error {
 	if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
 		registry, _ := integrationRegistryPath()
-		for directory := filepath.Dir(registry); directory != "/" && directory != "."; directory = filepath.Dir(directory) {
+		// A root is its own parent, so the walk up stops there on every platform, as "/" and "." do not on Windows.
+		for directory := filepath.Dir(registry); directory != "."; directory = filepath.Dir(directory) {
 			if info, statErr := os.Lstat(directory); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
 				return fmt.Errorf("runners.json cannot be read: directory %s is a symlink; the registry must live in real directories (replace the link or move runners.json)", directory)
+			}
+			if filepath.Dir(directory) == directory {
+				break
 			}
 		}
 		return fmt.Errorf("runners.json cannot be read: a directory on the path to %s is not a real directory", registry)

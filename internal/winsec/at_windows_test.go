@@ -3,12 +3,14 @@
 package winsec
 
 import (
+	"encoding/binary"
 	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
 )
@@ -87,13 +89,85 @@ func TestWindowsOpenAtNeverFollowsAndReplaceAtStaysInTheDirectory(t *testing.T) 
 		t.Fatal("a name with a separator was accepted")
 	}
 
-	// Delete goes through the handle; the name is gone once the handle closes.
+	// Delete goes through the handle; the name is gone once the handle closes, and until then it is delete-pending.
 	doomed := create("c.txt")
 	if err := DeleteHandle(windows.Handle(doomed.Fd())); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := OpenAt(directory, "c.txt", 0, windows.FILE_OPEN_IF, windows.FILE_GENERIC_READ, shareAll); !errors.Is(err, ErrDeletePending) {
+		t.Fatalf("a name whose deletion is pending = %v, want ErrDeletePending", err)
+	}
 	doomed.Close()
 	if _, err := os.Stat(filepath.Join(root, "c.txt")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the deleted file is still named: %v", err)
+	}
+}
+
+// junction turns an empty directory into a junction to target, through a second handle with write access.
+func junction(t *testing.T, directory, target string) {
+	t.Helper()
+	name, err := windows.UTF16PtrFromString(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, shareAll, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(handle)
+	substitute, printed := utf16.Encode([]rune(`\??\`+target)), utf16.Encode([]rune(target))
+	buffer := make([]byte, 16+(len(substitute)+1)*2+(len(printed)+1)*2)
+	binary.LittleEndian.PutUint32(buffer[0:], 0xA0000003) // IO_REPARSE_TAG_MOUNT_POINT
+	binary.LittleEndian.PutUint16(buffer[4:], uint16(len(buffer)-8))
+	binary.LittleEndian.PutUint16(buffer[10:], uint16(len(substitute)*2))
+	binary.LittleEndian.PutUint16(buffer[12:], uint16((len(substitute)+1)*2))
+	binary.LittleEndian.PutUint16(buffer[14:], uint16(len(printed)*2))
+	for index, unit := range append(append(substitute, 0), append(printed, 0)...) {
+		binary.LittleEndian.PutUint16(buffer[16+index*2:], unit)
+	}
+	var returned uint32
+	if err := windows.DeviceIoControl(handle, windows.FSCTL_SET_REPARSE_POINT, &buffer[0], uint32(len(buffer)), nil, 0, &returned, nil); err != nil {
+		t.Fatalf("this account cannot turn a directory into a junction: %v", err)
+	}
+}
+
+// The core claim of the handle-relative design, on the kernel: a child made under a held directory handle goes into the
+// directory the handle holds, even when that directory has since become a junction, and never into the junction's target.
+func TestWindowsOpenAtUnderAHeldDirectoryThatBecameAJunctionStaysInIt(t *testing.T) {
+	root := t.TempDir()
+	held, target := filepath.Join(root, "held"), filepath.Join(root, "target")
+	for _, directory := range []string{held, target} {
+		if err := os.Mkdir(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name, err := windows.UTF16PtrFromString(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := windows.CreateFile(name, windows.FILE_LIST_DIRECTORY|windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(directory)
+	junction(t, held, target)
+	for _, child := range []struct {
+		name    string
+		options uint32
+	}{{"made-directory", windows.FILE_DIRECTORY_FILE}, {"made-file", 0}} {
+		handle, created, err := OpenAt(directory, child.name, child.options, windows.FILE_CREATE, windows.FILE_GENERIC_READ, shareAll)
+		if err != nil || !created {
+			t.Fatalf("make %s under the held directory: created %v, %v (report this: the kernel does not behave as the design assumes)", child.name, created, err)
+		}
+		windows.CloseHandle(handle)
+		if handle, _, err := OpenAt(directory, child.name, child.options, windows.FILE_OPEN, windows.FILE_GENERIC_READ, shareAll); err != nil {
+			t.Fatalf("%s is not in the held directory: %v", child.name, err)
+		} else {
+			windows.CloseHandle(handle)
+		}
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("the junction's target holds %v (%v)", entries, err)
 	}
 }

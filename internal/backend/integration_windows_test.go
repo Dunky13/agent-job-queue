@@ -657,6 +657,86 @@ func TestWindowsIntegrationHeldLockKeepsTheDirectoryFull(t *testing.T) {
 	}
 }
 
+// The directory is turned into a junction after it was checked and before the lock is opened. The lock is made through the
+// handle that was checked, so it lands in the original directory, never in the link's target, which is looked at the
+// moment the lock exists, before the update refuses and cleans up.
+func TestWindowsIntegrationLockIsMadeInsideTheCheckedDirectory(t *testing.T) {
+	f := windowsIntegrationSetup(t)
+	target := windowsIntegrationTarget(t, f)
+	hooks := integrationHooks{write: integrationPrivateWrite,
+		beforeLock: func() {
+			if err := windowsIntegrationJunction(filepath.Dir(f.claude), target); err != nil {
+				t.Skipf("this account cannot turn a directory into a junction: %v", err)
+			}
+		},
+		locked: func() {
+			if names := windowsIntegrationEntries(t, target); len(names) != 0 {
+				t.Errorf("the lock was made in the junction's target: %v", names)
+			}
+		}}
+	if err := integrationChange("claude", "install", hooks); err == nil || err.Error() != integrationReparseMessage {
+		t.Fatalf("install = %v, want the reparse refusal", err)
+	}
+	if names := windowsIntegrationEntries(t, target); len(names) != 0 {
+		t.Fatalf("the junction's target holds %v", names)
+	}
+}
+
+// A directory made on the way down is turned into a junction after it was checked, and the next one is made under it.
+// That one is made through the handle of the directory that was checked, so it is not made in the link's target.
+func TestWindowsIntegrationChildOfAJunctionedDirectoryStaysOut(t *testing.T) {
+	f := windowsIntegrationSetup(t)
+	target := windowsIntegrationTarget(t, f)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(f.home, "x", "y", "z"))
+	y := filepath.Join(f.home, "x", "y")
+	hooks := integrationHooks{write: integrationPrivateWrite,
+		settled: func(path string) {
+			if path == y {
+				if err := windowsIntegrationJunction(y, target); err != nil {
+					t.Skipf("this account cannot turn a directory into a junction: %v", err)
+				}
+			}
+		},
+		created: func(path string) {
+			if path == filepath.Join(y, "z") {
+				if names := windowsIntegrationEntries(t, target); len(names) != 0 {
+					t.Errorf("the directory was made in the junction's target: %v", names)
+				}
+			}
+		}}
+	if err := integrationChange("claude", "install", hooks); err == nil || err.Error() != integrationReparseMessage {
+		t.Fatalf("install = %v, want the reparse refusal", err)
+	}
+	if names := windowsIntegrationEntries(t, target); len(names) != 0 {
+		t.Fatalf("the junction's target holds %v", names)
+	}
+	if _, err := os.Lstat(filepath.Join(f.home, "x")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a directory the update made is still there: %v", err)
+	}
+}
+
+// A refusal after the temporary file exists, in a directory the update made, still removes the directories: the
+// temporary is closed once it is deleted, so its name is gone before the directory is deleted.
+func TestWindowsIntegrationRefusalAfterTheTemporaryRemovesWhatItMade(t *testing.T) {
+	f := windowsIntegrationSetup(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(f.home, "a", "b"))
+	hooks := integrationHooks{write: func(parent *integrationDirectory, name string, data []byte) (*os.File, error) {
+		file, err := integrationPrivateWrite(parent, name, data)
+		if err == nil && strings.HasSuffix(name, ".tmp") {
+			// The precedence check then refuses, with only the temporary in the directory.
+			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(f.home, "elsewhere"))
+		}
+		return file, err
+	}}
+	err := integrationChange("claude", "install", hooks)
+	if err == nil || !strings.Contains(err.Error(), "precedence changed") || strings.Contains(err.Error(), "could not be removed") {
+		t.Fatalf("install = %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(f.home, "a")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a directory the update made is still there: %v", err)
+	}
+}
+
 // A refusal after the walk made directories and the lock removes them again, by handle.
 func TestWindowsIntegrationRefusalRemovesWhatItMade(t *testing.T) {
 	f := windowsIntegrationSetup(t)

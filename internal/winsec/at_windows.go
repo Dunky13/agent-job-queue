@@ -11,8 +11,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// ErrReparse is what OpenAt returns for an object that is a reparse point of any kind.
-var ErrReparse = errReparse
+// ErrReparse is what OpenAt returns for an object that is a reparse point of any kind. ErrDeletePending is what it returns
+// for a name whose deletion is waiting for the last handle to close.
+var (
+	ErrReparse       = errReparse
+	ErrDeletePending = errors.New("deletion is pending")
+)
 
 const (
 	// fileCreated is the IO_STATUS_BLOCK information value of NtCreateFile for an object it made.
@@ -24,6 +28,9 @@ const (
 // ntError turns the NTSTATUS an Nt call returns into the Win32 error the rest of the code tests with errors.Is.
 func ntError(err error) error {
 	if status, ok := err.(windows.NTStatus); ok {
+		if status == windows.STATUS_DELETE_PENDING {
+			return ErrDeletePending
+		}
 		return status.Errno()
 	}
 	return err
@@ -95,19 +102,26 @@ func ReplaceAt(handle, root windows.Handle, name string) error {
 	}
 }
 
-// DeleteDirectory deletes the directory open as handle, which needs no DELETE access of its own: it reopens the same
-// object relative to the handle with DELETE (a reparse point included, so a directory that became a junction goes, not
-// its target) and deletes through that. The handle's sharing must allow delete.
-func DeleteDirectory(handle windows.Handle) error {
-	attributes := &windows.OBJECT_ATTRIBUTES{RootDirectory: handle, ObjectName: &windows.NTUnicodeString{}}
-	attributes.Length = uint32(unsafe.Sizeof(*attributes))
-	var reopened windows.Handle
-	var status windows.IO_STATUS_BLOCK
-	if err := windows.NtCreateFile(&reopened, windows.DELETE|windows.SYNCHRONIZE, attributes, &status, nil, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0); err != nil {
-		return ntError(err)
+// DeleteChildAt deletes the directory called name in the directory handle parent, by its handle, if same approves the
+// object that was opened (the caller compares its identity). A reparse point is opened as itself, so a directory that
+// became a junction goes and its target is untouched. The parent's sharing must allow the opener's.
+func DeleteChildAt(parent windows.Handle, name string, same func(windows.Handle) error) error {
+	object, err := windows.NewNTUnicodeString(name)
+	if err != nil || strings.ContainsAny(name, `\/:`) {
+		return &fs.PathError{Op: "delete", Path: name, Err: errors.New("not a single name")}
 	}
-	defer windows.CloseHandle(reopened)
-	return DeleteHandle(reopened)
+	attributes := &windows.OBJECT_ATTRIBUTES{RootDirectory: parent, ObjectName: object, Attributes: windows.OBJ_CASE_INSENSITIVE}
+	attributes.Length = uint32(unsafe.Sizeof(*attributes))
+	var handle windows.Handle
+	var status windows.IO_STATUS_BLOCK
+	if err = windows.NtCreateFile(&handle, windows.DELETE|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.SYNCHRONIZE, attributes, &status, nil, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0); err != nil {
+		return &fs.PathError{Op: "delete", Path: name, Err: ntError(err)}
+	}
+	defer windows.CloseHandle(handle)
+	if err = same(handle); err != nil {
+		return &fs.PathError{Op: "delete", Path: name, Err: err}
+	}
+	return DeleteHandle(handle)
 }
 
 // DeleteHandle deletes the file or empty directory open as handle (which needs DELETE access) by its handle, with POSIX
