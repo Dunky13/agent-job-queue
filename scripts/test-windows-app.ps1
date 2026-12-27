@@ -455,7 +455,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       } elseif ($Prove -eq 'agents') {
         # The proof leaves a refused removal of Gemini CLI on the page: its switch is on (the files were read again), and its status is the sentence.
         $sentence = 'The controller said no. Refresh status before retrying; some changes may have been saved.'
-        foreach ($expected in @(@('Codex', 'On', $true, '', 'Installed. /srv/queue-account/.codex/AGENTS.md'), @('Claude Code', 'Off', $false, 'Instructions must not be group/world-writable', 'Not installed. /srv/queue-account/.claude/CLAUDE.md'), @('Gemini CLI', 'On', $true, $sentence, 'Installed. /srv/queue-account/.gemini/GEMINI.md'))) {
+        foreach ($expected in @(@('Codex', 'On', $true, '', 'Installed. C:\Users\queue-account\.codex\AGENTS.md'), @('Claude Code', 'Off', $false, 'Instructions must not be group/world-writable', 'Not installed. C:\Users\queue-account\.claude\CLAUDE.md'), @('Gemini CLI', 'On', $true, $sentence, 'Installed. C:\Users\queue-account\.gemini\GEMINI.md'))) {
           $switch = $byName[$expected[0]]
           Assert-That ($null -ne $switch) "UI Automation has no switch named '$($expected[0])': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
           Assert-That ($switch.toggle -eq $expected[1] -and [bool]$switch.enabled -eq $expected[2]) "the '$($expected[0])' switch reads toggle '$($switch.toggle)', enabled '$($switch.enabled)' to UI Automation."
