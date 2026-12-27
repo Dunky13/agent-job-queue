@@ -58,7 +58,7 @@ Third of the WP10 pull requests for Linux (one per parity row group, [spec](../s
 - **The login notification is once per session**, as ADR 0016 says; it is still withdrawn when a host appears.
 - **`TryExec` and `Exec` programs must be executable files**, not only files.
 - **The tray test fails with what it awaited** if the service stops telling its host, through a 60 second watchdog on the wait (it never runs on a passing run, which ends when the event comes). The first-layout wait is one helper shared by the main window's setup and the new windows.
-- **Known limit, upstream**: ksni 0.3.9 has a short window between its first failed registration and its subscription to the watcher's name; a watcher that appears inside it is missed until the host next changes.
+- **Known limit, upstream** (resolved by ksni 0.4 in PR 246, which subscribes before it registers; see [the zbus advisory handoff](linux-zbus-rustsec-2026-0724.md)): ksni 0.3.9 has a short window between its first failed registration and its subscription to the watcher's name; a watcher that appears inside it is missed until the host next changes.
 
 ## Not done and not verified
 

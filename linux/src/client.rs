@@ -271,10 +271,10 @@ impl Client {
         if status.success() {
             return Ok(out);
         }
-        if command.structured_errors {
-            if let Ok(failure) = serde_json::from_slice::<Failure>(&out) {
-                return Err(ClientError::Failed(failure.error));
-            }
+        if command.structured_errors
+            && let Ok(failure) = serde_json::from_slice::<Failure>(&out)
+        {
+            return Err(ClientError::Failed(failure.error));
         }
         let text = [out, err].concat();
         let text = String::from_utf8_lossy(&text[..text.len().min(1_000)])

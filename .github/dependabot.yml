@@ -19,7 +19,7 @@ updates:
   - package-ecosystem: cargo
     directory: /linux
     ignore:
-      # gtk4 0.11 and libadwaita 0.9 need rustc 1.92; Debian 13 ships 1.85.1 (linux/rust-toolchain.toml).
+      # gtk4 0.11 and libadwaita 0.9 need rustc 1.92; the toolchain is pinned to 1.89.0 (linux/rust-toolchain.toml).
       # Remove these when the toolchain pin moves.
       - dependency-name: gtk4
         update-types: ["version-update:semver-minor", "version-update:semver-major"]

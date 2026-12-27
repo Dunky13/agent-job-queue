@@ -990,13 +990,12 @@ impl Shell {
         // button, the remembered output and the focus follow, as they do for Done and Escape.
         let weak = Rc::downgrade(&shell);
         shell.inspector.connect_show_sidebar_notify(move |split| {
-            if let Some(shell) = weak.upgrade() {
-                if !split.shows_sidebar()
-                    && shell.selected.get().is_some()
-                    && !shell.hiding_inspector.get()
-                {
-                    shell.close_detail();
-                }
+            if let Some(shell) = weak.upgrade()
+                && !split.shows_sidebar()
+                && shell.selected.get().is_some()
+                && !shell.hiding_inspector.get()
+            {
+                shell.close_detail();
             }
         });
         // A key or a button pressed while focus is being put back is the person's: stop taking it back.
@@ -1091,13 +1090,12 @@ impl Shell {
         });
         let weak = Rc::downgrade(&shell);
         shell.sidebar.connect_row_selected(move |_, row| {
-            if let (Some(shell), Some(row)) = (weak.upgrade(), row) {
-                if let Some(page) =
+            if let (Some(shell), Some(row)) = (weak.upgrade(), row)
+                && let Some(page) =
                     Page::all().find(|page| page.title() == row.widget_name().as_str())
-                {
-                    shell.show(page);
-                    shell.split.set_show_content(true);
-                }
+            {
+                shell.show(page);
+                shell.split.set_show_content(true);
             }
         });
         if let Some(row) = shell.sidebar.row_at_index(0) {
@@ -1128,10 +1126,10 @@ impl Shell {
         // Another tool may have changed the autostart entry while this window was in the background.
         let weak = Rc::downgrade(&shell);
         shell.window.connect_is_active_notify(move |window| {
-            if let (true, Some(shell)) = (window.is_active(), weak.upgrade()) {
-                if shell.current_page() == Page::General.title() {
-                    shell.read_login();
-                }
+            if let (true, Some(shell)) = (window.is_active(), weak.upgrade())
+                && shell.current_page() == Page::General.title()
+            {
+                shell.read_login();
             }
         });
         // The Mac's accessibility labels and help for the banner buttons.
@@ -1494,20 +1492,20 @@ impl Shell {
             self.cancel_restore();
         }
         if let Some((id, widget)) = moved_focus {
-            if !(widget.is_visible() && widget.grab_focus()) {
-                if let Some(row) = self.rows.borrow().get(&id) {
-                    row.row.grab_focus();
-                }
+            if !(widget.is_visible() && widget.grab_focus())
+                && let Some(row) = self.rows.borrow().get(&id)
+            {
+                row.row.grab_focus();
             }
-        } else if let Some(next) = neighbour {
-            if next.parent().is_some() {
-                next.grab_focus();
-            }
+        } else if let Some(next) = neighbour
+            && next.parent().is_some()
+        {
+            next.grab_focus();
         }
-        if let Some(id) = self.selected.get() {
-            if let Some(job) = snapshot.jobs.iter().find(|job| job.id == id) {
-                self.detail.show(job);
-            }
+        if let Some(id) = self.selected.get()
+            && let Some(job) = snapshot.jobs.iter().find(|job| job.id == id)
+        {
+            self.detail.show(job);
         }
         self.apply_selection();
         if let Some(hook) = self.on_reading.borrow().as_ref() {
@@ -2770,10 +2768,11 @@ impl Shell {
         }
         self.update_updates();
         // Turning checks off says the person no longer wants update notices: one still showing goes too.
-        if !on && self.updates_state.borrow().error.is_none() {
-            if let Some(hook) = self.on_update.borrow().as_ref() {
-                hook(updates::Outcome::Withdraw);
-            }
+        if !on
+            && self.updates_state.borrow().error.is_none()
+            && let Some(hook) = self.on_update.borrow().as_ref()
+        {
+            hook(updates::Outcome::Withdraw);
         }
         self.update_tick();
     }

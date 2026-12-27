@@ -981,10 +981,10 @@ impl System {
             if !widget.is_visible() {
                 return;
             }
-            if let Some(label) = widget.downcast_ref::<gtk::Label>() {
-                if !label.label().is_empty() {
-                    out.push(label.label().to_string());
-                }
+            if let Some(label) = widget.downcast_ref::<gtk::Label>()
+                && !label.label().is_empty()
+            {
+                out.push(label.label().to_string());
             }
             let mut child = widget.first_child();
             while let Some(c) = child {
@@ -1103,10 +1103,10 @@ impl System {
     #[doc(hidden)]
     pub fn link(&self, text: &str) -> Option<gtk::Button> {
         fn find(widget: &gtk::Widget, text: &str) -> Option<gtk::Button> {
-            if let Some(button) = widget.downcast_ref::<gtk::Button>() {
-                if button.label().as_deref() == Some(text) {
-                    return Some(button.clone());
-                }
+            if let Some(button) = widget.downcast_ref::<gtk::Button>()
+                && button.label().as_deref() == Some(text)
+            {
+                return Some(button.clone());
             }
             let mut child = widget.first_child();
             while let Some(c) = child {

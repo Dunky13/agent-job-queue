@@ -124,10 +124,10 @@ fn main() -> ExitCode {
             };
             style::install();
             // A capture is taken once everything is in place, not while the inspector slides in.
-            if options.screenshot.is_some() {
-                if let Some(settings) = gtk::Settings::default() {
-                    settings.set_gtk_enable_animations(false);
-                }
+            if options.screenshot.is_some()
+                && let Some(settings) = gtk::Settings::default()
+            {
+                settings.set_gtk_enable_animations(false);
             }
             if let (Some(name), Some(settings)) = (&options.icon_theme, gtk::Settings::default()) {
                 settings.set_gtk_icon_theme_name(Some(name));
@@ -268,10 +268,10 @@ fn main() -> ExitCode {
                     row.update();
                 }));
             }
-            if options.placeholder {
-                if let Some(page) = options.page {
-                    window.show_placeholder_for_debug(page);
-                }
+            if options.placeholder
+                && let Some(page) = options.page
+            {
+                window.show_placeholder_for_debug(page);
             }
             if options.hide_page {
                 window.hide_page_for_debug();
@@ -560,8 +560,8 @@ enum TrayCommand {
 }
 
 /// Runs the tray on its own thread, where its blocking D-Bus calls (registering, and waiting for the
-/// service on every update) cannot stall the window. `ready` says once whether a host took the icon:
-/// stock GNOME has none, and the app then runs in background mode with notifications.
+/// service on every update) cannot stall the window. `ready` says whether a host took the icon, at the start and then each
+/// time a host comes or goes: stock GNOME has none, and the app then runs in background mode with notifications.
 fn start_tray(
     events: &async_channel::Sender<Event>,
     ready: &async_channel::Sender<bool>,
