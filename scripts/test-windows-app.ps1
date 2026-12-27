@@ -49,13 +49,13 @@ $advice = Join-Path $root 'native/tests/fixtures/learning-advice.json'
 # The Scheduling page reads the headroom Go writes (learning-settings.json), and the Queue page's advice hint shows while the advice is about the
 # limit the queue has: Go's advice is about a limit of 2, so that capture reads the same recorded status with its limit at 2.
 $settings = Join-Path $root 'native/tests/fixtures/learning-settings.json'
-# The Agents page reads the agents Go writes (agents-status-linux.json, and agents-status-registry-error-linux.json with a runner registry that Go cannot
-# load), pinned by TestIntegrationContractGolden. Go's own Windows integration is a fail-closed stub, so these are the answers of a platform that has one:
-# the shape is the same, and the files in them are that platform's.
-$agents = Join-Path $root 'native/tests/fixtures/agents-status-linux.json'
-$agentsError = Join-Path $root 'native/tests/fixtures/agents-status-registry-error-linux.json'
-# What Go's Windows `agents` prints today (integration_windows.go): the sentence the first read fails with on a Windows machine.
-$goStub = 'agent-heavy: agent integration is not supported on windows yet'
+# The Agents page reads the agents Go writes on Windows (agents-status-windows.json, and agents-status-registry-error-windows.json with a runner registry
+# that Go cannot load), pinned by TestWindowsIntegrationContractGolden.
+$agents = Join-Path $root 'native/tests/fixtures/agents-status-windows.json'
+$agentsError = Join-Path $root 'native/tests/fixtures/agents-status-registry-error-windows.json'
+# An injected failure of the first read (the CLI cannot be started, or exits with a message): Go answers `agents status` for every account, so there is no
+# real refusal of the whole read to record. The page must tell the sentence once and offer only Refresh.
+$agentsFailure = 'agent-heavy: the agents command could not be started'
 $windowsLimit2 = Join-Path ([System.IO.Path]::GetTempPath()) "status-windows-limit2-$PID.json"
 [System.IO.File]::WriteAllText($windowsLimit2, [regex]::Replace($windowsText, '(?m)^(\s*"limit":\s*)1,', '${1}2,'))
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
@@ -225,7 +225,7 @@ try {
   Write-Host 'frame check self-test: blank, still-changing and duplicate frames do not settle, a drawn unchanged one does.'
 } finally { $probe.Dispose() }
 
-# $Prove is the page proof the case asserts: 'system' (the System page's), 'scheduling', 'general' and 'agents' (theirs, with a UI Automation read of the controls), 'agent-rows' (the Agents page over the answer in $AgentsFile: its rows and switches read in the process and from outside it), 'agents-unavailable' (its first read failing with the sentence in $AgentsFile), 'agents-input' and 'agents-input-refused' (the same page driven by real key presses, read from the journal the app writes), 'meters' (the Queue page's meters and notes), 'hint' (its advice hint) or 'login' (a recorded sign-in state, which $Login describes: the switch, whether it can be used, whether Startup apps is offered and the sentence). $FixturePath and $Now
+# $Prove is the page proof the case asserts: 'system' (the System page's), 'scheduling', 'general' and 'agents' (theirs, with a UI Automation read of the controls), 'agent-rows' (the Agents page over the answer in $AgentsFile: its rows and switches read in the process and from outside it), 'agents-unavailable' (its first read failing with the injected sentence in $AgentsFile), 'agents-input' and 'agents-input-refused' (the same page driven by real key presses, read from the journal the app writes), 'meters' (the Queue page's meters and notes), 'hint' (its advice hint) or 'login' (a recorded sign-in state, which $Login describes: the switch, whether it can be used, whether Startup apps is offered and the sentence). $FixturePath and $Now
 # replace the Mac's recorded queue and its clock pin; $Jobs and $Rows are what that recording holds.
 function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false, [string]$Prove = '', [string]$FixturePath = '', [string]$Now = '', [int]$Jobs = 3, [int]$Rows = 3, [hashtable]$Login = @{}, [string]$AgentsFile = '') {
   $report = Join-Path $Output "$Name.json"
@@ -455,7 +455,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       } elseif ($Prove -eq 'agents') {
         # The proof leaves a refused removal of Gemini CLI on the page: its switch is on (the files were read again), and its status is the sentence.
         $sentence = 'The controller said no. Refresh status before retrying; some changes may have been saved.'
-        foreach ($expected in @(@('Codex', 'On', $true, '', 'Installed. /srv/queue-account/.codex/AGENTS.md'), @('Claude Code', 'Off', $false, 'Instructions must not be group/world-writable', 'Not installed. /srv/queue-account/.claude/CLAUDE.md'), @('Gemini CLI', 'On', $true, $sentence, 'Installed. /srv/queue-account/.gemini/GEMINI.md'))) {
+        foreach ($expected in @(@('Codex', 'On', $true, '', 'Installed. C:\Users\queue-account\.codex\AGENTS.md'), @('Claude Code', 'Off', $false, 'Instructions must not be group/world-writable', 'Not installed. C:\Users\queue-account\.claude\CLAUDE.md'), @('Gemini CLI', 'On', $true, $sentence, 'Installed. C:\Users\queue-account\.gemini\GEMINI.md'))) {
           $switch = $byName[$expected[0]]
           Assert-That ($null -ne $switch) "UI Automation has no switch named '$($expected[0])': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
           Assert-That ($switch.toggle -eq $expected[1] -and [bool]$switch.enabled -eq $expected[2]) "the '$($expected[0])' switch reads toggle '$($switch.toggle)', enabled '$($switch.enabled)' to UI Automation."
@@ -503,12 +503,12 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       }
     }
     if ($Prove -eq 'agents-unavailable') {
-      # The state every real Windows machine is in until Go's Windows agents command exists: the first read fails with Go's sentence. The card and its caption stay,
-      # there are no rows, no progress line and no Other harness, the sentence is told once, and the only control is Refresh.
+      # The first read fails (injected): the card and its caption stay, there are no rows, no progress line and no Other harness, the sentence is told once,
+      # and the only control is Refresh.
       $stub = $AgentsFile
       Assert-That ($result.agents.rows -eq '' -and $result.agents.other -eq '' -and $result.agents.instruction -eq '') "the page shows rows or Other harness although the first read failed: $($result.agents | ConvertTo-Json -Compress)."
-      Assert-That ($result.agents.error -eq $stub) "the failure line is '$($result.agents.error)', expected Go's sentence '$stub'."
-      Assert-That ($result.agents.announced -eq $stub) "the failure was said as '$($result.agents.announced)', expected Go's sentence once."
+      Assert-That ($result.agents.error -eq $stub) "the failure line is '$($result.agents.error)', expected the sentence '$stub'."
+      Assert-That ($result.agents.announced -eq $stub) "the failure was said as '$($result.agents.announced)', expected the sentence once."
       Assert-That ($result.agents.subtitle -eq 'For this Windows account' -and $result.agents.caption -eq 'yes') "the card says '$($result.agents.subtitle)', caption shown: $($result.agents.caption)."
       Assert-That ($result.agents.checking -eq 'no' -and $result.agents.updating -eq 'no') 'a progress line is still showing after the first read failed.'
       $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Controls) | ConvertFrom-Json
@@ -977,8 +977,8 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "agents-registry-error-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agentsError) $false $false '' $false $false 'agent-rows' $windowsShifted $windowsNow 4 0 @{} $agentsError
   Invoke-Case "agents-narrow-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agents, '--window-width', '700') $false $false '' $false $false 'agent-rows' $windowsShifted $windowsNow 4 0 @{} $agents
   # (Start-Process joins its arguments with spaces, so a sentence is passed in quotes.)
-  # The first read fails with Go's sentence, as it does on every Windows machine until Go's Windows agents command exists (the sentence is the stub's, as it prints it).
-  Invoke-Case "agents-unavailable-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-unavailable', "`"$goStub`"") $false $false '' $false $false 'agents-unavailable' $windowsShifted $windowsNow 4 0 @{} $goStub
+  # The first read fails with an injected sentence.
+  Invoke-Case "agents-unavailable-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-unavailable', "`"$agentsFailure`"") $false $false '' $false $false 'agents-unavailable' $windowsShifted $windowsNow 4 0 @{} $agentsFailure
   Invoke-Case "agents-refused-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agents, '--prove-agents') $false $false '' $false $false 'agents' $windowsShifted $windowsNow 4 0
   Invoke-Case "agents-input-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agents, '--agents-journal', '--agents-hold') $false $false '' $false $false 'agents-input' $windowsShifted $windowsNow 4 0 @{} $agents
   Invoke-Case "agents-input-refused-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agents, '--agents-journal', '--agents-refuse', '"The controller refused the change."') $false $false '' $false $false 'agents-input-refused' $windowsShifted $windowsNow 4 0 @{} $agents
