@@ -269,9 +269,9 @@ type controller struct {
 	ctx              context.Context
 	birthFn          func(int) (string, error)
 	bootFn           func() (string, error)
-	groupFn          func(int) (int, error)
-	killFn           func(int, syscall.Signal) error
-	killGroupFn      func(int, syscall.Signal) error
+	groupFn          func(pid int, birth string) (int, error)
+	killFn           func(pid int, birth string, signal syscall.Signal) error
+	killGroupFn      func(pid int, birth string, signal syscall.Signal) error
 	serviceFn        func(string) error
 	reconcileFn      func(string) error
 	managedCommand   func([]string) ([]byte, error)
@@ -475,20 +475,7 @@ func linuxBootIdentity(read func() (string, error)) (string, error) {
 	return id, err
 }
 
-func (c *controller) bootIdentity() (string, error) {
-	if runtime.GOOS == "linux" {
-		return linuxBootIdentity(census.LinuxBootIdentity)
-	}
-	output, err := c.command([]string{"/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"}, nil, 5*time.Second, true)
-	if err != nil {
-		return "", err
-	}
-	value, valid := census.ParseBootIdentity(string(output))
-	if !valid {
-		return "", errors.New("Could not establish boot identity")
-	}
-	return value, nil
-}
+func (c *controller) bootIdentity() (string, error) { return c.platformBoot() }
 
 func (c *controller) record(pid int) (processRecord, error) {
 	birth, err := c.birthFn(pid)
@@ -813,7 +800,7 @@ func (c *controller) serviceAction(action string) error {
 			return err
 		}
 		if birth == record.Supervisor.Birth {
-			err := c.killFn(record.Supervisor.PID, syscall.SIGTERM)
+			err := c.killFn(record.Supervisor.PID, record.Supervisor.Birth, syscall.SIGTERM)
 			if err != syscall.ESRCH {
 				return err
 			}
@@ -1079,7 +1066,7 @@ func (c *controller) reconcileChildren(token string) error {
 				if record.PID == os.Getpid() {
 					return errors.New("Owned service group identity could not be verified")
 				}
-				group, err := c.groupFn(record.PID)
+				group, err := c.groupFn(record.PID, record.Birth)
 				if err == syscall.ESRCH {
 					break
 				}
@@ -1097,7 +1084,7 @@ func (c *controller) reconcileChildren(token string) error {
 				if birth != record.Birth {
 					break
 				}
-				if err := c.killGroupFn(record.PID, signal); err == syscall.ESRCH {
+				if err := c.killGroupFn(record.PID, record.Birth, signal); err == syscall.ESRCH {
 					break
 				} else if err != nil {
 					return err
@@ -1187,7 +1174,7 @@ func (c *controller) stopSupervisorWithGrace(grace time.Duration) error {
 	if pid == os.Getpid() {
 		return errors.New("Refusing to stop the current control process")
 	}
-	if err := c.killFn(pid, syscall.SIGTERM); err == syscall.ESRCH {
+	if err := c.killFn(pid, record.Supervisor.Birth, syscall.SIGTERM); err == syscall.ESRCH {
 		return nil
 	} else if err != nil {
 		return err
@@ -1222,7 +1209,7 @@ func (c *controller) stopSupervisorWithGrace(grace time.Duration) error {
 	if birth != record.Supervisor.Birth {
 		return nil
 	}
-	if err := c.killFn(pid, syscall.SIGKILL); err != syscall.ESRCH {
+	if err := c.killFn(pid, record.Supervisor.Birth, syscall.SIGKILL); err != syscall.ESRCH {
 		return err
 	}
 	return nil
@@ -1630,13 +1617,13 @@ func (c *controller) supervisor() (result error) {
 		}
 		cmd.Stderr = log
 		cmd.Stdout = log
-		ownProcessGroup(cmd)
-		if err := cmd.Start(); err != nil {
+		release, err := startOwned(cmd)
+		if err != nil {
 			return nil, err
 		}
 		child := &serviceChild{cmd: cmd, done: make(chan error)}
 		children = append(children, child)
-		go func() { _ = cmd.Wait(); close(child.done) }()
+		go func() { _ = cmd.Wait(); release(); close(child.done) }()
 		path, err := c.p.childPath(token, role)
 		if err != nil {
 			return nil, err

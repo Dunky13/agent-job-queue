@@ -87,6 +87,9 @@ func Describe(pid int) string {
 	return fmt.Sprintf("%d %s %s", pid, image, state)
 }
 
+// Terminate ends the process the way SIGKILL does. The handle needs PROCESS_TERMINATE (see OpenProcess).
+func (p *Process) Terminate() error { return windows.TerminateProcess(p.handle, TerminatedCode) }
+
 // Running is false once the process has exited, even while a handle to it is open.
 func (p *Process) Running() bool {
 	event, err := windows.WaitForSingleObject(p.handle, 0)

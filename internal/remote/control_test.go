@@ -202,15 +202,15 @@ func TestRemoteOwnershipRejectsUnknownAndRecycledProcesses(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	c.killGroupFn = func(int, syscall.Signal) error { called = true; return nil }
-	c.groupFn = func(int) (int, error) { return pid + 1, nil }
+	c.killGroupFn = func(int, string, syscall.Signal) error { called = true; return nil }
+	c.groupFn = func(int, string) (int, error) { return pid + 1, nil }
 	if err := c.reconcileChildren(""); err == nil || called {
 		t.Fatal("signaled an unverified process group")
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal("lost unresolved child record")
 	}
-	c.groupFn = func(int) (int, error) { return 0, syscall.ESRCH }
+	c.groupFn = func(int, string) (int, error) { return 0, syscall.ESRCH }
 	c.birthFn = func(int) (string, error) { return "", nil }
 	if err := c.reconcileChildren(""); err != nil || called {
 		t.Fatal("departed process was not removed safely", err)
@@ -226,13 +226,13 @@ func TestRemoteOwnershipRejectsUnknownAndRecycledProcesses(t *testing.T) {
 		}
 		return "recycled", nil
 	}
-	c.groupFn = func(int) (int, error) { return pid, nil }
+	c.groupFn = func(int, string) (int, error) { return pid, nil }
 	if err := c.reconcileChildren(""); err != nil || called {
 		t.Fatal("signaled recycled PID after group lookup", err)
 	}
 	_ = writePrivate(path, record)
 	c.birthFn = func(int) (string, error) { return "fixture-birth", nil }
-	c.groupFn = func(int) (int, error) { return 0, syscall.ESRCH }
+	c.groupFn = func(int, string) (int, error) { return 0, syscall.ESRCH }
 	// A process can depart between birth lookup and group lookup.
 	c.birthFn = func(int) (string, error) { return "", nil }
 	if err := c.reconcileChildren(""); err != nil || called {
@@ -251,7 +251,7 @@ func TestRemoteShutdownAttemptsEveryStageAndRetainsPermissionFailures(t *testing
 	c.birthFn = func(int) (string, error) { return "fixture-birth", nil }
 	_ = writePrivate(c.p.pid, generationRecord{Token: strings.Repeat("b", 32), Active: true, BootUUID: "fixture-boot", Supervisor: processRecord{PID: 987654, Birth: "fixture-birth"}})
 	c.serviceFn = func(string) error { return errors.New("fixture launchctl timeout") }
-	c.killFn = func(int, syscall.Signal) error { return syscall.EPERM }
+	c.killFn = func(int, string, syscall.Signal) error { return syscall.EPERM }
 	reconciled := false
 	c.reconcileFn = func(string) error { reconciled = true; return errors.New("fixture owned cleanup failure") }
 	err := c.stopOwnedService()
@@ -267,7 +267,7 @@ func TestRemoteShutdownAttemptsEveryStageAndRetainsPermissionFailures(t *testing
 		t.Fatal("shutdown failure disappeared", status, err)
 	}
 	c.serviceFn = func(string) error { return nil }
-	c.killFn = func(int, syscall.Signal) error { return syscall.ESRCH }
+	c.killFn = func(int, string, syscall.Signal) error { return syscall.ESRCH }
 	c.reconcileFn = func(string) error { return nil }
 	if err := c.disable(); err != nil {
 		t.Fatal(err)
@@ -285,7 +285,7 @@ func TestRemoteSupervisorSignalRacesAndPermissions(t *testing.T) {
 			c.bootFn = func() (string, error) { return "boot", nil }
 			c.birthFn = func(int) (string, error) { return "birth", nil }
 			_ = writePrivate(c.p.pid, generationRecord{BootUUID: "boot", Supervisor: processRecord{PID: 987654, Birth: "birth"}})
-			c.killFn = func(int, syscall.Signal) error { return syscall.ESRCH }
+			c.killFn = func(int, string, syscall.Signal) error { return syscall.ESRCH }
 			action := c.stopSupervisor
 			if target == "test-service" {
 				action = func() error { return c.serviceAction("stop") }
@@ -293,7 +293,7 @@ func TestRemoteSupervisorSignalRacesAndPermissions(t *testing.T) {
 			if err := action(); err != nil {
 				t.Fatal("departure race was treated as failure", err)
 			}
-			c.killFn = func(int, syscall.Signal) error { return syscall.EPERM }
+			c.killFn = func(int, string, syscall.Signal) error { return syscall.EPERM }
 			if err := action(); !errors.Is(err, syscall.EPERM) {
 				t.Fatal("permission failure was hidden", err)
 			}
@@ -329,7 +329,7 @@ func TestRemoteSupervisorRevalidatesBootAndBirthBeforeEscalation(t *testing.T) {
 				t.Fatal(err)
 			}
 			var signals []syscall.Signal
-			c.killFn = func(_ int, signal syscall.Signal) error { signals = append(signals, signal); return nil }
+			c.killFn = func(_ int, _ string, signal syscall.Signal) error { signals = append(signals, signal); return nil }
 			err := c.stopSupervisorWithGrace(0)
 			if change == "birth-unavailable" && err == nil || change != "birth-unavailable" && err != nil {
 				t.Fatal(err)

@@ -56,11 +56,12 @@ func CreateWorkerJob() (*Job, Identity, error) {
 	if err != nil {
 		return nil, id, err
 	}
-	job, err := createNamedJob(name)
+	job, err := createNamedJob(name, windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK)
 	return job, id, err
 }
 
-func createNamedJob(name string) (*Job, error) {
+// createNamedJob creates the owner-only Job Object name with the given limit flags.
+func createNamedJob(name string, flags uint32) (*Job, error) {
 	attributes, err := winsec.PrivateAttributes("GA")
 	if err != nil {
 		return nil, err
@@ -79,7 +80,7 @@ func createNamedJob(name string) (*Job, error) {
 		job.Close()
 		return nil, ErrJobExists
 	}
-	if err = setLimits(job.handle, windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK); err != nil {
+	if err = setLimits(job.handle, flags); err != nil {
 		job.Close()
 		return nil, err
 	}

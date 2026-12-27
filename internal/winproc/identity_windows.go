@@ -43,10 +43,11 @@ func (w *Worker) Close() {
 	w.process.Close()
 }
 
-// Verify opens the Job Object of a recorded identity, if and only if the process with that PID is the
-// recorded one (same creation time) and is in that Job Object. Anything else fails closed.
-func Verify(id Identity) (*Worker, error) {
-	process, err := OpenProcess(id.PID, 0)
+// OpenIdentified opens the process id names, with extra rights, if and only if it still runs and has the recorded
+// creation time. The handle pins the PID, so nothing done through it can reach a different process that reuses it. A
+// process that is gone is ErrExited and one whose PID now belongs to another is ErrReused.
+func OpenIdentified(id Identity, extra uint32) (*Process, error) {
+	process, err := OpenProcess(id.PID, extra)
 	if err != nil {
 		return nil, err
 	}
@@ -62,6 +63,16 @@ func Verify(id Identity) (*Worker, error) {
 	if birth != id.Birth {
 		process.Close()
 		return nil, fmt.Errorf("%w: recorded %s, now %s", ErrReused, id.Birth, birth)
+	}
+	return process, nil
+}
+
+// Verify opens the Job Object of a recorded identity, if and only if the process with that PID is the
+// recorded one (same creation time) and is in that Job Object. Anything else fails closed.
+func Verify(id Identity) (*Worker, error) {
+	process, err := OpenIdentified(id, 0)
+	if err != nil {
+		return nil, err
 	}
 	name, err := id.JobName()
 	if err != nil {

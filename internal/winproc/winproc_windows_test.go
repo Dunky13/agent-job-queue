@@ -55,6 +55,8 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		os.Exit(0)
+	case "tree":
+		treeMain()
 	case "counter":
 		counterMain()
 	case "spawner":
@@ -276,7 +278,7 @@ func TestWindowsProcessOutsideTheRecordedJobObjectIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Someone else holds the name the record points at, and the process is not in it.
-	squatter, err := createNamedJob(name)
+	squatter, err := createNamedJob(name, windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +303,7 @@ func TestWindowsJobObjectNameEndsWithItsLastHandle(t *testing.T) {
 	t.Cleanup(func() { _ = stdin.Close(); _ = cmd.Process.Kill() })
 	identity := identityOf(t, cmd.Process.Pid)
 	name, _ := identity.JobName()
-	job, err := createNamedJob(name)
+	job, err := createNamedJob(name, windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK)
 	if err != nil {
 		t.Fatal(err)
 	}
