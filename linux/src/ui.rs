@@ -306,6 +306,8 @@ pub struct Shell {
     phone_reading: Cell<bool>,
     /// A read with a firewall check was asked for while another was on its way.
     phone_check_pending: Cell<bool>,
+    /// The read on its way asks the firewall again.
+    phone_reading_checks: Cell<bool>,
     phone_epoch: Cell<u64>,
     /// The controller commands this window sent (`enable`, `disable`, `configure`), for the tests.
     phone_sent: RefCell<Vec<String>>,
@@ -1013,6 +1015,7 @@ impl Shell {
             phone_reads: Cell::new(0),
             phone_reading: Cell::new(false),
             phone_check_pending: Cell::new(false),
+            phone_reading_checks: Cell::new(false),
             phone_epoch: Cell::new(0),
             phone_sent: RefCell::default(),
             on_phone_access: RefCell::new(None),
@@ -2805,12 +2808,14 @@ impl Shell {
             return;
         }
         if self.phone_reading.replace(true) {
-            // A read is on its way. A firewall check asked for meanwhile (the page opened, Refresh) is not lost: one follows it.
-            if check_firewall {
+            // A read is on its way. A firewall check asked for meanwhile (Refresh during a poll) is not lost: one follows it, unless the
+            // read on its way is a check itself (the page opening selects its row, which opens it twice).
+            if check_firewall && !self.phone_reading_checks.get() {
                 self.phone_check_pending.set(true);
             }
             return;
         }
+        self.phone_reading_checks.set(check_firewall);
         let first = self.phone_state.borrow().status.is_none();
         if first {
             self.phone_state.borrow_mut().busy = phone::Busy::Reading;
