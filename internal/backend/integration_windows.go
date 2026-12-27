@@ -15,40 +15,130 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"unicode/utf8"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
 	"github.com/Dunky13/agent-job-queue/internal/winsec"
 )
 
-// integrationIdentity is what the safety checks and the change detection read from one file or directory, taken from
-// an open handle. It is comparable, so a changed file, or a swapped one (another file index), differs. The checks take
-// it as plain values so a test can state a file owned by another account.
+// integrationIdentity is what the safety checks and the change detection read from one open file or directory, all
+// through its handle. It is comparable, so a changed file, a swapped one (another file ID), a changed access list or
+// a changed change time all differ. The checks take it as plain values so a test can state a file owned by another
+// account.
 type integrationIdentity struct {
 	regular, directory bool
-	owned              bool
-	writable           bool // another principal may change it: the Unix group/world-writable bits
+	owned              bool // the owner is the current user
+	trustedOwner       bool // the owner is the current user, SYSTEM, Administrators or TrustedInstaller
+	writable           bool // winsec's reading: another principal may change it (the Unix group/world-writable bits)
+	foreignWrite       bool // the access list gives another principal a write, add, delete or rewrite-access right here
 	links              uint32
 	size               int64
-	modified           int64
-	volume             uint32
-	index              uint64
+	modified, changed  int64
+	volume             uint64
+	id                 [16]byte
+	access             string // the owner and access list in SDDL, which the new file receives
 }
 
-func integrationIdentityOf(info os.FileInfo) (integrationIdentity, error) {
+// fileIDInfo and fileBasicInfo are FILE_ID_INFO and FILE_BASIC_INFO, which x/sys names only by class.
+type fileIDInfo struct {
+	VolumeSerialNumber uint64
+	FileID             [16]byte
+}
+
+type fileBasicInfo struct {
+	CreationTime, LastAccessTime, LastWriteTime, ChangeTime int64
+	FileAttributes                                          uint32
+	_                                                       uint32
+}
+
+// integrationWriteRights are the rights that let a principal change what a directory holds or the directory itself.
+const integrationWriteRights = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | 0x40 /* FILE_DELETE_CHILD */ | windows.DELETE | windows.WRITE_DAC | windows.WRITE_OWNER | windows.GENERIC_WRITE | windows.GENERIC_ALL
+
+// integrationTrustedSID is the current user and the accounts that already control every file here: SYSTEM,
+// Administrators and TrustedInstaller. CREATOR OWNER names whoever owns what inherits it.
+func integrationTrustedSID(sid *windows.SID, me *windows.SID) bool {
+	return sid != nil && (sid.Equals(me) || sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) ||
+		sid.IsWellKnown(windows.WinCreatorOwnerSid) || sid.String() == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+}
+
+// integrationForeignWrite reports whether an access list gives a write-class right to anyone but the trusted accounts.
+// Inherit-only entries do not apply to the object, a deny entry is not counted, and an entry of a kind it does not
+// read counts as a grant, so the answer fails closed.
+func integrationForeignWrite(dacl *windows.ACL, me *windows.SID) (bool, error) {
+	if dacl == nil {
+		return true, nil // No DACL grants everyone access.
+	}
+	for index := uint16(0); index < dacl.AceCount; index++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, uint32(index), &ace); err != nil {
+			return false, err
+		}
+		if ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE || ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
+			continue
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			return true, nil
+		}
+		if sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)); !integrationTrustedSID(sid, me) && uint32(ace.Mask)&integrationWriteRights != 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// integrationInspect reads the identity of an open file or directory through its handle, which needs READ_CONTROL and
+// FILE_READ_ATTRIBUTES.
+func integrationInspect(file *os.File) (integrationIdentity, error) {
+	info, err := fstat(file)
+	if err != nil {
+		return integrationIdentity{}, err
+	}
 	inspected, ok := info.(*winsec.Info)
 	if !ok {
 		return integrationIdentity{}, errors.New("Instructions could not be inspected")
 	}
+	handle := windows.Handle(file.Fd())
+	var id fileIDInfo
+	if err := windows.GetFileInformationByHandleEx(handle, windows.FileIdInfo, (*byte)(unsafe.Pointer(&id)), uint32(unsafe.Sizeof(id))); err != nil {
+		return integrationIdentity{}, fmt.Errorf("file identity: %w", err)
+	}
+	var basic fileBasicInfo
+	if err := windows.GetFileInformationByHandleEx(handle, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))); err != nil {
+		return integrationIdentity{}, fmt.Errorf("file times: %w", err)
+	}
+	descriptor, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return integrationIdentity{}, fmt.Errorf("security descriptor: %w", err)
+	}
+	me, err := winsec.CurrentSID()
+	if err != nil {
+		return integrationIdentity{}, err
+	}
+	owner, _, err := descriptor.Owner()
+	if err != nil {
+		return integrationIdentity{}, err
+	}
+	dacl, _, err := descriptor.DACL()
+	if err != nil && !errors.Is(err, windows.ERROR_OBJECT_NOT_FOUND) {
+		return integrationIdentity{}, err
+	}
+	foreign, err := integrationForeignWrite(dacl, me)
+	if err != nil {
+		return integrationIdentity{}, err
+	}
 	return integrationIdentity{
-		regular: info.Mode().IsRegular(), directory: info.IsDir(), owned: inspected.Owned, writable: info.Mode().Perm()&0o022 != 0,
-		links: inspected.Links, size: info.Size(), modified: info.ModTime().UnixNano(), volume: inspected.Volume, index: inspected.Index,
+		regular: info.Mode().IsRegular(), directory: info.IsDir(), owned: inspected.Owned, trustedOwner: integrationTrustedSID(owner, me),
+		writable: info.Mode().Perm()&0o022 != 0, foreignWrite: foreign, links: inspected.Links, size: info.Size(),
+		modified: info.ModTime().UnixNano(), changed: basic.ChangeTime, volume: id.VolumeSerialNumber, id: id.FileID, access: descriptor.String(),
 	}, nil
 }
 
 var (
 	errIntegrationReparse = errors.New(integrationReparseMessage)
 	errIntegrationText    = errors.New(integrationNotTextMessage)
+	errIntegrationBusy    = errors.New("Instructions directory is in use by another program or another update; try again when it finishes")
 )
 
 // integrationFileSafe is the Unix rule for the file itself: regular, single-link, owned by the current user, and
@@ -66,17 +156,20 @@ func integrationFileSafe(file integrationIdentity) error {
 	return nil
 }
 
-// integrationDirectorySafe is the Unix rule for one directory of the path. Directories from the trust anchor down are
-// strict: owned by the current user and not changeable by anyone else. Those above it are only required to be
-// directories, because the drive root and C:\Users carry rights for Authenticated Users by default.
+// integrationDirectorySafe is the Unix rule for one directory of the path. Unix accepts a parent owned by root when
+// nobody else can write it; here a parent below the trust anchor may be owned by the current user, SYSTEM,
+// Administrators or TrustedInstaller when its access list gives no other principal a write, add, delete or
+// rewrite-access right. The directory that holds the file must be owned by the current user and not changeable by
+// others. Directories above the anchor are only required to be directories, because the drive root grants
+// Authenticated Users the right to add folders by default.
 func integrationDirectorySafe(directory integrationIdentity, strict, final bool) error {
-	if !directory.directory || (strict && !final && !directory.owned) {
+	if !directory.directory || (strict && !final && !directory.trustedOwner) {
 		return errors.New("Instructions have a non-owned or non-directory parent")
 	}
-	if strict && !final && directory.writable {
+	if strict && !final && directory.foreignWrite {
 		return errors.New("Instructions have a group/world-writable parent")
 	}
-	if final && (!strict || !directory.owned || directory.writable) {
+	if final && (!strict || !directory.owned || directory.writable || directory.foreignWrite) {
 		return errors.New("Instructions directory must be owned by you and not group/world-writable")
 	}
 	return nil
@@ -96,13 +189,21 @@ func integrationNameSafe(name string) bool {
 	return !integrationReservedName.MatchString(strings.SplitN(name, ".", 2)[0])
 }
 
+// integrationChildBudget is the longest name added to the directory (a backup copy's), and so how much of MAX_PATH the
+// path must leave. The Win32 calls here take no extended-length prefix, and a path past the limit would otherwise read
+// as a file that does not exist.
+const integrationChildBudget = 60
+
 // integrationDirectory is the pinned directory that holds the instructions, with every directory above it. Each
-// handle allows sharing for read and write but not for delete, so no name of the path can be renamed or replaced while
-// the value is open; that is what the Unix descriptor chain gives.
+// handle has list access and does not share delete, so no directory of the path can be renamed or replaced while the
+// value is open. The one that holds the file, when it is opened to write, also has write access and does not share
+// write, so no other handle can write to it, which stops an empty directory being turned into a junction. The files in
+// it are still opened by their full path, not relative to the handle; see ADR 0015.
 type integrationDirectory struct {
-	path     string
-	chain    []*os.File
-	identity integrationIdentity
+	path       string
+	chain      []*os.File
+	identities []integrationIdentity
+	identity   integrationIdentity // of the last directory
 }
 
 func (directory *integrationDirectory) Close() error {
@@ -112,19 +213,33 @@ func (directory *integrationDirectory) Close() error {
 			first = err
 		}
 	}
+	directory.chain = nil
 	return first
 }
 
-// integrationOpenDirectory opens a directory without following a reparse point and refuses any reparse point. It asks
-// for list access because the kernel ignores the sharing mode of a handle that only reads attributes or the security
-// descriptor, and the missing delete sharing is what stops a rename.
-func integrationOpenDirectory(path string) (*os.File, integrationIdentity, error) {
+// sync flushes the pinned directory, which needs the write access of a write pin.
+func (directory *integrationDirectory) sync() error {
+	return windows.FlushFileBuffers(windows.Handle(directory.chain[len(directory.chain)-1].Fd()))
+}
+
+const (
+	integrationStatAccess = windows.READ_CONTROL | windows.FILE_READ_ATTRIBUTES | windows.SYNCHRONIZE
+	integrationShareAll   = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+)
+
+// integrationOpenDirectory opens a directory without following a reparse point and refuses any reparse point. The
+// kernel ignores the sharing mode of a handle that only reads attributes or the security descriptor, so a pin asks for
+// list access: the missing delete sharing is what stops a rename.
+func integrationOpenDirectory(path string, access, share uint32) (*os.File, integrationIdentity, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, integrationIdentity{}, err
 	}
-	handle, err := windows.CreateFile(name, windows.FILE_LIST_DIRECTORY|windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	handle, err := windows.CreateFile(name, access|integrationStatAccess, share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
+		if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			return nil, integrationIdentity{}, errIntegrationBusy
+		}
 		return nil, integrationIdentity{}, err
 	}
 	file := os.NewFile(uintptr(handle), path)
@@ -134,10 +249,7 @@ func integrationOpenDirectory(path string) (*os.File, integrationIdentity, error
 	}
 	var identity integrationIdentity
 	if err == nil {
-		var info os.FileInfo
-		if info, err = winsec.Stat(file); err == nil {
-			identity, err = integrationIdentityOf(info)
-		}
+		identity, err = integrationInspect(file)
 	}
 	if err != nil {
 		_ = file.Close()
@@ -156,6 +268,9 @@ func integrationPathParts(path string) (string, []string, error) {
 	if len(volume) != 2 || volume[1] != ':' || len(path) < 3 || path[2] != '\\' {
 		return "", nil, errors.New("Instruction paths must start with a drive letter, not a network or extended-length path")
 	}
+	if len(path)+integrationChildBudget >= windows.MAX_PATH {
+		return "", nil, fmt.Errorf("Instruction paths must be shorter than %d characters", windows.MAX_PATH-integrationChildBudget)
+	}
 	parts := strings.Split(path[3:], `\`)
 	for _, part := range parts {
 		if !integrationNameSafe(part) {
@@ -165,11 +280,18 @@ func integrationPathParts(path string) (string, []string, error) {
 	return volume, parts, nil
 }
 
-// integrationParent walks the path from the drive root, pinning each directory, and returns the one that holds the file.
-// The trust anchor is the user's profile directory (a known folder, never an environment variable) when the path is
-// under it, or else the path's first directory owned by the current user. From the anchor down every directory must be a real
-// directory owned by you and not changeable by others; above it each must still be a real directory.
+// integrationParent walks the path for reading, and with create makes the missing directories (the Unix signature).
 func integrationParent(path string, create bool) (*integrationDirectory, error) {
+	return integrationWalk(path, create, false)
+}
+
+// integrationWalk walks the path from the drive root, pinning each directory, and returns the one that holds the
+// file; write opens that one for writing too. The trust anchor is the user's profile directory (a known folder, never
+// an environment variable) when the path is under it, or else the path's first directory owned by the current user.
+// From the anchor down every directory must satisfy integrationDirectorySafe; above it each must still be a real
+// directory. With create, missing directories below the anchor are made owner-only, and any made here are removed
+// again when the walk refuses.
+func integrationWalk(path string, create, write bool) (*integrationDirectory, error) {
 	volume, parts, err := integrationPathParts(path)
 	if err != nil {
 		return nil, err
@@ -179,12 +301,20 @@ func integrationParent(path string, create bool) (*integrationDirectory, error) 
 	if err != nil {
 		return nil, err
 	}
-	probe, homeIdentity, err := integrationOpenDirectory(home)
+	probe, homeIdentity, err := integrationOpenDirectory(home, 0, integrationShareAll)
 	if err != nil {
 		return nil, fmt.Errorf("Cannot inspect the home directory: %w", err)
 	}
 	_ = probe.Close()
 	parent := &integrationDirectory{path: volume + `\` + strings.Join(parts, `\`)}
+	var created []string
+	fail := func(err error) (*integrationDirectory, error) {
+		_ = parent.Close()
+		for index := len(created) - 1; index >= 0; index-- {
+			_ = os.Remove(created[index]) // Only a directory made here, and only while empty.
+		}
+		return nil, err
+	}
 	// A textual prefix only picks the rule: a path that reaches the profile another way meets no identical directory
 	// and is refused below, and a profile spelled differently is just anchored by the second rule.
 	underHome := len(parent.path) > len(home) && strings.EqualFold(parent.path[:len(home)], home) && parent.path[len(home)] == '\\'
@@ -193,37 +323,33 @@ func integrationParent(path string, create bool) (*integrationDirectory, error) 
 		if index >= 0 {
 			current = filepath.Join(current, parts[index])
 		}
-		file, identity, openErr := integrationOpenDirectory(current)
+		final := index == len(parts)-1
+		access, share := uint32(windows.FILE_LIST_DIRECTORY), uint32(windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+		if final && write {
+			access, share = windows.FILE_LIST_DIRECTORY|windows.GENERIC_WRITE, windows.FILE_SHARE_READ
+		}
+		file, identity, openErr := integrationOpenDirectory(current, access, share)
 		if errors.Is(openErr, fs.ErrNotExist) && create && anchored {
-			if err := os.Mkdir(current, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-				_ = parent.Close()
-				return nil, err
+			if err := winsec.CreateDirectory(current); err != nil && !errors.Is(err, fs.ErrExist) {
+				return fail(err)
+			} else if err == nil {
+				created = append(created, current)
 			}
-			file, identity, openErr = integrationOpenDirectory(current)
+			file, identity, openErr = integrationOpenDirectory(current, access, share)
 		}
 		if openErr != nil {
-			_ = parent.Close()
-			return nil, openErr
+			return fail(openErr)
 		}
 		parent.chain = append(parent.chain, file)
-		isHome := identity.volume == homeIdentity.volume && identity.index == homeIdentity.index
+		parent.identities = append(parent.identities, identity)
+		isHome := identity.volume == homeIdentity.volume && identity.id == homeIdentity.id
 		anchored = anchored || isHome || (!underHome && identity.owned)
-		if err := integrationDirectorySafe(identity, anchored, index == len(parts)-1); err != nil {
-			_ = parent.Close()
-			return nil, err
+		if err := integrationDirectorySafe(identity, anchored, final); err != nil {
+			return fail(err)
 		}
 		parent.identity = identity
 	}
 	return parent, nil
-}
-
-// integrationStat reads the identity of an open file.
-func integrationStat(file *os.File) (integrationIdentity, error) {
-	info, err := fstat(file)
-	if err != nil {
-		return integrationIdentity{}, err
-	}
-	return integrationIdentityOf(info)
 }
 
 // integrationOpenError words a refusal to open the file itself: a link, a directory or another kind of object is
@@ -237,13 +363,16 @@ func integrationOpenError(path string, err error) error {
 			return errors.New("Instructions must be a regular, single-link file owned by you")
 		}
 	}
+	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		return errors.New("Instructions are in use by another program; try again when it finishes")
+	}
 	return err
 }
 
-// integrationText refuses what is not UTF-8 text. A UTF-16 file (the PowerShell 5 redirection default) would be
-// corrupted by the UTF-8 section, and Go would read it as unmarked.
+// integrationText refuses what is not UTF-8 text: a UTF-16 file (the PowerShell 5 redirection default), a binary file
+// or an ANSI file would be corrupted by the UTF-8 section, and Go would read a UTF-16 file as unmarked.
 func integrationText(data []byte) error {
-	if bytes.HasPrefix(data, []byte{0xFF, 0xFE}) || bytes.HasPrefix(data, []byte{0xFE, 0xFF}) || bytes.IndexByte(data, 0) >= 0 {
+	if bytes.HasPrefix(data, []byte{0xFF, 0xFE}) || bytes.HasPrefix(data, []byte{0xFE, 0xFF}) || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 		return errIntegrationText
 	}
 	return nil
@@ -259,7 +388,7 @@ func integrationRead(parent *integrationDirectory, name string) ([]byte, *integr
 		return nil, nil, integrationOpenError(path, err)
 	}
 	defer source.Close()
-	before, err := integrationStat(source)
+	before, err := integrationInspect(source)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -273,7 +402,7 @@ func integrationRead(parent *integrationDirectory, name string) ([]byte, *integr
 	if len(data) > integrationMaxBytes {
 		return nil, nil, errors.New("Instructions exceed the 1 MiB safety limit")
 	}
-	after, err := integrationStat(source)
+	after, err := integrationInspect(source)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -311,67 +440,70 @@ func integrationSameFile(parent *integrationDirectory, path string, data []byte,
 		return err
 	}
 	defer reopened.Close()
-	if reopened.identity.volume != parent.identity.volume || reopened.identity.index != parent.identity.index {
+	if reopened.identity.volume != parent.identity.volume || reopened.identity.id != parent.identity.id {
 		return errors.New("Instructions directory changed concurrently; no replacement was made")
 	}
 	return nil
 }
 
-// integrationPrivateWrite creates a new owner-only file, which fails if the name exists, even as a link.
-func integrationPrivateWrite(parent *integrationDirectory, name string, data []byte) error {
-	file, err := createTemporary(filepath.Join(parent.path, name))
+// integrationPrivateWrite creates a new owner-only file, which fails if the name exists, even as a link, writes and
+// flushes it, and returns it still open with the access to delete it and rewrite its access list.
+func integrationPrivateWrite(parent *integrationDirectory, name string, data []byte) (*os.File, error) {
+	path := filepath.Join(parent.path, name)
+	pointer, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	attributes, err := winsec.PrivateAttributes("FA")
+	if err != nil {
+		return nil, err
+	}
+	handle, err := windows.CreateFile(pointer, windows.GENERIC_WRITE|windows.DELETE|windows.WRITE_DAC|integrationStatAccess, integrationShareAll, attributes, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, &fs.PathError{Op: "create", Path: path, Err: err}
+	}
+	file := os.NewFile(uintptr(handle), path)
 	if _, err := file.Write(data); err != nil {
 		_ = file.Close()
-		return err
+		return nil, err
 	}
 	if err := file.Sync(); err != nil {
 		_ = file.Close()
-		return err
+		return nil, err
 	}
-	return file.Close()
+	return file, nil
 }
 
-// integrationAccess is the access list of the file being replaced, read before the replacement and given to the new
-// file after it: a file shared on purpose stays shared, and one made private stays private, as the Unix mode copy
-// keeps. It is applied afterwards because the list can lack DELETE for the owner, which the rename needs on the new
-// file, and until it is applied the new file is private to the current user, the narrower state.
-type integrationAccess struct {
-	descriptor *windows.SECURITY_DESCRIPTOR
-	dacl       *windows.ACL
-	flags      windows.SECURITY_INFORMATION
-}
-
-func integrationReadAccess(path string) (integrationAccess, error) {
-	descriptor, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+// integrationApplyAccess gives the new file the owner's access list of the file it replaces, through the new file's own
+// handle, the counterpart of the Unix mode copy before the rename: a file shared on purpose stays shared, and one made
+// private stays private. The list was read through the handle that was verified, and the new file is private until it
+// is applied.
+func integrationApplyAccess(file *os.File, access string) error {
+	descriptor, err := windows.SecurityDescriptorFromString(access)
 	if err != nil {
-		return integrationAccess{}, err
+		return err
 	}
 	dacl, _, err := descriptor.DACL()
 	if err != nil {
-		return integrationAccess{}, err
+		return err
 	}
 	control, _, err := descriptor.Control()
 	if err != nil {
-		return integrationAccess{}, err
+		return err
 	}
-	flags := windows.DACL_SECURITY_INFORMATION | windows.SECURITY_INFORMATION(windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
+	var flags windows.SECURITY_INFORMATION = windows.DACL_SECURITY_INFORMATION | windows.SECURITY_INFORMATION(windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
 	if control&windows.SE_DACL_PROTECTED != 0 {
 		flags = windows.DACL_SECURITY_INFORMATION | windows.SECURITY_INFORMATION(windows.PROTECTED_DACL_SECURITY_INFORMATION)
 	}
-	return integrationAccess{descriptor, dacl, flags}, nil
+	defer runtime.KeepAlive(descriptor)
+	return windows.SetSecurityInfo(windows.Handle(file.Fd()), windows.SE_FILE_OBJECT, flags, nil, nil, dacl, nil)
 }
 
-func (access integrationAccess) apply(path string) error {
-	defer runtime.KeepAlive(access.descriptor)
-	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, access.flags, nil, nil, access.dacl, nil)
-}
-
-// Hooks belong to the operation, so concurrency tests need no global mutable state.
+// Hooks belong to the operation, so concurrency tests need no global mutable state. write creates a file in the
+// directory and returns it open; replaced runs after the replacement, once the new file's handle is closed.
 type integrationHooks struct {
-	write func(*integrationDirectory, string, []byte) error
+	write    func(*integrationDirectory, string, []byte) (*os.File, error)
+	replaced func()
 }
 
 func IntegrationChange(runner, action string) error {
@@ -403,7 +535,7 @@ func integrationChange(runner, action string, hooks integrationHooks) error {
 			return nil
 		}
 	}
-	parent, err := integrationParent(path, action == "install")
+	parent, err := integrationWalk(path, action == "install", true)
 	if err != nil {
 		return err
 	}
@@ -413,7 +545,7 @@ func integrationChange(runner, action string, hooks integrationHooks) error {
 		return err
 	}
 	defer lock.Close()
-	held, err := integrationStat(lock)
+	held, err := integrationInspect(lock)
 	if err != nil {
 		return err
 	}
@@ -441,30 +573,35 @@ func integrationChange(runner, action string, hooks integrationHooks) error {
 		return err
 	}
 	token := hex.EncodeToString(random)
-	temporary := ".agent-job-queue-" + token + ".tmp"
-	defer os.Remove(filepath.Join(parent.path, temporary))
+	temporary := filepath.Join(parent.path, ".agent-job-queue-"+token+".tmp")
+	defer os.Remove(temporary)
 	if err := integrationSameFile(parent, path, data, before); err != nil {
 		return err
 	}
 	if before != nil {
-		if err := hooks.write(parent, filepath.Base(path)+".agent-job-queue-backup-"+token, data); err != nil {
+		backup, err := hooks.write(parent, filepath.Base(path)+".agent-job-queue-backup-"+token, data)
+		if err != nil {
 			return err
 		}
-		if err := syncDirectory(parent.path); err != nil {
+		if err := backup.Close(); err != nil {
+			return err
+		}
+		if err := parent.sync(); err != nil {
 			return err
 		}
 	}
-	if err := hooks.write(parent, temporary, replacement); err != nil {
+	file, err := hooks.write(parent, filepath.Base(temporary), replacement)
+	if err != nil {
 		return err
+	}
+	defer file.Close()
+	if before != nil {
+		if err := integrationApplyAccess(file, before.access); err != nil {
+			return err
+		}
 	}
 	if err := integrationSameFile(parent, path, data, before); err != nil {
 		return err
-	}
-	var access integrationAccess
-	if before != nil {
-		if access, err = integrationReadAccess(path); err != nil {
-			return err
-		}
 	}
 	currentTarget, err := spec.target()
 	if err != nil {
@@ -473,13 +610,14 @@ func integrationChange(runner, action string, hooks integrationHooks) error {
 	if currentTarget != path {
 		return errors.New("Agent instruction precedence changed concurrently; retry")
 	}
-	if err := replaceFile(filepath.Join(parent.path, temporary), path); err != nil {
+	if err := winsec.ReplaceHandle(windows.Handle(file.Fd()), temporary, path); err != nil {
 		return err
 	}
-	if before != nil {
-		if err := access.apply(path); err != nil {
-			return fmt.Errorf("The instructions were saved, but the file's access list could not be restored, so only you can reach it: %w", err)
-		}
+	if err := file.Close(); err != nil {
+		return err
 	}
-	return syncDirectory(parent.path)
+	if hooks.replaced != nil {
+		hooks.replaced()
+	}
+	return parent.sync()
 }

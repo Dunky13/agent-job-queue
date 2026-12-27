@@ -5,6 +5,7 @@ package backend
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -127,6 +128,12 @@ func TestWindowsIntegrationInstallAndRemoveRoundTrip(t *testing.T) {
 				if bytes.IndexByte(installed[len(test.content):], '\r') >= 0 || bytes.Count(installed, bom) != bytes.Count(test.content, bom) {
 					t.Fatalf("the section is not plain LF text without a new byte order mark: %q", installed)
 				}
+				if test.content == nil {
+					// A directory made here is owner-only, as the Unix mkdir 0700.
+					if info, err := lstat(filepath.Dir(path)); err != nil || info.Mode().Perm() != 0o700 {
+						t.Fatalf("the new directory: %v (%v)", info, err)
+					}
+				}
 				backups, _ := filepath.Glob(filepath.Join(filepath.Dir(path), filepath.Base(path)+".agent-job-queue-backup-*"))
 				if want := map[bool]int{true: 1, false: 0}[test.content != nil]; len(backups) != want {
 					t.Fatalf("backups = %v, want %d", backups, want)
@@ -175,29 +182,79 @@ func TestWindowsIntegrationCodexOverrideTakesPrecedence(t *testing.T) {
 	}
 }
 
+// windowsIntegrationAccess is the owner and access list of a path in SDDL, read by name for the assertion.
+func windowsIntegrationAccess(t *testing.T, path string) string {
+	t.Helper()
+	descriptor, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return descriptor.String()
+}
+
 func TestWindowsIntegrationPreservesTheFileAccess(t *testing.T) {
+	for _, kind := range []string{"protected and shared", "inherited"} {
+		t.Run(kind, func(t *testing.T) {
+			f := windowsIntegrationSetup(t)
+			windowsIntegrationWrite(t, f.claude, []byte("# mine\n"))
+			if kind == "protected and shared" {
+				// A file readable by others on purpose: a plain replacement would make it owner-only.
+				if err := wintest.SetMode(f.claude, 0o640); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := lstat(f.claude)
+			if err != nil {
+				t.Fatal(err)
+			}
+			access := windowsIntegrationAccess(t, f.claude)
+			if err := IntegrationChange("claude", "install"); err != nil {
+				t.Fatal(err)
+			}
+			after, err := lstat(f.claude)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := windowsIntegrationAccess(t, f.claude); got != access || before.Mode() != after.Mode() || !ownedByCurrentUser(after) {
+				t.Fatalf("access list %s (%v), was %s (%v)", got, after.Mode(), access, before.Mode())
+			}
+			if kind == "protected and shared" && before.Mode().Perm() == 0o600 {
+				t.Fatal("the shared access was not shared to begin with")
+			}
+			if sameFile(before, after) {
+				t.Fatal("the file was rewritten in place, not replaced")
+			}
+		})
+	}
+}
+
+// The access list goes onto the new file through its handle before the rename, and nothing after the rename resolves
+// the name again: a name swapped for a junction at that moment cannot redirect a write to the junction's target.
+func TestWindowsIntegrationNothingFollowsTheNameAfterTheReplacement(t *testing.T) {
 	f := windowsIntegrationSetup(t)
 	windowsIntegrationWrite(t, f.claude, []byte("# mine\n"))
-	// A file readable by others on purpose: a plain replacement would make it owner-only.
 	if err := wintest.SetMode(f.claude, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	before, err := lstat(f.claude)
-	if err != nil {
+	target := filepath.Join(f.root, "target")
+	windowsIntegrationWrite(t, filepath.Join(target, "keep"), []byte("x"))
+	access, entries := windowsIntegrationAccess(t, target), windowsIntegrationEntries(t, target)
+	hooks := integrationHooks{write: integrationPrivateWrite, replaced: func() {
+		if err := os.Remove(f.claude); err != nil {
+			t.Fatal(err)
+		}
+		if output, err := exec.Command("cmd", "/c", "mklink", "/J", f.claude, target).CombinedOutput(); err != nil {
+			t.Fatalf("mklink: %v: %s", err, output)
+		}
+	}}
+	if err := integrationChange("claude", "install", hooks); err != nil {
 		t.Fatal(err)
 	}
-	if err := IntegrationChange("claude", "install"); err != nil {
-		t.Fatal(err)
+	if got := windowsIntegrationAccess(t, target); got != access {
+		t.Fatalf("the junction's target was given an access list: %s, was %s", got, access)
 	}
-	after, err := lstat(f.claude)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if before.Mode() != after.Mode() || !ownedByCurrentUser(after) || before.Mode().Perm() == 0o600 {
-		t.Fatalf("access %v, owned %v after; was %v", after.Mode(), ownedByCurrentUser(after), before.Mode())
-	}
-	if sameFile(before, after) {
-		t.Fatal("the file was rewritten in place, not replaced")
+	if got := windowsIntegrationEntries(t, target); strings.Join(got, ",") != strings.Join(entries, ",") {
+		t.Fatalf("the junction's target changed: %v, was %v", got, entries)
 	}
 }
 
@@ -358,12 +415,13 @@ func TestWindowsIntegrationDetectsChangesBetweenReadAndWrite(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			hooks := integrationHooks{write: func(parent *integrationDirectory, name string, data []byte) error {
+			hooks := integrationHooks{write: func(parent *integrationDirectory, name string, data []byte) (*os.File, error) {
 				if kind == "backup failure" {
-					return errors.New("backup unavailable")
+					return nil, errors.New("backup unavailable")
 				}
-				if err := integrationPrivateWrite(parent, name, data); err != nil || !strings.HasSuffix(name, ".tmp") {
-					return err
+				file, err := integrationPrivateWrite(parent, name, data)
+				if err != nil || !strings.HasSuffix(name, ".tmp") {
+					return file, err
 				}
 				switch kind {
 				case "edited":
@@ -380,7 +438,7 @@ func TestWindowsIntegrationDetectsChangesBetweenReadAndWrite(t *testing.T) {
 				case "override":
 					windowsIntegrationWrite(t, filepath.Join(filepath.Dir(path), "AGENTS.override.md"), []byte("New higher-priority rules"))
 				}
-				return nil
+				return file, nil
 			}}
 			if err := integrationChange(runner, "install", hooks); err == nil {
 				t.Fatal("a concurrent change was overwritten")
@@ -421,6 +479,44 @@ func TestWindowsIntegrationPinsTheDirectories(t *testing.T) {
 	}
 }
 
+// A directory opened to write shares no write access, so an empty directory cannot be turned into a junction after it
+// was checked, and a second update is told the directory is in use. Readers still get in.
+func TestWindowsIntegrationWritePinStopsOtherWriters(t *testing.T) {
+	f := windowsIntegrationSetup(t)
+	windowsIntegrationWrite(t, f.claude, []byte("# mine\n"))
+	directory := filepath.Dir(f.claude)
+	openForWrite := func() error {
+		name, err := windows.UTF16PtrFromString(directory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, integrationShareAll, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+		if err == nil {
+			windows.CloseHandle(handle)
+		}
+		return err
+	}
+	parent, err := integrationWalk(f.claude, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := openForWrite(); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Fatalf("a writer opened the pinned directory: %v", err)
+	}
+	if err := IntegrationChange("claude", "install"); !errors.Is(err, errIntegrationBusy) {
+		t.Fatalf("install in a directory held for writing = %v", err)
+	}
+	if row := windowsIntegrationRow(t, "claude"); row["error"] != nil || row["configured"] != false {
+		t.Fatalf("status while the directory is held: %v", row)
+	}
+	if err := parent.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := openForWrite(); err != nil {
+		t.Fatalf("the directory stays pinned after Close: %v", err)
+	}
+}
+
 // The profile is the known folder, never HOME or USERPROFILE, which another process can point anywhere.
 func TestWindowsIntegrationIgnoresHomeVariables(t *testing.T) {
 	f := windowsIntegrationSetup(t)
@@ -432,16 +528,86 @@ func TestWindowsIntegrationIgnoresHomeVariables(t *testing.T) {
 	t.Setenv("USERPROFILE", decoy)
 	os.Unsetenv("CODEX_HOME")
 	os.Unsetenv("CLAUDE_CONFIG_DIR")
-	if row := windowsIntegrationRow(t, "claude"); row["path"] != f.claude {
-		t.Fatalf("path = %v, want %s", row["path"], f.claude)
-	}
-	if err := IntegrationChange("codex", "install"); err != nil {
+	t.Run("test profile", func(t *testing.T) {
+		if row := windowsIntegrationRow(t, "claude"); row["path"] != f.claude {
+			t.Fatalf("path = %v, want %s", row["path"], f.claude)
+		}
+		if err := IntegrationChange("codex", "install"); err != nil {
+			t.Fatal(err)
+		}
+		if names := windowsIntegrationEntries(t, decoy); len(names) != 0 {
+			t.Fatalf("the decoy profile was written: %v", names)
+		}
+		windowsIntegrationRead(t, f.codex)
+	})
+	// Without the test override the home is the one Windows reports, which is what runs in a release build. Read only.
+	t.Run("known folder", func(t *testing.T) {
+		t.Setenv("AGENT_HEAVY_TEST_HOME", "")
+		known, err := winsec.Home()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := homeDirectory(); err != nil || got != known || strings.EqualFold(got, decoy) {
+			t.Fatalf("home = %q (%v), want the known folder %q and not the decoy %q", got, err, known, decoy)
+		}
+		spec, err := integrationLookup("claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if path, err := spec.target(); err != nil || path != filepath.Join(known, ".claude", "CLAUDE.md") {
+			t.Fatalf("target = %q (%v)", path, err)
+		}
+	})
+}
+
+// windowsIntegrationDescribe logs each existing directory of a path as the checks read it.
+func windowsIntegrationDescribe(t *testing.T, path string) {
+	t.Helper()
+	volume, parts, err := integrationPathParts(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if names := windowsIntegrationEntries(t, decoy); len(names) != 0 {
-		t.Fatalf("the decoy profile was written: %v", names)
+	current := volume + `\`
+	for index := -1; index < len(parts)-1; index++ {
+		if index >= 0 {
+			current = filepath.Join(current, parts[index])
+		}
+		file, identity, err := integrationOpenDirectory(current, 0, integrationShareAll)
+		if err != nil {
+			t.Logf("%s: %v", current, err)
+			return
+		}
+		file.Close()
+		t.Logf("%s owned=%v trustedOwner=%v foreignWrite=%v writable=%v access=%s", current, identity.owned, identity.trustedOwner, identity.foreignWrite, identity.writable, identity.access)
 	}
-	windowsIntegrationRead(t, f.codex)
+}
+
+// Read only, on the account that runs the test: the real profile and the real local application data folder, with no
+// test override, through the same checks. It shows what Windows really reports for the chain an agent's file sits in.
+func TestWindowsIntegrationRealProfileChain(t *testing.T) {
+	t.Setenv("AGENT_HEAVY_TEST_HOME", "")
+	home, err := winsec.Home()
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := winsec.LocalAppData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(home, ".claude", "CLAUDE.md"), filepath.Join(home, ".codex", "AGENTS.md"), filepath.Join(local, "agent-heavy", "config", "runners.json")} {
+		windowsIntegrationDescribe(t, path)
+		parent, err := integrationParent(path, false)
+		if err == nil {
+			t.Logf("%s: every directory passed the checks", path)
+			parent.Close()
+			continue
+		}
+		// A directory that does not exist is fine: the walk passed everything above it.
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: %v", path, err)
+		}
+		t.Logf("%s: every existing directory passed the checks (%v)", path, err)
+	}
 }
 
 func TestWindowsIntegrationAgentDirectoryOutsideTheProfile(t *testing.T) {
@@ -477,6 +643,7 @@ func TestWindowsIntegrationRefusesPathsItCannotVerify(t *testing.T) {
 		"trailing dot":    filepath.Join(f.home, "agents."),
 		"wildcard":        filepath.Join(f.home, "agent*"),
 		"empty directory": "",
+		"long path":       filepath.Join(f.home, strings.Repeat("a", 220)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("CLAUDE_CONFIG_DIR", directory)
@@ -532,9 +699,20 @@ func TestWindowsIntegrationRegistry(t *testing.T) {
 	if got := windowsIntegrationRead(t, gemini); len(got) != 0 {
 		t.Fatalf("remove left %q", got)
 	}
+	// Windows has no chmod, so the remedy is not one.
+	if err := wintest.SetMode(registry, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	rows := IntegrationSnapshot()["runners"].([]Object)
+	if message, _ := rows[len(rows)-1]["error"].(string); message != "runners.json must not be writable by other accounts (remove their write access on the file's Security tab)" {
+		t.Fatalf("registry others can write: %q", message)
+	}
+	if err := wintest.SetMode(registry, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// UTF-16, the PowerShell 5 redirection default, is named as such.
 	windowsIntegrationWrite(t, registry, []byte{0xFF, 0xFE, '[', 0, ']', 0})
-	rows := IntegrationSnapshot()["runners"].([]Object)
+	rows = IntegrationSnapshot()["runners"].([]Object)
 	if message, _ := rows[len(rows)-1]["error"].(string); !strings.Contains(message, "runners.json must be UTF-8 text") {
 		t.Fatalf("UTF-16 registry: %q", message)
 	}
@@ -576,22 +754,28 @@ func TestWindowsIntegrationChecks(t *testing.T) {
 	}
 	const notOwned = "Instructions have a non-owned or non-directory parent"
 	const final = "Instructions directory must be owned by you and not group/world-writable"
-	directory := integrationIdentity{directory: true, owned: true}
+	directory := integrationIdentity{directory: true, owned: true, trustedOwner: true}
 	for name, test := range map[string]struct {
 		change       func(*integrationIdentity)
 		strict, last bool
 		message      string
 	}{
-		"above the anchor, anyone's": {func(i *integrationIdentity) { i.owned, i.writable = false, true }, false, false, ""},
-		"above the anchor, a file":   {func(i *integrationIdentity) { i.directory = false }, false, false, notOwned},
-		"below, yours":               {func(*integrationIdentity) {}, true, false, ""},
-		"below, another owner":       {func(i *integrationIdentity) { i.owned = false }, true, false, notOwned},
-		"below, others write":        {func(i *integrationIdentity) { i.writable = true }, true, false, "Instructions have a group/world-writable parent"},
-		"final, yours":               {func(*integrationIdentity) {}, true, true, ""},
-		"final, another owner":       {func(i *integrationIdentity) { i.owned = false }, true, true, final},
-		"final, others write":        {func(i *integrationIdentity) { i.writable = true }, true, true, final},
-		"final, above the anchor":    {func(*integrationIdentity) {}, false, true, final},
-		"final, not a directory":     {func(i *integrationIdentity) { i.directory = false }, true, true, notOwned},
+		"above the anchor, anyone's": {func(i *integrationIdentity) {
+			*i = integrationIdentity{directory: true, writable: true, foreignWrite: true}
+		}, false, false, ""},
+		"above the anchor, a file":    {func(i *integrationIdentity) { i.directory = false }, false, false, notOwned},
+		"below, yours":                {func(*integrationIdentity) {}, true, false, ""},
+		"below, SYSTEM or Admins own": {func(i *integrationIdentity) { i.owned = false }, true, false, ""},
+		"below, another owner":        {func(i *integrationIdentity) { i.owned, i.trustedOwner = false, false }, true, false, notOwned},
+		"below, others write":         {func(i *integrationIdentity) { i.foreignWrite = true }, true, false, "Instructions have a group/world-writable parent"},
+		"below, a coarse mode only":   {func(i *integrationIdentity) { i.writable = true }, true, false, ""},
+		"final, yours":                {func(*integrationIdentity) {}, true, true, ""},
+		"final, SYSTEM owns":          {func(i *integrationIdentity) { i.owned = false }, true, true, final},
+		"final, another owner":        {func(i *integrationIdentity) { i.owned, i.trustedOwner = false, false }, true, true, final},
+		"final, others write":         {func(i *integrationIdentity) { i.writable = true }, true, true, final},
+		"final, others have rights":   {func(i *integrationIdentity) { i.foreignWrite = true }, true, true, final},
+		"final, above the anchor":     {func(*integrationIdentity) {}, false, true, final},
+		"final, not a directory":      {func(i *integrationIdentity) { i.directory = false }, true, true, notOwned},
 	} {
 		changed := directory
 		test.change(&changed)
@@ -614,6 +798,49 @@ func TestWindowsIntegrationChecks(t *testing.T) {
 	}
 	if err := integrationText([]byte("# plain\r\n\xEF\xBB\xBFmid")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The access lists are read as SDDL, so the cases a test account cannot create run too.
+func TestWindowsIntegrationForeignWriteRights(t *testing.T) {
+	me, err := winsec.CurrentSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const installer = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+	for name, test := range map[string]struct {
+		sddl    string
+		foreign bool
+	}{
+		"the trusted accounts only":        {"D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + me.String() + ")(A;;FA;;;" + installer + ")", false},
+		"everyone reads":                   {"D:(A;;FR;;;WD)(A;;FA;;;" + me.String() + ")", false},
+		"everyone writes":                  {"D:(A;;FW;;;WD)", true},
+		"everyone has full control":        {"D:(A;;FA;;;WD)", true},
+		"users add a file":                 {"D:(A;;0x2;;;BU)", true},
+		"authenticated users add a folder": {"D:(A;;0x4;;;AU)", true},
+		"users delete a child":             {"D:(A;;0x40;;;BU)", true},
+		"users delete the directory":       {"D:(A;;SD;;;BU)", true},
+		"users rewrite the access list":    {"D:(A;;WD;;;BU)", true},
+		"users take ownership":             {"D:(A;;WO;;;BU)", true},
+		"generic write":                    {"D:(A;;GW;;;BU)", true},
+		"a write that only inherits":       {"D:(A;OICIIO;GW;;;WD)(A;;FA;;;SY)", false},
+		"a denied write":                   {"D:(D;;GW;;;WD)(A;;FA;;;SY)", false},
+		"attributes only":                  {"D:(A;;0x80;;;WD)(A;;0x100;;;WD)", false},
+	} {
+		descriptor, err := windows.SecurityDescriptorFromString(test.sddl)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		dacl, _, err := descriptor.DACL()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got, err := integrationForeignWrite(dacl, me); err != nil || got != test.foreign {
+			t.Errorf("%s: foreign write = %v (%v), want %v", name, got, err, test.foreign)
+		}
+	}
+	if got, err := integrationForeignWrite(nil, me); err != nil || !got {
+		t.Errorf("no access list grants everyone access: %v (%v)", got, err)
 	}
 }
 

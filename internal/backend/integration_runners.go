@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -188,6 +189,14 @@ func (runner integrationRunner) fixedTargets() []string {
 	return paths
 }
 
+// registryWritableMessage names the remedy the platform has: Windows has no chmod.
+func registryWritableMessage() string {
+	if runtime.GOOS == "windows" {
+		return "runners.json must not be writable by other accounts (remove their write access on the file's Security tab)"
+	}
+	return "runners.json must not be group/world-writable (try chmod 600)"
+}
+
 // integrationRegistryReadError words the shared safe reader's errors for runners.json.
 func integrationRegistryReadError(err error) error {
 	if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
@@ -202,11 +211,11 @@ func integrationRegistryReadError(err error) error {
 	message := err.Error()
 	for from, to := range map[string]string{
 		"Instructions must be a regular, single-link file owned by you":                 "runners.json must be a regular, single-link file owned by you",
-		"Instructions must not be group/world-writable":                                 "runners.json must not be group/world-writable (try chmod 600)",
+		"Instructions must not be group/world-writable":                                 registryWritableMessage(),
 		"Instructions exceed the 1 MiB safety limit":                                    "runners.json exceeds the 1 MiB limit",
 		"Instructions changed during inspection; retry after the other editor finishes": "runners.json changed during inspection; retry after the other editor finishes",
 		integrationReparseMessage:                                                       "runners.json cannot be read: it, or a directory on the path to it, is a symbolic link, junction or other reparse point; the registry must live in real directories",
-		integrationNotTextMessage:                                                       "runners.json must be UTF-8 text, not UTF-16 or binary; save it as UTF-8 and try again",
+		integrationNotTextMessage:                                                       "runners.json must be UTF-8 text, not UTF-16, binary or otherwise encoded; save it as UTF-8 and try again",
 		"Instructions have a non-owned or non-directory parent":                         "the runners.json directory path has a non-owned or non-directory parent",
 		"Instructions have a group/world-writable parent":                               "the runners.json directory path has a group/world-writable parent",
 		"Instructions directory must be owned by you and not group/world-writable":      "the runners.json directory must be owned by you and not group/world-writable",

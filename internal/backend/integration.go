@@ -21,7 +21,7 @@ const integrationEnd = "<!-- agent-job-queue:end -->\n"
 // Windows refusals that runners.json words again for itself.
 const (
 	integrationReparseMessage = "Instructions must not be reached through a symbolic link, junction or other reparse point"
-	integrationNotTextMessage = "Instructions are not UTF-8 text (a UTF-16 or binary file); save the file as UTF-8 and try again"
+	integrationNotTextMessage = "Instructions are not UTF-8 text (a UTF-16, binary or otherwise encoded file); save the file as UTF-8 and try again"
 )
 
 var integrationShellSafe = regexp.MustCompile(`^[a-zA-Z0-9_/@%+=:,.-]+$`)
