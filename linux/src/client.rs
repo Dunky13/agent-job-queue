@@ -3,6 +3,7 @@
 //! Standard output and standard error are read apart here, so a warning on standard error can never
 //! corrupt the JSON a read parses; a failure shows both.
 
+use crate::agents::{self, Status};
 use crate::model::{ActionResult, Advice, Failure, Settings, Snapshot};
 use std::fmt;
 use std::io::{Read, Write};
@@ -112,6 +113,17 @@ impl Command {
             QueueAction::Limit(limit) => Self::new(&["limit", &limit.to_string(), "--json"], 25),
             QueueAction::Scheduling(mode) => Self::new(&["scheduling", mode, "--json"], 25),
         }
+    }
+
+    /// The agents' instruction files and whether the queue's section is in each: `agents status --json`. Not discardable, as on
+    /// the Mac, so it keeps the 25-second default.
+    pub fn agents_status() -> Self {
+        Self::new(&["agents", "status", "--json"], 25)
+    }
+
+    /// `agents install|remove --runner ID --json`, answering with the status after the change.
+    pub fn agents_change(action: &str, runner: &str) -> Self {
+        Self::new(&["agents", action, "--runner", runner, "--json"], 25)
     }
 
     /// `agent-heavy version --build`, the number the update check compares.
@@ -299,6 +311,16 @@ impl Client {
         serde_json::from_slice::<ActionResult>(&out)
             .map(|result| result.message)
             .map_err(|e| ClientError::Contract(e.to_string()))
+    }
+
+    /// The agents Go manages and what each one's instruction file says.
+    pub fn agents_status(&self) -> Result<Status, ClientError> {
+        agents::parse(&self.run(&Command::agents_status())?)
+    }
+
+    /// Installs or removes the queue's instructions for one agent, answering with the status after the change.
+    pub fn agents_change(&self, action: &str, runner: &str) -> Result<Status, ClientError> {
+        agents::parse(&self.run(&Command::agents_change(action, runner))?)
     }
 
     /// The build of the `agent-heavy` on disk; 0 is an untracked build.

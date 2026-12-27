@@ -146,6 +146,15 @@ fn main() -> ExitCode {
             if let Some((width, height)) = options.size {
                 window.window.set_default_size(width, height);
             }
+            if let (Some(path), Source::Fixture(..)) = (&options.agents, &source) {
+                match std::fs::read(path) {
+                    Ok(bytes) => window.set_agents_recording(bytes),
+                    Err(error) => {
+                        eprintln!("agent-queue: cannot read {path}: {error}");
+                        std::process::exit(1);
+                    }
+                }
+            }
             if let (Some(mode), Source::Fixture(..)) = (&options.login, &source) {
                 window.set_login_item(agent_queue::autostart::LoginItem::recorded(
                     agent_queue::autostart::State {
@@ -217,6 +226,11 @@ fn main() -> ExitCode {
                     row.set_text(&text);
                     row.update();
                 }));
+            }
+            if options.placeholder {
+                if let Some(page) = options.page {
+                    window.show_placeholder_for_debug(page);
+                }
             }
             if options.hide_page {
                 window.hide_page_for_debug();

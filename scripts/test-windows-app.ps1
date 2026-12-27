@@ -49,6 +49,13 @@ $advice = Join-Path $root 'native/tests/fixtures/learning-advice.json'
 # The Scheduling page reads the headroom Go writes (learning-settings.json), and the Queue page's advice hint shows while the advice is about the
 # limit the queue has: Go's advice is about a limit of 2, so that capture reads the same recorded status with its limit at 2.
 $settings = Join-Path $root 'native/tests/fixtures/learning-settings.json'
+# The Agents page reads the agents Go writes (agents-status-linux.json, and agents-status-registry-error-linux.json with a runner registry that Go cannot
+# load), pinned by TestIntegrationContractGolden. Go's own Windows integration is a fail-closed stub, so these are the answers of a platform that has one:
+# the shape is the same, and the files in them are that platform's.
+$agents = Join-Path $root 'native/tests/fixtures/agents-status-linux.json'
+$agentsError = Join-Path $root 'native/tests/fixtures/agents-status-registry-error-linux.json'
+# What Go's Windows `agents` prints today (integration_windows.go): the sentence the first read fails with on a Windows machine.
+$goStub = 'agent-heavy: agent integration is not supported on windows yet'
 $windowsLimit2 = Join-Path ([System.IO.Path]::GetTempPath()) "status-windows-limit2-$PID.json"
 [System.IO.File]::WriteAllText($windowsLimit2, [regex]::Replace($windowsText, '(?m)^(\s*"limit":\s*)1,', '${1}2,'))
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
@@ -218,11 +225,12 @@ try {
   Write-Host 'frame check self-test: blank, still-changing and duplicate frames do not settle, a drawn unchanged one does.'
 } finally { $probe.Dispose() }
 
-# $Prove is the page proof the case asserts: 'system' (the System page's), 'scheduling' and 'general' (theirs, with a UI Automation read of the controls), 'meters' (the Queue page's meters and notes), 'hint' (its advice hint) or 'login' (a recorded sign-in state, which $Login describes: the switch, whether it can be used, whether Startup apps is offered and the sentence). $FixturePath and $Now
+# $Prove is the page proof the case asserts: 'system' (the System page's), 'scheduling', 'general' and 'agents' (theirs, with a UI Automation read of the controls), 'agent-rows' (the Agents page over the answer in $AgentsFile: its rows and switches read in the process and from outside it), 'agents-unavailable' (its first read failing with the sentence in $AgentsFile), 'agents-input' and 'agents-input-refused' (the same page driven by real key presses, read from the journal the app writes), 'meters' (the Queue page's meters and notes), 'hint' (its advice hint) or 'login' (a recorded sign-in state, which $Login describes: the switch, whether it can be used, whether Startup apps is offered and the sentence). $FixturePath and $Now
 # replace the Mac's recorded queue and its clock pin; $Jobs and $Rows are what that recording holds.
-function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false, [string]$Prove = '', [string]$FixturePath = '', [string]$Now = '', [int]$Jobs = 3, [int]$Rows = 3, [hashtable]$Login = @{}) {
+function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false, [string]$Prove = '', [string]$FixturePath = '', [string]$Now = '', [int]$Jobs = 3, [int]$Rows = 3, [hashtable]$Login = @{}, [string]$AgentsFile = '') {
   $report = Join-Path $Output "$Name.json"
-  Remove-Item -ErrorAction SilentlyContinue $report
+  # The side files a case writes beside its report (the journal, the release of a held change) go with it, so a rerun into the same directory starts clean.
+  Remove-Item -ErrorAction SilentlyContinue $report, "$report.journal", "$report.release"
   # (PowerShell names are case-insensitive: this list must not be called $arguments beside the parameter $Arguments.)
   $launch = @()
   if (-not $NoFixture) { $launch += @('--status-fixture', $(if ($FixturePath) { $FixturePath } else { $fixture })) }
@@ -409,9 +417,9 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       }
       for ($i = 0; $i -lt 4; $i++) { Assert-That ($items[$i].type -eq 'ControlType.ListItem' -and $items[$i].position -eq $i + 1 -and $items[$i].size -eq 4) "hog $($i + 1) reports $($items[$i].type), position $($items[$i].position) of $($items[$i].size)." }
     }
-    if ($Prove -in 'scheduling', 'general') {
-      $label = if ($Prove -eq 'scheduling') { 'Scheduling' } else { 'General' }
-      $proof = if ($Prove -eq 'scheduling') { $result.schedulingProof } else { $result.generalProof }
+    if ($Prove -in 'scheduling', 'general', 'agents') {
+      $label = @{ scheduling = 'Scheduling'; general = 'General'; agents = 'Agents' }[$Prove]
+      $proof = switch ($Prove) { 'scheduling' { $result.schedulingProof } 'general' { $result.generalProof } 'agents' { $result.agentsProof } }
       Assert-That ($null -ne $proof) "the $label page proof did not run."
       # A proof that stopped keeps what had passed before it, so the first failing run shows how far the page got.
       $checks = if ($proof.PSObject.Properties['Checks']) { @($proof.Checks.PSObject.Properties) } else { @() }
@@ -421,7 +429,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         throw "${Name}: the $label page proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
       }
       # A proof that quietly checks nothing proves nothing: the page has this many named checks.
-      $least = if ($Prove -eq 'scheduling') { 60 } else { 25 }
+      $least = switch ($Prove) { 'scheduling' { 60 } 'general' { 25 } 'agents' { 50 } }
       Assert-That ($checks.Count -ge $least) "the $label page proof ran $($checks.Count) checks, expected at least $least."
       $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
       if ($failed.Count -gt 0) { throw "${Name}: the $label page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.($Prove) | ConvertTo-Json -Compress)" }
@@ -444,12 +452,124 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         # The proof leaves a refused memory value on the page, with Go's sentence as its status to UI Automation (its IsDataValidForForm is read in-process by the proof).
         Assert-That ($byName['Memory headroom'].status -eq 'Memory headroom is a whole percent from 5 to 50.') "'Memory headroom' has the status '$($byName['Memory headroom'].status)'."
         Assert-That ($byName['CPU headroom'].status -eq '') "'CPU headroom' carries the status '$($byName['CPU headroom'].status)'."
+      } elseif ($Prove -eq 'agents') {
+        # The proof leaves a refused removal of Gemini CLI on the page: its switch is on (the files were read again), and its status is the sentence.
+        $sentence = 'The controller said no. Refresh status before retrying; some changes may have been saved.'
+        foreach ($expected in @(@('Codex', 'On', $true, '', 'Installed. /srv/queue-account/.codex/AGENTS.md'), @('Claude Code', 'Off', $false, 'Instructions must not be group/world-writable', 'Not installed. /srv/queue-account/.claude/CLAUDE.md'), @('Gemini CLI', 'On', $true, $sentence, 'Installed. /srv/queue-account/.gemini/GEMINI.md'))) {
+          $switch = $byName[$expected[0]]
+          Assert-That ($null -ne $switch) "UI Automation has no switch named '$($expected[0])': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
+          Assert-That ($switch.toggle -eq $expected[1] -and [bool]$switch.enabled -eq $expected[2]) "the '$($expected[0])' switch reads toggle '$($switch.toggle)', enabled '$($switch.enabled)' to UI Automation."
+          Assert-That ($switch.status -eq $expected[3]) "the '$($expected[0])' switch has the status '$($switch.status)'."
+          Assert-That ($switch.help -eq $expected[4]) "the '$($expected[0])' switch has the help '$($switch.help)'."
+        }
+        Assert-That ($byName.ContainsKey('Refresh')) 'UI Automation has no Refresh button.'
       } else {
         $switch = 'Open Agent Queue at sign-in'
         Assert-That ($byName.ContainsKey($switch)) "UI Automation has no control named '$switch': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
         Assert-That ($byName[$switch].toggle -eq 'Off' -and [bool]$byName[$switch].enabled) "the switch reads toggle '$($byName[$switch].toggle)', enabled '$($byName[$switch].enabled)' to UI Automation."
         Assert-That ($byName[$switch].status -eq '') "the switch carries the status '$($byName[$switch].status)'."
         Assert-That ($byName.ContainsKey('Refresh')) 'UI Automation has no Refresh button.'
+      }
+    }
+    if ($Prove -in 'agent-rows', 'agents-input', 'agents-input-refused') {
+      # The Agents page over the answer Go wrote: every agent it returned is a row (in the process), and a switch to a screen reader (from outside it), with
+      # Go's reason as the status of an agent it refuses and the state and file as its help. What each should read is computed from the answer itself, so the two cannot drift.
+      $answer = Get-Content -Raw $AgentsFile | ConvertFrom-Json
+      $expectedRows = @($answer.runners | ForEach-Object {
+          '{0}|{1}|{2}|{3}|{4}|{5}' -f $_.name, $(if ($_.configured) { 'Installed' } else { 'Not installed' }), $(if ($_.configured) { 'on' } else { 'off' }), $(if ($null -eq $_.error) { 'enabled' } else { 'disabled' }), $_.path, $(if ($null -eq $_.error) { '' } else { $_.error })
+        }) -join ';'
+      Assert-That ($result.agents.rows -eq $expectedRows) "the Agents page shows '$($result.agents.rows)', expected '$expectedRows'."
+      Assert-That ($result.agents.other -eq "Copy the queue instructions into the harness's shared instructions, or list it in $($answer.registry) to manage it here.") "the Other harness sentence is '$($result.agents.other)'."
+      Assert-That ($result.agents.instruction -eq $answer.instruction) 'the page does not show the instructions Go wrote.'
+      Assert-That ($result.agents.subtitle -eq 'For this Windows account' -and $result.agents.caption -eq 'yes') "the card says '$($result.agents.subtitle)', caption shown: $($result.agents.caption)."
+      Assert-That ($result.agents.checking -eq 'no' -and $result.agents.updating -eq 'no' -and $result.agents.error -eq '') 'a settled page shows a progress line or a failure.'
+      # Nothing is clipped or pushed out of the window, in the wide window and the narrow one.
+      Assert-That ($result.agents.fits -eq 'yes' -and $result.agents.horizontalScroll -eq 'no') "a switch is outside the page's width (fits: $($result.agents.fits)) or the page scrolls sideways ($($result.agents.horizontalScroll))."
+      $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Controls) | ConvertFrom-Json
+      if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read of the Agents page failed." }
+      Write-Host "$Name UIA: $($uia | ConvertTo-Json -Depth 5 -Compress)"
+      $byName = @{}; foreach ($control in @($uia)) { if (-not $byName.ContainsKey($control.name)) { $byName[$control.name] = $control } }
+      Assert-That ($byName.ContainsKey('Refresh')) 'UI Automation has no Refresh button.'
+      # What a screen reader is told about Refresh's keys, as on the Queue page.
+      $keys = @(Read-Uia $process.Id 'Accelerators' | Where-Object { $_.name -eq 'Refresh' })
+      Assert-That ($keys.Count -eq 1 -and $keys[0].acceleratorKey -eq 'Control+R') "the Agents page's Refresh button reports accelerator key '$(@($keys | ForEach-Object { $_.acceleratorKey }) -join ', ')', expected Control+R."
+      foreach ($runner in @($answer.runners)) {
+        $switch = $byName[$runner.name]
+        Assert-That ($null -ne $switch) "UI Automation has no switch named '$($runner.name)': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
+        Assert-That ($switch.toggle -eq $(if ($runner.configured) { 'On' } else { 'Off' }) -and [bool]$switch.enabled -eq ($null -eq $runner.error)) "the '$($runner.name)' switch reads toggle '$($switch.toggle)', enabled '$($switch.enabled)' to UI Automation."
+        Assert-That ($switch.status -eq $(if ($null -eq $runner.error) { '' } else { $runner.error })) "the '$($runner.name)' switch has the status '$($switch.status)'."
+        $help = '{0}. {1}' -f $(if ($runner.configured) { 'Installed' } else { 'Not installed' }), $runner.path
+        Assert-That ($switch.help -eq $help) "the '$($runner.name)' switch has the help '$($switch.help)', expected '$help'."
+      }
+    }
+    if ($Prove -eq 'agents-unavailable') {
+      # The state every real Windows machine is in until Go's Windows agents command exists: the first read fails with Go's sentence. The card and its caption stay,
+      # there are no rows, no progress line and no Other harness, the sentence is told once, and the only control is Refresh.
+      $stub = $AgentsFile
+      Assert-That ($result.agents.rows -eq '' -and $result.agents.other -eq '' -and $result.agents.instruction -eq '') "the page shows rows or Other harness although the first read failed: $($result.agents | ConvertTo-Json -Compress)."
+      Assert-That ($result.agents.error -eq $stub) "the failure line is '$($result.agents.error)', expected Go's sentence '$stub'."
+      Assert-That ($result.agents.announced -eq $stub) "the failure was said as '$($result.agents.announced)', expected Go's sentence once."
+      Assert-That ($result.agents.subtitle -eq 'For this Windows account' -and $result.agents.caption -eq 'yes') "the card says '$($result.agents.subtitle)', caption shown: $($result.agents.caption)."
+      Assert-That ($result.agents.checking -eq 'no' -and $result.agents.updating -eq 'no') 'a progress line is still showing after the first read failed.'
+      $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Controls) | ConvertFrom-Json
+      if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read of the Agents page failed." }
+      Write-Host "$Name UIA: $($uia | ConvertTo-Json -Depth 5 -Compress)"
+      Assert-That (@($uia | Where-Object { $_.name -eq 'Refresh' }).Count -eq 1) 'UI Automation has no Refresh button.'
+      Assert-That (@($uia | Where-Object { $null -ne $_.toggle }).Count -eq 0) "UI Automation shows a switch although Go gave no agents: $(@($uia | ForEach-Object { $_.name }) -join ', ')."
+      Assert-That (@($uia | Where-Object { $_.name -eq 'Queue instructions' }).Count -eq 0) 'UI Automation shows the Other harness disclosure although Go gave no agents.'
+    }
+    if ($Prove -in 'agents-input', 'agents-input-refused') {
+      # Real key presses, as a person at the keyboard makes them: the switch is given the keyboard through UI Automation, Space is sent to the foreground window,
+      # and the script waits on the journal the app writes (what its recorded controller received, what it finished and what it said to a screen reader), never a
+      # fixed time. Every count is of lines in that file, so a duplicate sentence or a second command would show.
+      $journal = "$report.journal"
+      $saved = 'said Instructions saved. Start a new agent session to load them.'
+      $uiaScript = Join-Path $PSScriptRoot 'test-windows-app-uia.ps1'
+      function Read-Journal { if (Test-Path $journal) { @(Get-Content $journal) } else { @() } }
+      function Count-Journal([string]$Line) { @(Read-Journal | Where-Object { $_ -eq $Line }).Count }
+      function Read-Controls { (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uiaScript -ProcessId $process.Id -Controls) | ConvertFrom-Json }
+      function Give-Keyboard([string]$Control) {
+        $focus = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uiaScript -ProcessId $process.Id -Focus $Control) | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw "${Name}: the keyboard could not be put on the $Control switch." }
+        Assert-That ([bool]$focus.focused) "the $Control switch did not take the keyboard."
+      }
+      [void][Native]::SetForegroundWindow($process.MainWindowHandle)
+      Give-Keyboard 'Gemini CLI'
+      if ($Prove -eq 'agents-input-refused') {
+        # Go refuses the install: the sentence is told once, Gemini CLI goes back to what is installed (off) and is marked, and the keyboard is still on it.
+        $sentence = 'said The controller refused the change. Refresh status before retrying; some changes may have been saved.'
+        [System.Windows.Forms.SendKeys]::SendWait(' ')
+        Wait-Until { (Count-Journal 'done install gemini') -ge 1 } 20 "${Name}: Space on the Gemini CLI switch did not finish its change within 20 seconds."
+        Assert-That ((Count-Journal 'sent agents install --runner gemini --json') -eq 1) 'Space sent the install command more than once.'
+        Assert-That ((Count-Journal $sentence) -eq 1) "the failure was said $(Count-Journal $sentence) times, expected once: $(Read-Journal | Out-String)"
+        Assert-That ((Count-Journal $saved) -eq 0) 'a refused change was told as saved.'
+        $switch = @(Read-Controls | Where-Object { $_.name -eq 'Gemini CLI' })[0]
+        Assert-That ($switch.toggle -eq 'Off' -and [bool]$switch.focused) "after the refusal the Gemini CLI switch reads '$($switch.toggle)', focused '$($switch.focused)', expected Off and the keyboard on it."
+        Assert-That ($switch.status -eq $sentence.Substring(5)) "the refused switch has the status '$($switch.status)'."
+      } else {
+        # The first change is held until the script releases it, so a second one arrives while Go works: Space on Gemini CLI, then Shift+Tab and Space on Codex.
+        [System.Windows.Forms.SendKeys]::SendWait(' ')
+        Wait-Until { (Count-Journal 'sent agents install --runner gemini --json') -ge 1 } 20 "${Name}: Space on the Gemini CLI switch sent nothing within 20 seconds."
+        [System.Windows.Forms.SendKeys]::SendWait('+{TAB}')
+        Wait-Until { @(Read-Controls | Where-Object { $_.name -eq 'Codex' -and [bool]$_.focused }).Count -eq 1 } 30 "${Name}: Shift+Tab did not move the keyboard to the Codex switch."
+        [System.Windows.Forms.SendKeys]::SendWait(' ')
+        Wait-Until { (Count-Journal 'said Updating…') -ge 1 } 20 "${Name}: Space on the Codex switch, while a change was on its way, was not told as Updating."
+        $switch = @(Read-Controls | Where-Object { $_.name -eq 'Codex' })[0]
+        Assert-That ($switch.toggle -eq 'On') "the Codex switch reads '$($switch.toggle)' after a refused change, expected On: it must snap back to what is installed."
+        Assert-That ((Count-Journal 'sent agents remove --runner codex --json') -eq 0) 'the change that was refused while Go worked was sent.'
+        Save-SettledWindow "$Name-held" $process
+        New-Item -ItemType File -Path "$report.release" | Out-Null
+        Wait-Until { (Count-Journal 'done install gemini') -ge 1 } 20 "${Name}: the held change did not finish once it was released."
+        Assert-That ((Count-Journal 'said Updating…') -eq 1) "'Updating…' was said $(Count-Journal 'said Updating…') times, expected once: $(Read-Journal | Out-String)"
+        Assert-That ((Count-Journal $saved) -eq 1 -and (Count-Journal 'sent agents install --runner gemini --json') -eq 1) 'the install was sent or told as saved other than once.'
+        Give-Keyboard 'Gemini CLI'
+        [System.Windows.Forms.SendKeys]::SendWait(' ')
+        Wait-Until { (Count-Journal 'done remove gemini') -ge 1 } 20 "${Name}: Space on the Gemini CLI switch did not finish its removal within 20 seconds."
+        Assert-That ((Count-Journal 'sent agents remove --runner gemini --json') -eq 1 -and (Count-Journal $saved) -eq 2 -and (Count-Journal 'said Updating…') -eq 1) "the removal was sent, told or said other than once each: $(Read-Journal | Out-String)"
+        $after = Read-Controls
+        $switch = @($after | Where-Object { $_.name -eq 'Gemini CLI' })[0]
+        Assert-That ($switch.toggle -eq 'Off' -and [bool]$switch.focused) "after the removal the Gemini CLI switch reads '$($switch.toggle)', focused '$($switch.focused)'."
+        Assert-That (@($after | Where-Object { $_.name -eq 'Codex' })[0].toggle -eq 'On') 'the Codex switch is not as Go has it.'
       }
     }
     if ($Prove -eq 'login') {
@@ -501,60 +621,332 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
   }
 }
 
-# A sign-in launch (the argument the Run entry carries): no window, only the notification-area icon; a second sign-in launch wakes nothing; a plain
-# second launch asks the running app for its window, as always.
-function Invoke-BackgroundCase {
-  $name = 'background-launch'
-  $report = Join-Path $Output "$name.json"
-  Remove-Item -ErrorAction SilentlyContinue $report
-  # The file a second launch writes to ask the running app for its window is held open, unshared, from before the app starts. A launch that tries to
-  # write it cannot: the app tells the person so in a message box and waits, so it does not end, and the case fails when the wait runs out. (Without this
-  # the request would be consumed by the running app before anything could look.) A sign-in launch must not try.
-  $held = $null
-  $stateDirectory = Join-Path $env:LOCALAPPDATA 'AgentQueue\app'
-  New-Item -ItemType Directory -Force -Path $stateDirectory | Out-Null
-  $requestPath = Join-Path $stateDirectory 'show-request'
-  Remove-Item -ErrorAction SilentlyContinue $requestPath
-  $process = $null
-  try {
-    $held = [System.IO.File]::Open($requestPath, 'OpenOrCreate', 'ReadWrite', 'None')
-    $process = Start-Process -FilePath $exe -ArgumentList @('--background', '--status-fixture', $windowsShifted, '--smoke-report', $report, '--fixed-now', $windowsNow, '--culture', 'en-US') -PassThru
-    $deadline = (Get-Date).AddSeconds(90)
-    while (-not (Test-Path $report)) {
-      if ($process.HasExited) { throw "${name}: the app exited with code $($process.ExitCode) before its report." }
-      if ((Get-Date) -gt $deadline) { throw "${name}: no report within 90 seconds." }
-      Start-Sleep -Milliseconds 500
+# ---- Single instance and reopen, keyboard shortcuts and app commands (WP10) --------------------------------------------------------------------
+# The waits below are on events: a file's change (the report, the command log), a process's exit (a second launch ends once the running app has
+# answered, which is after it showed the window) and UI Automation's window-opened event (the launcher's message box). None is a sleep or a
+# poll on a clock; the timeouts only bound how long a failure takes to be reported.
+Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+
+public sealed class FileWaiter : IDisposable {
+  private readonly FileSystemWatcher watcher;
+  private readonly AutoResetEvent changed = new AutoResetEvent(false);
+  private readonly string path;
+  private ManualResetEvent exited;
+  private Process process;
+
+  public FileWaiter(string path) {
+    this.path = path;
+    watcher = new FileSystemWatcher(Path.GetDirectoryName(path), Path.GetFileName(path));
+    watcher.NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime;
+    FileSystemEventHandler signal = delegate(object sender, FileSystemEventArgs args) { changed.Set(); };
+    watcher.Created += signal;
+    watcher.Changed += signal;
+    watcher.EnableRaisingEvents = true;
+  }
+
+  // Ends the wait early, with an error, if this process exits first.
+  public void Watch(Process watched) {
+    process = watched;
+    exited = new ManualResetEvent(false);
+    exited.SafeWaitHandle = new SafeWaitHandle(watched.Handle, false);
+  }
+
+  public string[] Lines() {
+    try {
+      using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+      using (var reader = new StreamReader(stream)) {
+        return reader.ReadToEnd().Split(new char[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+      }
+    } catch (IOException) { return new string[0]; }
+  }
+
+  // Waits until the file has this many lines (the report: one or more), and returns them.
+  public string[] WaitForLines(int count, int seconds, string what) {
+    DateTime deadline = DateTime.UtcNow.AddSeconds(seconds);
+    while (true) {
+      string[] lines = Lines();
+      if (lines.Length >= count) return lines;
+      double left = (deadline - DateTime.UtcNow).TotalMilliseconds;
+      if (left <= 0) throw new TimeoutException(what + ": " + count + " line(s) never came within " + seconds + " seconds; there are " + lines.Length + ".");
+      WaitHandle[] handles = exited == null ? new WaitHandle[] { changed } : new WaitHandle[] { changed, exited };
+      int which = WaitHandle.WaitAny(handles, (int)Math.Min(left, int.MaxValue));
+      if (which == 1) {
+        // The change that was in flight when the process ended still counts.
+        lines = Lines();
+        if (lines.Length >= count) return lines;
+        throw new InvalidOperationException(what + ": the app exited with code " + process.ExitCode + " before " + count + " line(s) came.");
+      }
     }
-    $result = Get-Content -Raw $report | ConvertFrom-Json
+  }
+
+  public bool Exists { get { return File.Exists(path); } }
+
+  public void Dispose() { watcher.Dispose(); changed.Dispose(); if (exited != null) exited.Dispose(); }
+}
+
+public static class Chords {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int command);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+
+  // Real key input to whichever window is in the foreground: the keys go down in order and come up in reverse, as a person's chord does.
+  public static void Chord(params byte[] keys) {
+    for (int i = 0; i < keys.Length; i++) keybd_event(keys[i], 0, 0, UIntPtr.Zero);
+    for (int i = keys.Length - 1; i >= 0; i--) keybd_event(keys[i], 0, 2, UIntPtr.Zero);
+  }
+}
+'@
+$VK = @{ Ctrl = 0x11; Alt = 0x12; W = 0x57; R = 0x52; F4 = 0x73; F5 = 0x74; Comma = 0xBC; Escape = 0x1B }
+$uiaScript = Join-Path $PSScriptRoot 'test-windows-app-uia.ps1'
+
+function Read-Uia([int]$ProcessId, [string]$Mode) {
+  $json = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uiaScript -ProcessId $ProcessId "-$Mode"
+  if ($LASTEXITCODE -ne 0) { throw "the UI Automation read ($Mode) of process $ProcessId failed." }
+  return ($json | ConvertFrom-Json)
+}
+
+# A second launch: it ends once the running app has answered (served the request, or refused it), which is after the window was shown.
+function Start-Launch([string[]]$Arguments) {
+  # Start-Process refuses an empty argument list.
+  if ($Arguments.Count -eq 0) { return Start-Process -FilePath $exe -PassThru }
+  return Start-Process -FilePath $exe -ArgumentList $Arguments -PassThru
+}
+
+function Wait-Exit($Launch, [string]$What) {
+  if (-not $Launch.WaitForExit(20000)) {
+    # A launch that cannot finish says why in a message box and waits for it to be closed: name the message in the failure.
+    $why = try { (Read-Uia $Launch.Id 'Dialog').text } catch { "no message box ($($_.Exception.Message))" }
+    $crash = Join-Path $env:LOCALAPPDATA 'AgentQueue\app\crash.log'
+    if (Test-Path $crash) { $why += "; crash.log: $(Get-Content -Raw $crash)" }
+    if (-not $Launch.HasExited) { Stop-Process -Id $Launch.Id -Force }
+    throw "$What did not end within 20 seconds: $why"
+  }
+  return $Launch.ExitCode
+}
+
+# A refused launch says why in a message box and ends once it is closed: read it as the person sees it.
+function Invoke-RefusedLaunch([string[]]$Arguments, [string]$Expect, [int]$Status = 2) {
+  $launch = Start-Launch $Arguments
+  $box = Read-Uia $launch.Id 'Dialog'
+  Write-Host "refused launch ($($Arguments -join ' ')): $($box | ConvertTo-Json -Compress)"
+  if ($box.text -notlike "*$Expect*") { throw "the launcher's message box says '$($box.text)', expected it to contain '$Expect'." }
+  $code = Wait-Exit $launch "the refused launch ($($Arguments -join ' '))"
+  if ($code -ne $Status) { throw "the refused launch ($($Arguments -join ' ')) ended with $code, expected $Status." }
+}
+
+function Open-LaunchPipe {
+  $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', "AgentQueue.Launch.$sid", [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::CurrentUserOnly)
+  $pipe.Connect(10000)
+  return $pipe
+}
+
+# The request the launcher sends, sent by hand over the user's own pipe: what a hostile or mistaken client could send the running app.
+function Send-Request([string]$Wire) {
+  $pipe = Open-LaunchPipe
+  try {
+    # A request ends at a blank line; the app ends its answer by closing the pipe.
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Wire + "`n`n")
+    # Bounded: a request the app does not take or answer fails here instead of holding the job (the app closes the pipe itself after 5 seconds).
+    if (-not $pipe.WriteAsync($bytes, 0, $bytes.Length).Wait(20000)) { throw 'the running app did not take the request within 20 seconds.' }
+    $answer = New-Object System.IO.MemoryStream
+    if (-not $pipe.CopyToAsync($answer).Wait(20000)) { throw 'the running app did not answer the request within 20 seconds.' }
+    return [System.Text.Encoding]::UTF8.GetString($answer.ToArray())
+  } finally { $pipe.Dispose() }
+}
+
+# A launch that sees a running app sends its request and the app shows the window in front. Each state the window can be in is tried: not shown yet
+# (the app started with --background), hidden in the notification area by Ctrl+W and by Alt+F4, minimized, and open on another page. The keys are real
+# key input into the foreground window; every command the app runs is written to --command-log, and the wait is on that file.
+function Invoke-InstanceCase {
+  $name = 'single-instance'
+  $report = Join-Path $Output "$name.json"
+  $log = Join-Path $Output "$name-commands.log"
+  $probe = Join-Path $Output "$name-probe.txt"
+  Remove-Item -ErrorAction SilentlyContinue $report, $log, $probe
+  $process = $null
+  $reports = New-Object FileWaiter $report
+  $commands = New-Object FileWaiter $log
+  $state = @{ Logged = 0 }
+  # Waits for the next command the app records and checks that it is this one.
+  function Wait-Command([string]$Id) {
+    $state.Logged++
+    $lines = $commands.WaitForLines($state.Logged, 30, "${name}: the command '$Id'")
+    if ($lines[$state.Logged - 1].Trim() -ne $Id) { throw "${name}: the app ran '$($lines[$state.Logged - 1].Trim())', expected '$Id' (log: $($lines -join ', '))." }
+  }
+  function Assert-InFront([string]$Step) {
+    $process.Refresh()
+    $window = $process.MainWindowHandle
+    if ($window -eq 0 -or -not [Chords]::IsWindowVisible($window)) { throw "${name}: $Step - the window is not on screen." }
+    if ([Chords]::IsIconic($window)) { throw "${name}: $Step - the window is minimized." }
+    if ([Chords]::GetForegroundWindow() -ne $window) { throw "${name}: $Step - the window is on screen but not in the foreground." }
+  }
+  function Assert-Page([string]$Page, [string]$Step) {
+    $selected = @(Read-Uia $process.Id 'Selected')
+    if ($selected -notcontains $Page) { throw "${name}: $Step - the window is on '$($selected -join ', ')', expected '$Page'." }
+  }
+  try {
+    # The app starts as a sign-in launch does: no window, only the notification-area icon.
+    $process = Start-Process -FilePath $exe -ArgumentList @('--background', '--status-fixture', $windowsShifted, '--smoke-report', $report, '--fixed-now', $windowsNow, '--culture', 'en-US', '--command-log', $log) -PassThru
+    $reports.Watch($process)
+    [void]$reports.WaitForLines(1, 90, "${name}: the app's report")
+    $result = (Get-Content -Raw $report) | ConvertFrom-Json
     Write-Host "$name report: $(Get-Content -Raw $report)"
     if (-not [bool]$result.trayIconAdded) { throw "${name}: the notification-area icon is not there." }
     if ([bool]$result.windowShown) { throw "${name}: a sign-in launch showed the window." }
     if ([bool]$result.overflowHintShown) { throw "${name}: a sign-in launch showed the first-run hint." }
     $process.Refresh()
     if ($process.MainWindowHandle -ne 0) { throw "${name}: the app has a visible window after a sign-in launch." }
-    $second = Start-Process -FilePath $exe -ArgumentList @('--background') -PassThru
-    if (-not $second.WaitForExit(30000)) { Stop-Process -Id $second.Id -Force; throw "${name}: a second sign-in launch did not end: it tried to ask the running app for its window and could not write the request." }
-    # The only way a second launch wakes the running app is the request file, which is held: a launch that tried to write it would still be in its message box.
-    if ($second.ExitCode -ne 0) { throw "${name}: a second sign-in launch ended with $($second.ExitCode); it must not ask the running app for its window." }
+
+    # A second sign-in launch asks for nothing: it ends at once and wakes nothing.
+    $second = Start-Launch @('--background')
+    $code = Wait-Exit $second 'a second sign-in launch'
+    if ($code -ne 0) { throw "${name}: a second sign-in launch ended with $code; it must ask for nothing." }
     $process.Refresh()
     if ($process.MainWindowHandle -ne 0) { throw "${name}: a second sign-in launch woke the window." }
-    $held.Dispose()
-    $held = $null
-    Remove-Item $requestPath
-    $third = Start-Process -FilePath $exe -PassThru
-    if (-not $third.WaitForExit(30000)) { Stop-Process -Id $third.Id -Force; throw "${name}: a plain second launch did not end." }
-    Wait-Until { $process.Refresh(); $process.MainWindowHandle -ne 0 } 30 "${name}: a plain second launch did not open the window."
-    Write-Host 'A sign-in launch showed no window; a second sign-in launch left it alone; a plain launch opened it.'
+
+    # A plain second launch shows the window, in front, with no window open yet.
+    $code = Wait-Exit (Start-Launch @()) 'a plain second launch'
+    if ($code -ne 0) { throw "${name}: a plain second launch ended with $code." }
+    Assert-InFront 'after a plain second launch (nothing shown yet)'
+    $window = $process.MainWindowHandle
+    Assert-Page 'Queue' 'after a plain second launch'
+
+    # A page asked for by a launch, with the window open: the window goes to it and stays in front.
+    $code = Wait-Exit (Start-Launch @('--page', 'Scheduling')) 'a launch for the Scheduling page'
+    if ($code -ne 0) { throw "${name}: a launch for a page ended with $code." }
+    Assert-InFront 'after --page Scheduling'
+    Assert-Page 'Scheduling' 'after --page Scheduling'
+
+    # A client that connects and says nothing keeps a pipe instance for itself: the launches that follow are served by another one, at once, and the
+    # app is not stopped by the one that is held.
+    $idle = Open-LaunchPipe
+    try {
+      $code = Wait-Exit (Start-Launch @('--open-window')) 'a launch while another client holds a pipe instance open'
+      if ($code -ne 0) { throw "${name}: a launch while another client holds a pipe instance open ended with $code." }
+      Assert-InFront 'after a launch while another client held a pipe instance open'
+      if ((Send-Request "v1`n--page`nScheduling") -notlike 'Served*') { throw "${name}: a request was not served while another client held a pipe instance open." }
+    } finally { $idle.Dispose() }
+    if ($process.HasExited) { throw "${name}: the app ended while a client held a pipe instance." }
+
+    # Settings (Ctrl+,) keeps the Settings page the window is on; from any other page it opens General.
+    [Chords]::Chord($VK.Ctrl, $VK.Comma); Wait-Command 'settings'
+    Assert-Page 'Scheduling' 'after Ctrl+, on a Settings page'
+    $code = Wait-Exit (Start-Launch @('--page', 'Queue')) 'a launch for the Queue page'
+    if ($code -ne 0) { throw "${name}: a launch for the Queue page ended with $code." }
+    Assert-InFront 'after --page Queue'
+    Assert-Page 'Queue' 'after --page Queue'
+    # Refresh: Ctrl+R and F5, and what a screen reader is told about its key.
+    [Chords]::Chord($VK.Ctrl, $VK.R); Wait-Command 'refresh'
+    [Chords]::Chord($VK.F5); Wait-Command 'refresh'
+    $buttons = @(Read-Uia $process.Id 'Accelerators')
+    $refresh = @($buttons | Where-Object { $_.name -eq 'Refresh the queue' })
+    if ($refresh.Count -ne 1 -or $refresh[0].acceleratorKey -ne 'Control+R') { throw "${name}: the Queue page's Refresh button reports accelerator key '$(@($refresh | ForEach-Object { $_.acceleratorKey }) -join ', ')', expected Control+R. Buttons: $($buttons | ConvertTo-Json -Compress)" }
+    [Chords]::Chord($VK.Ctrl, $VK.Comma); Wait-Command 'settings'
+    Assert-Page 'General' 'after Ctrl+, on the Queue page'
+
+    # Ctrl+W hides the window and stops nothing; a launch shows it again, in front.
+    [Chords]::Chord($VK.Ctrl, $VK.W); Wait-Command 'close'
+    $process.Refresh()
+    if ($process.HasExited) { throw "${name}: Ctrl+W stopped the app." }
+    if ([Chords]::IsWindowVisible($window)) { throw "${name}: Ctrl+W left the window on screen." }
+    $code = Wait-Exit (Start-Launch @()) 'a launch while the window is hidden'
+    if ($code -ne 0) { throw "${name}: a launch while the window is hidden ended with $code." }
+    Assert-InFront 'after a launch while the window was hidden by Ctrl+W'
+    Assert-Page 'General' 'after the window came back'
+
+    # Alt+F4 is the same: the window goes to the notification area, and --open-window brings it back.
+    [Chords]::Chord($VK.Alt, $VK.F4); Wait-Command 'close'
+    $process.Refresh()
+    if ($process.HasExited) { throw "${name}: Alt+F4 stopped the app." }
+    if ([Chords]::IsWindowVisible($window)) { throw "${name}: Alt+F4 left the window on screen." }
+    $code = Wait-Exit (Start-Launch @('--open-window')) 'a launch with --open-window while the window is hidden'
+    if ($code -ne 0) { throw "${name}: --open-window ended with $code." }
+    Assert-InFront 'after --open-window while the window was hidden by Alt+F4'
+
+    # A minimized window comes back restored and in front.
+    [void][Chords]::ShowWindow($window, 6)
+    if (-not [Chords]::IsIconic($window)) { throw "${name}: the window did not minimize." }
+    $code = Wait-Exit (Start-Launch @()) 'a launch while the window is minimized'
+    if ($code -ne 0) { throw "${name}: a launch while the window is minimized ended with $code." }
+    Assert-InFront 'after a launch while the window was minimized'
+
+    # A sign-in launch that names a page is served, with the window hidden or not.
+    [Chords]::Chord($VK.Ctrl, $VK.W); Wait-Command 'close'
+    $code = Wait-Exit (Start-Launch @('--background', '--page', 'System')) 'a sign-in launch that names a page'
+    if ($code -ne 0) { throw "${name}: a sign-in launch that names a page ended with $code." }
+    Assert-InFront 'after --background --page System'
+    Assert-Page 'System' 'after --background --page System'
+
+    # What a launch cannot ask for: a fixture, a capture, a proof or an unknown page is refused with a message the launcher shows, and the running
+    # app reads and writes nothing for it.
+    Invoke-RefusedLaunch @('--status-fixture', $windowsShifted, '--smoke-report', $probe) '--status-fixture is not an option'
+    Invoke-RefusedLaunch @('--page', 'Queue', '--smoke-report', $probe) '--smoke-report is not an option'
+    Invoke-RefusedLaunch @('--page', 'nowhere') 'is not a page: Queue, Learning, System'
+    Invoke-RefusedLaunch @('--setup', '--page', 'Queue') 'different windows'
+    if (Test-Path $probe) { throw "${name}: a refused launch made the running app write $probe." }
+    # And what the launcher would have stopped, sent straight to the app: it refuses it in its own words and does nothing.
+    foreach ($hostile in @("--smoke-report`n$probe", "v1`n--smoke-report`n$probe", "v1`n--status-fixture`n$windowsShifted", "v1`n--page`nQueue`n--smoke-report`n$probe", "v1`n--command-log`n$probe", ('v1' + "`n--page`n" + ('x' * 600)))) {
+      $reply = Send-Request $hostile
+      Write-Host "forwarded '$($hostile -replace "`n", ' ')': $reply"
+      if ($reply -notlike 'Refused*The running app refused this launch: *') { throw "${name}: the running app answered '$reply' to a forwarded '$($hostile.Substring(0, [Math]::Min(40, $hostile.Length)))', expected a refusal." }
+    }
+    if (Test-Path $probe) { throw "${name}: a forwarded request made the running app write $probe." }
+    if ((Send-Request "v1`n--page`nLearning") -notlike 'Served*') { throw "${name}: a forwarded --page Learning was not served." }
+    Assert-InFront 'after a forwarded --page Learning'
+    Assert-Page 'Learning' 'after a forwarded --page Learning'
+    if ($process.HasExited) { throw "${name}: the app ended during the launches." }
+    Write-Host 'Single instance: every state forwards its request and shows the window in front; Ctrl+W, Alt+F4, Ctrl+, Ctrl+R and F5 each did what they name; refused launches and forwarded options did nothing.'
   } catch {
     Save-Screen $name
     throw
   } finally {
-    if ($null -ne $held) { $held.Dispose() }
-    Remove-Item -ErrorAction SilentlyContinue $requestPath
+    $reports.Dispose()
+    $commands.Dispose()
     if ($null -ne $process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
   }
 }
-Invoke-BackgroundCase
+Invoke-InstanceCase
+
+# Escape closes a job's detail, as Done does: the key is real input into the window.
+function Invoke-DoneKeyCase {
+  $name = 'detail-escape'
+  $report = Join-Path $Output "$name.json"
+  $log = Join-Path $Output "$name-commands.log"
+  Remove-Item -ErrorAction SilentlyContinue $report, $log
+  $reports = New-Object FileWaiter $report
+  $commands = New-Object FileWaiter $log
+  $process = $null
+  try {
+    $process = Start-Process -FilePath $exe -ArgumentList @('--status-fixture', $fixture, '--smoke-report', $report, '--fixed-now', $fixedNow, '--culture', 'en-US', '--command-log', $log, '--open-job', '101') -PassThru
+    $reports.Watch($process)
+    [void]$reports.WaitForLines(1, 90, "${name}: the app's report")
+    $process.Refresh()
+    if ($process.MainWindowHandle -eq 0) { throw "${name}: the app has no main window." }
+    [void][Native]::SetForegroundWindow($process.MainWindowHandle)
+    if ([Chords]::GetForegroundWindow() -ne $process.MainWindowHandle) { throw "${name}: the window is not in the foreground, so a key would not reach it." }
+    [Chords]::Chord($VK.Escape)
+    $lines = $commands.WaitForLines(1, 30, "${name}: Done")
+    if ($lines[0].Trim() -ne 'done') { throw "${name}: Escape ran '$($lines[0].Trim())', expected 'done'." }
+    Write-Host 'Escape closed the open detail.'
+  } catch {
+    Save-Screen $name
+    throw
+  } finally {
+    $reports.Dispose()
+    $commands.Dispose()
+    if ($null -ne $process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
+  }
+}
+Invoke-DoneKeyCase
 
 foreach ($theme in 'light', 'dark') {
   Invoke-Case "queue-$theme" @('--theme', $theme, '--revisit') $false $true
@@ -565,18 +957,31 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "job-detail-narrow-$theme" @('--theme', $theme, '--open-job', '101', '--window-width', '700') $false
   # The System page over the status Go writes for a Windows host, with the page's proof; narrow, where the cards keep the window's width; and the
   # Queue page with the host meters and the scheduler's notes beside the status.
-  Invoke-Case "system-$theme" @('--theme', $theme, '--page', 'system', '--advice-fixture', $advice, '--prove-system') $false $false '' $false $false 'system' $windowsShifted $windowsNow 4 0
-  Invoke-Case "system-narrow-$theme" @('--theme', $theme, '--page', 'system', '--advice-fixture', $advice, '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "system-$theme" @('--theme', $theme, '--page', 'System', '--advice-fixture', $advice, '--prove-system') $false $false '' $false $false 'system' $windowsShifted $windowsNow 4 0
+  Invoke-Case "system-narrow-$theme" @('--theme', $theme, '--page', 'System', '--advice-fixture', $advice, '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
   Invoke-Case "queue-meters-$theme" @('--theme', $theme) $false $false '' $false $false 'meters' $windowsShifted $windowsNow 4 4
   # Settings > Scheduling over the status Go writes for a Windows host and the headroom Go writes: as it opens, with its proof (which leaves a refused value on
   # the page), and narrow. Settings > General in each state the registry can be in (the notice and the switch differ in each).
-  Invoke-Case "scheduling-$theme" @('--theme', $theme, '--page', 'scheduling', '--settings-fixture', $settings) $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
-  Invoke-Case "scheduling-refused-$theme" @('--theme', $theme, '--page', 'scheduling', '--settings-fixture', $settings, '--prove-scheduling') $false $false '' $false $false 'scheduling' $windowsShifted $windowsNow 4 0
-  Invoke-Case "scheduling-narrow-$theme" @('--theme', $theme, '--page', 'scheduling', '--settings-fixture', $settings, '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
-  Invoke-Case "general-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'notRegistered', '--prove-general') $false $false '' $false $false 'general' $windowsShifted $windowsNow 4 0
-  Invoke-Case "general-on-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'enabled') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'on'; enabled = 'yes'; button = 'hidden'; state = 'Agent Queue opens when you sign in.' }
-  Invoke-Case "general-turned-off-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'turnedOff') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'off'; enabled = 'no'; button = 'shown'; state = 'Agent Queue is turned off in Startup apps, so it does not open when you sign in. Turn it on there; this switch does not undo that choice.' }
-  Invoke-Case "general-not-installed-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'notInstalled') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'off'; enabled = 'no'; button = 'hidden'; state = 'This copy of Agent Queue cannot be a sign-in item. Open the installed app to change it.' }
+  Invoke-Case "scheduling-$theme" @('--theme', $theme, '--page', 'Scheduling', '--settings-fixture', $settings) $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "scheduling-refused-$theme" @('--theme', $theme, '--page', 'Scheduling', '--settings-fixture', $settings, '--prove-scheduling') $false $false '' $false $false 'scheduling' $windowsShifted $windowsNow 4 0
+  Invoke-Case "scheduling-narrow-$theme" @('--theme', $theme, '--page', 'Scheduling', '--settings-fixture', $settings, '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "general-$theme" @('--theme', $theme, '--page', 'General', '--login-fixture', 'notRegistered', '--prove-general') $false $false '' $false $false 'general' $windowsShifted $windowsNow 4 0
+  Invoke-Case "general-on-$theme" @('--theme', $theme, '--page', 'General', '--login-fixture', 'enabled') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'on'; enabled = 'yes'; button = 'hidden'; state = 'Agent Queue opens when you sign in.' }
+  Invoke-Case "general-turned-off-$theme" @('--theme', $theme, '--page', 'General', '--login-fixture', 'turnedOff') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'off'; enabled = 'no'; button = 'shown'; state = 'Agent Queue is turned off in Startup apps, so it does not open when you sign in. Turn it on there; this switch does not undo that choice.' }
+  Invoke-Case "general-not-installed-$theme" @('--theme', $theme, '--page', 'General', '--login-fixture', 'notInstalled') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'off'; enabled = 'no'; button = 'hidden'; state = 'This copy of Agent Queue cannot be a sign-in item. Open the installed app to change it.' }
+  # Settings > Agents over the answers Go writes: as it opens (every agent, its state word, its file and Go's reason), with a runner registry Go cannot load, narrow,
+  # with the page's proof (which leaves a refused change on the page), and driven by real key presses.
+  Invoke-Case "agents-before-$theme" @('--theme', $theme, '--page', 'Agents', '--debug-placeholder') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "agents-before-narrow-$theme" @('--theme', $theme, '--page', 'Agents', '--debug-placeholder', '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "agents-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agents) $false $false '' $false $false 'agent-rows' $windowsShifted $windowsNow 4 0 @{} $agents
+  Invoke-Case "agents-registry-error-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agentsError) $false $false '' $false $false 'agent-rows' $windowsShifted $windowsNow 4 0 @{} $agentsError
+  Invoke-Case "agents-narrow-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agents, '--window-width', '700') $false $false '' $false $false 'agent-rows' $windowsShifted $windowsNow 4 0 @{} $agents
+  # (Start-Process joins its arguments with spaces, so a sentence is passed in quotes.)
+  # The first read fails with Go's sentence, as it does on every Windows machine until Go's Windows agents command exists (the sentence is the stub's, as it prints it).
+  Invoke-Case "agents-unavailable-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-unavailable', "`"$goStub`"") $false $false '' $false $false 'agents-unavailable' $windowsShifted $windowsNow 4 0 @{} $goStub
+  Invoke-Case "agents-refused-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agents, '--prove-agents') $false $false '' $false $false 'agents' $windowsShifted $windowsNow 4 0
+  Invoke-Case "agents-input-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agents, '--agents-journal', '--agents-hold') $false $false '' $false $false 'agents-input' $windowsShifted $windowsNow 4 0 @{} $agents
+  Invoke-Case "agents-input-refused-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agents, '--agents-journal', '--agents-refuse', '"The controller refused the change."') $false $false '' $false $false 'agents-input-refused' $windowsShifted $windowsNow 4 0 @{} $agents
   # The Queue page with Go's advice hint beside the limit (the advice is about a limit of 2, so the recorded queue has that limit here).
   Invoke-Case "queue-hint-$theme" @('--theme', $theme, '--advice-fixture', $advice) $false $false '' $false $false 'hint' $windowsLimit2 $windowsNow 4 4
   # The helpers' startup, as the window shows it while they come up and when they cannot start.

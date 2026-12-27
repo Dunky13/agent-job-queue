@@ -31,12 +31,31 @@ public static class StrictJson
     {
         try
         {
+            // The deserializer does not apply nullable annotations to the elements of a list, so a null in one would reach the shell as a null object.
+            using (var document = JsonDocument.Parse(json)) RejectNullElements(document.RootElement, what);
             return JsonSerializer.Deserialize<T>(json, Options)
                 ?? throw new ContractException($"The {what} was empty.");
         }
         catch (JsonException error)
         {
             throw new ContractException($"The {what} does not match the queue contract: {error.Message}", error);
+        }
+    }
+
+    private static void RejectNullElements(JsonElement element, string what)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.Null) throw new ContractException($"The {what} does not match the queue contract: a list holds a null.");
+                    RejectNullElements(item, what);
+                }
+                break;
+            case JsonValueKind.Object:
+                foreach (var member in element.EnumerateObject()) RejectNullElements(member.Value, what);
+                break;
         }
     }
 }

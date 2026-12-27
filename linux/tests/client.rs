@@ -47,6 +47,26 @@ const SCRIPTS: &[(&str, &str)] = &[
         "refused",
         "echo 'cpu must be a whole percent from 5 to 50' >&2\nexit 1",
     ),
+    (
+        "agents",
+        concat!(
+            "[ \"$*\" = \"agents status --json\" ] || exit 9\ncat '",
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/tests/fixtures/agents-status-linux.json'"
+        ),
+    ),
+    (
+        "agents-install",
+        concat!(
+            "[ \"$*\" = \"agents install --runner claude --json\" ] || exit 9\ncat '",
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/tests/fixtures/agents-status-linux.json'"
+        ),
+    ),
+    (
+        "agents-refused",
+        "echo 'Agent integration: Another agent integration update is running; try again when it finishes' >&2\nexit 1",
+    ),
     ("fail", "echo 'queue is closed' >&2\nexit 3"),
     (
         "structured",
@@ -202,4 +222,41 @@ fn the_headroom_is_read_and_saved_through_settings() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn the_agents_are_read_and_changed_through_the_macs_commands() {
+    let status = controller("agents").agents_status().unwrap();
+    assert_eq!(
+        status
+            .runners
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        ["codex", "claude", "gemini"]
+    );
+    // The argv is the Mac's: `agents install --runner ID --json`, and the answer is the status after the change.
+    assert_eq!(
+        controller("agents-install")
+            .agents_change("install", "claude")
+            .unwrap()
+            .runners
+            .len(),
+        3
+    );
+    // A command that does not match the stand-in's script exits 9: the argv really is what it expects.
+    assert!(controller("agents-install").agents_status().is_err());
+    // What Go refuses is shown in Go's words, as the Mac shows them.
+    match controller("agents-refused").agents_change("install", "codex") {
+        Err(ClientError::Failed(text)) => assert_eq!(
+            text,
+            "Agent integration: Another agent integration update is running; try again when it finishes"
+        ),
+        other => panic!("{other:?}"),
+    }
+    // An answer this app does not understand is a contract error, not an empty list.
+    assert!(matches!(
+        controller("contract").agents_status(),
+        Err(ClientError::Contract(_))
+    ));
 }

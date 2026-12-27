@@ -16,6 +16,10 @@ description: |-
 vendor: Agent Queue
 homepage: https://dunky13.github.io/agent-job-queue/
 license: MIT
+# The accessibility bus. Without it GTK has no screen reader to talk to, so nothing announces a change; the app guards its own
+# announcements (linux/src/system.rs `announce`) and works without it, so it is a recommendation, not a dependency.
+recommends:
+  - at-spi2-core
 contents:
   - src: ./tree
     dst: /

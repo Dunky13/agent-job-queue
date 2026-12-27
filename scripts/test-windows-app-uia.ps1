@@ -1,17 +1,74 @@
 # Reads the running app's Queue page the way a screen reader does, through UI Automation, and prints what it
 # finds as JSON: each List with its name and the ListItems inside it, with their names and their place in the set.
 # Run with Windows PowerShell (powershell.exe), whose .NET Framework ships the UI Automation client.
-param([Parameter(Mandatory)][int]$ProcessId, [switch]$Meters, [switch]$Controls)
+param([Parameter(Mandatory)][int]$ProcessId, [switch]$Meters, [switch]$Controls, [switch]$Dialog, [switch]$Selected, [switch]$Accelerators, [string]$Focus = '')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $automation = [System.Windows.Automation.AutomationElement]
+if ($Dialog) {
+  # A message box of that process (a launch that was refused says why in one): waits for it to open, on UI Automation's window-opened event,
+  # prints its title and text, and presses OK, which ends the launch.
+  Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase -TypeDefinition @'
+using System;
+using System.Threading;
+using System.Windows.Automation;
+public static class DialogWaiter {
+  public static AutomationElement Wait(int processId, int seconds) {
+    Condition condition = new AndCondition(
+      new PropertyCondition(AutomationElement.ProcessIdProperty, processId),
+      new PropertyCondition(AutomationElement.ClassNameProperty, "#32770"));
+    ManualResetEvent opened = new ManualResetEvent(false);
+    AutomationEventHandler handler = delegate(object sender, AutomationEventArgs args) { opened.Set(); };
+    Automation.AddAutomationEventHandler(WindowPattern.WindowOpenedEvent, AutomationElement.RootElement, TreeScope.Children, handler);
+    try {
+      DateTime deadline = DateTime.UtcNow.AddSeconds(seconds);
+      while (true) {
+        AutomationElement found = AutomationElement.RootElement.FindFirst(TreeScope.Children, condition);
+        if (found != null) return found;
+        double left = (deadline - DateTime.UtcNow).TotalMilliseconds;
+        if (left <= 0) throw new TimeoutException("no message box opened within " + seconds + " seconds");
+        opened.WaitOne((int)left); // the handler is registered before the first look, so a window that opened since is not missed
+        opened.Reset();
+      }
+    } finally { Automation.RemoveAutomationEventHandler(WindowPattern.WindowOpenedEvent, AutomationElement.RootElement, handler); }
+  }
+}
+'@
+  $box = [DialogWaiter]::Wait($ProcessId, 30)
+  $text = foreach ($label in $box.FindAll('Descendants', (New-Object System.Windows.Automation.PropertyCondition($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)))) { $label.Current.Name }
+  $caption = $box.Current.Name
+  $ok = $box.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)))
+  $ok.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  ConvertTo-Json -Compress -InputObject ([pscustomobject]@{ title = $caption; text = (@($text) -join "`n") })
+  exit 0
+}
 $window = $automation::FromHandle((Get-Process -Id $ProcessId).MainWindowHandle)
+if ($Selected) {
+  # The sidebar's selected page and whatever else is selected, by name: the page a request or a command put the window on.
+  $chosen = $window.FindAll('Descendants', (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty, $true)))
+  ConvertTo-Json -Compress -InputObject @(foreach ($element in $chosen) { $element.Current.Name })
+  exit 0
+}
+if ($Accelerators) {
+  # What a screen reader is told about the keys of each button: its name and its accelerator key.
+  $button = New-Object System.Windows.Automation.PropertyCondition($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+  ConvertTo-Json -Compress -InputObject @(foreach ($element in $window.FindAll('Descendants', $button)) { [pscustomobject]@{ name = $element.Current.Name; acceleratorKey = $element.Current.AcceleratorKey } })
+  exit 0
+}
 function Find-All($scope, $element, $type) {
   $element.FindAll($scope, (New-Object System.Windows.Automation.PropertyCondition($automation::ControlTypeProperty, $type)))
 }
 # PositionInSet and SizeOfSet have no managed constants; these are UIA_PositionInSetPropertyId and UIA_SizeOfSetPropertyId.
 $position = [System.Windows.Automation.AutomationProperty]::LookupById(30152)
 $size = [System.Windows.Automation.AutomationProperty]::LookupById(30153)
+if ($Focus) {
+  # Puts the keyboard on the named control, as Tab or a screen reader's cursor does, so a real key press that follows reaches it.
+  $target = $window.FindAll('Descendants', [System.Windows.Automation.Automation]::ControlViewCondition) | Where-Object { $_.Current.Name -eq $Focus -and $_.Current.IsKeyboardFocusable } | Select-Object -First 1
+  if ($null -eq $target) { throw "UI Automation has no keyboard-focusable control named '$Focus'." }
+  $target.SetFocus()
+  ConvertTo-Json -Compress -InputObject ([pscustomobject]@{ name = $Focus; focused = $target.Current.HasKeyboardFocus })
+  exit 0
+}
 if ($Controls) {
   # The settings pages' controls as a screen reader meets them in the control view: menus, number boxes, the switch and buttons, each with its name, its
   # state and (where it has one) its toggle state, range or value, and its status, which says why its data is not valid. (The managed client has no
@@ -21,7 +78,7 @@ if ($Controls) {
     $type = $element.Current.ControlType.ProgrammaticName
     if ($type -notin 'ControlType.ComboBox', 'ControlType.Spinner', 'ControlType.Button', 'ControlType.Edit') { continue }
     $patterns = @($element.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName })
-    $info = [ordered]@{ name = $element.Current.Name; type = $type; enabled = $element.Current.IsEnabled; status = $element.Current.ItemStatus; toggle = $null; minimum = $null; maximum = $null; value = $null }
+    $info = [ordered]@{ name = $element.Current.Name; type = $type; enabled = $element.Current.IsEnabled; status = $element.Current.ItemStatus; help = $element.Current.HelpText; focused = $element.Current.HasKeyboardFocus; toggle = $null; minimum = $null; maximum = $null; value = $null }
     if ($patterns -contains 'TogglePatternIdentifiers.Pattern') { $info.toggle = $element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState.ToString() }
     if ($patterns -contains 'RangeValuePatternIdentifiers.Pattern') {
       $range = $element.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current

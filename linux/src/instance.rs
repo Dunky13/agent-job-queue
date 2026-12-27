@@ -41,6 +41,8 @@ pub struct Options {
     pub advice: Option<String>,
     pub settings: Option<String>,
     pub login: Option<String>,
+    /// The recorded answer of `agents status` the Agents page shows (a capture, a test).
+    pub agents: Option<String>,
     pub typed: Option<String>,
     pub page: Option<Page>,
     pub appearance: Option<String>,
@@ -49,6 +51,8 @@ pub struct Options {
     pub size: Option<(i32, i32)>,
     pub icon_theme: Option<String>,
     pub hide_page: bool,
+    /// Swaps the page for the placeholder the scaffold showed in its place (the "before" capture of a page).
+    pub placeholder: bool,
     pub probe: bool,
     /// A login launch (the autostart entry, `autostart.rs`) starts with no window: the tray, or a notification, says it runs.
     pub background: bool,
@@ -61,7 +65,7 @@ pub struct Options {
     pub shortcuts: bool,
 }
 
-pub const USAGE: &str = "Options: --background (no window at start), --setup (asks for the setup window; until it exists, the main window), --open-window (show the window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)";
+pub const USAGE: &str = "Options: --background (no window at start), --setup (asks for the setup window; until it exists, the main window), --open-window (show the window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --agents FILE (the recorded answer of `agents status` the Agents page shows), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)";
 
 impl Options {
     /// Reads a launch's arguments (without the program name). An option this app does not know, or one with no value, is an
@@ -99,6 +103,7 @@ impl Options {
                 ("--advice", Some(value)) => options.advice = Some(value),
                 ("--settings", Some(value)) => options.settings = Some(value),
                 ("--login", Some(value)) => options.login = Some(value),
+                ("--agents", Some(value)) => options.agents = Some(value),
                 ("--typed-headroom", Some(value)) => options.typed = Some(value),
                 ("--page", Some(value)) => {
                     options.page = Some(Page::all().find(|page| page.title() == value).ok_or_else(
@@ -115,6 +120,7 @@ impl Options {
                 ("--screenshot", Some(value)) => options.screenshot = Some(value),
                 ("--icon-theme", Some(value)) => options.icon_theme = Some(value),
                 ("--debug-hide-page", Some(_)) => options.hide_page = true,
+                ("--debug-placeholder", Some(_)) => options.placeholder = true,
                 ("--debug-probe", Some(_)) => options.probe = true,
                 ("--select", Some(value)) => options.select = value.parse::<i64>().ok(),
                 ("--size", Some(value)) => {
@@ -151,6 +157,7 @@ impl Options {
             || self.advice.is_some()
             || self.settings.is_some()
             || self.login.is_some()
+            || self.agents.is_some()
             || self.typed.is_some()
             || self.appearance.is_some()
             || self.screenshot.is_some()
@@ -158,6 +165,7 @@ impl Options {
             || self.size.is_some()
             || self.icon_theme.is_some()
             || self.hide_page
+            || self.placeholder
             || self.probe
             || self.log_requests
             || self.shortcuts
@@ -292,12 +300,14 @@ mod tests {
             &["--advice", "a.json"],
             &["--settings", "s.json"],
             &["--login", "on"],
+            &["--agents", "a.json"],
             &["--typed-headroom", "memory=5"],
             &["--appearance", "dark"],
             &["--select", "1"],
             &["--size", "1x1"],
             &["--icon-theme", "x"],
             &["--debug-hide-page", "y"],
+            &["--debug-placeholder", "y"],
             &["--debug-probe", "y"],
             &["--debug-requests"],
             &["--debug-shortcuts"],

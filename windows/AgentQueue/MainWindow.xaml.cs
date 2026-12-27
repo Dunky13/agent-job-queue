@@ -17,6 +17,7 @@ public sealed partial class MainWindow : Window
     private SystemPage? systemPage;
     private SchedulingPage? schedulingPage;
     private GeneralPage? generalPage;
+    private AgentsPage? agentsPage;
     private readonly LoginItem login;
 
     internal MainWindow(QueueMonitor monitor, StartupOptions options, LoginItem login)
@@ -58,7 +59,10 @@ public sealed partial class MainWindow : Window
         {
             if (args.WindowActivationState != WindowActivationState.Deactivated) generalPage?.Reactivated();
         };
-        // Closing the window never stops the queue or the app; Quit in the notification-area menu does.
+        // The commands that belong to the window (Refresh belongs to each page's button, Done to the detail), once each from the shared table.
+        Commands.Bind(Root, AppCommands.Settings, () => { ShowSettings(); return true; });
+        Commands.Bind(Root, AppCommands.Close, () => { HideToTray(); return true; });
+        // Closing the window (Ctrl+W, Alt+F4, the caption's X) never stops the queue or the app; Quit in the notification-area menu does.
         AppWindow.Closing += (_, closing) =>
         {
             closing.Cancel = true;
@@ -109,6 +113,17 @@ public sealed partial class MainWindow : Window
         Reveal();
     }
 
+    /// <summary>
+    /// Settings…: the Settings page the window is on, else General (the Mac's <c>show(.settings)</c>). The notification-area menu's Settings and
+    /// Ctrl+, are the same request.
+    /// </summary>
+    internal void ShowSettings()
+    {
+        var current = (Navigation.SelectedItem as NavigationViewItem)?.Tag as string;
+        ShowPage(AppDestination.All.Any(d => d.Id == current && d.InSettings) ? current! : "general");
+        Commands.Record(AppCommands.Settings); // after the page is up, so whoever waits on the record sees its effect
+    }
+
     private static NavigationViewItem Item(AppDestination page)
     {
         var item = new NavigationViewItem { Content = page.Title, Tag = page.Id, Icon = new FontIcon { Glyph = page.Glyph } };
@@ -121,14 +136,21 @@ public sealed partial class MainWindow : Window
     {
         AppWindow.Hide();
         monitor.WindowVisible = false;
+        Commands.Record(AppCommands.Close);
     }
 
-    /// <summary>Shows the window and brings it forward, as a second launch and the icon's Open do.</summary>
+    /// <summary>
+    /// Shows the window and brings it forward, as a second launch and the icon's Open do: from the notification area, from behind other windows
+    /// and from the taskbar (a minimized window is restored). A second launch has granted this process the foreground; where Windows still
+    /// refuses it, the taskbar button flashes, which is Windows' own answer to a window that may not take it.
+    /// </summary>
     internal void Reveal()
     {
         monitor.WindowVisible = true;
+        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized } minimized) minimized.Restore();
         AppWindow.Show();
         Activate();
+        _ = Tray.NativeMethods.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
     }
 
     /// <summary>Shows the first-run hint about the overflow area, once per user.</summary>
@@ -158,6 +180,9 @@ public sealed partial class MainWindow : Window
 
     internal bool SchedulingListening => schedulingPage?.IsListening ?? false;
 
+    /// <summary>Whether the Agents page, if it is the open one, has an outcome for its first read.</summary>
+    internal bool AgentsRead => agentsPage?.HasRead ?? options.DebugPlaceholder;
+
 #if TEST_HOOKS
     internal Task<SystemPage.SystemProof>? ProveSystemAsync() => systemPage?.ProveAsync();
 
@@ -166,6 +191,10 @@ public sealed partial class MainWindow : Window
     internal Task<PageProof>? ProveSchedulingAsync() => schedulingPage?.ProveAsync();
 
     internal Dictionary<string, string>? SchedulingShown() => schedulingPage?.Shown();
+
+    internal Task<PageProof>? ProveAgentsAsync() => agentsPage?.ProveAsync();
+
+    internal Dictionary<string, string>? AgentsShown() => agentsPage?.Shown();
 
     internal Task<PageProof>? ProveGeneralAsync() => generalPage?.ProveAsync();
 
@@ -293,10 +322,13 @@ public sealed partial class MainWindow : Window
         SetPaneForInspector(id == "queue" && queuePage?.InspectorIsOpen == true);
         UIElement view = id switch
         {
+            // The placeholder a page replaced, for a capture of the page as it was (the launch check's "before").
+            _ when options.DebugPlaceholder && id == options.Page => PageScaffold.Placeholder(page),
             "queue" => queuePage ??= NewQueuePage(),
             "system" => systemPage ??= new SystemPage(monitor, () => ShowPage("scheduling")),
             "scheduling" => schedulingPage ??= new SchedulingPage(monitor),
             "general" => generalPage ??= new GeneralPage(login, monitor.Backend.Desktop),
+            "agents" => agentsPage ??= new AgentsPage(monitor.Backend),
             _ => PageScaffold.Placeholder(page),
         };
         sender.Content = view;
