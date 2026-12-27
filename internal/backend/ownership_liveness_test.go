@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os/exec"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -230,5 +231,87 @@ func TestLinuxBootIdentityWording(t *testing.T) {
 		if err == nil || err.Error() != test.want {
 			t.Errorf("%s: %v, want %q", name, err, test.want)
 		}
+	}
+}
+
+// Right after a SIGKILL Darwin denies the probe while members are still leaving:
+// some are reaped-pending zombies, others are exiting and not yet listed as Z. The
+// verdict says "undecided", never "gone" and never "ours to signal".
+func TestGroupLivenessLeavingMembersAreUndecided(t *testing.T) {
+	fixture := groupProbeFixture{
+		probes:    []error{syscall.EPERM},
+		snapshots: [][]groupState{{{101, "same birth", "Z"}, {102, "same birth", "S"}}},
+	}
+	exists, e := fixture.run(t)
+	if exists || !errors.Is(e, errGroupLivenessUndecided) {
+		t.Fatalf("a group still leaving was not reported undecided: exists=%v error=%v", exists, e)
+	}
+}
+
+// Cleanup has just killed the group, so a verdict that is undecided only means it
+// is still leaving: the wait goes on and the group is then seen gone.
+func TestWaitGroupDepartureOutlastsUndecidedVerdicts(t *testing.T) {
+	verdicts := []error{errGroupLivenessUndecided, errGroupLivenessUndecided, nil}
+	calls := 0
+	e := waitGroupDeparture(42, 5*time.Second, func(pgid int) (bool, error) {
+		defer func() { calls++ }()
+		if pgid != 42 || calls >= len(verdicts) {
+			t.Fatalf("unexpected check %d of group %d", calls, pgid)
+		}
+		return false, verdicts[calls]
+	})
+	if e != nil || calls != len(verdicts) {
+		t.Fatalf("a departing group was not waited for: error=%v checks=%d", e, calls)
+	}
+}
+
+// A group that never settles keeps its lock, and any other failure ends the wait.
+func TestWaitGroupDepartureFailsClosed(t *testing.T) {
+	e := waitGroupDeparture(42, 250*time.Millisecond, func(int) (bool, error) { return false, errGroupLivenessUndecided })
+	if !errors.Is(e, errGroupLivenessUndecided) {
+		t.Fatalf("a group that stayed undecided was released: %v", e)
+	}
+	e = waitGroupDeparture(42, 250*time.Millisecond, func(int) (bool, error) { return true, nil })
+	if e != nil {
+		t.Fatalf("a group still present at the deadline is the release check's to refuse, not the wait's: %v", e)
+	}
+	failure := errors.New("listing failed")
+	calls := 0
+	e = waitGroupDeparture(42, 5*time.Second, func(int) (bool, error) { calls++; return false, failure })
+	if !errors.Is(e, failure) || calls != 1 {
+		t.Fatalf("another failure did not end the wait: error=%v checks=%d", e, calls)
+	}
+}
+
+// A group that is undecided and then present to the deadline is not released: the
+// wait ends cleanly and the release check refuses it, with the lease still held.
+func TestWaitGroupDepartureLeavesAPresentGroupToTheReleaseCheck(t *testing.T) {
+	g := testGate(t)
+	worker, pgid, _ := liveWorkerRunning(t, `while :; do sleep 1; done`)
+	m := marker(1)
+	for _, key := range []string{"pgid", "pid", "boot_uuid", "members"} {
+		m[key] = worker[key]
+	}
+	m["initial_members"] = worker["members"]
+	if ok, err := AcquireLease(g, m, 1); err != nil || !ok {
+		t.Fatalf("acquire %v %v", ok, err)
+	}
+	calls := 0
+	e := waitGroupDeparture(pgid, 250*time.Millisecond, func(int) (bool, error) {
+		defer func() { calls++ }()
+		if calls == 0 {
+			return false, errGroupLivenessUndecided
+		}
+		return true, nil
+	})
+	if e != nil || calls < 2 {
+		t.Fatalf("a present group ended the wait with an error, or the verdicts were not both seen: error=%v checks=%d", e, calls)
+	}
+	e = releaseCompletedLease(g, 1, m)
+	if e == nil || !strings.Contains(e.Error(), "remains; shared slot retained") {
+		t.Fatalf("a live group's lease was not retained: %v", e)
+	}
+	if held, err := ValidateMarker(g, 1); err != nil || held == nil {
+		t.Fatalf("the lease was released while its group lives: %v %v", held, err)
 	}
 }

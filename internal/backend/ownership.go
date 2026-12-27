@@ -185,8 +185,16 @@ func groupExistsWith(pgid int, probe func(int, syscall.Signal) error, snapshot f
 		// Keep the reason: on Windows it says descendants of an unreachable group may still run.
 		return false, fmt.Errorf("Cannot verify the owned process group; retaining its lock: %w", err)
 	}
-	return false, errors.New("Cannot verify the owned process group; retaining its lock")
+	return false, errGroupLivenessUndecided
 }
+
+// errGroupLivenessUndecided says the kernel denied the zero-signal probe and the
+// listing did not show a settled group of reaped zombies. Darwin denies the probe
+// while members are still leaving (exiting, or zombie and not yet reaped), and a
+// member of another user answers it the same way. Nothing reads it as gone and
+// nothing signals on it; a caller that has just signalled the group keeps waiting
+// for the departure and retains the lock if it does not complete.
+var errGroupLivenessUndecided = errors.New("Cannot verify the owned process group; retaining its lock")
 
 // A complete, nonempty snapshot containing only the same zombie identities
 // cannot gain live work while members are reaped. Empty or changed identities
@@ -689,19 +697,35 @@ func Cleanup(g *Gate, id int) error {
 			}
 			break
 		}
-		deadline := time.Now().Add(step.wait)
-		for time.Now().Before(deadline) {
-			exists, err := GroupExists(pgid)
-			if err != nil {
-				return err
-			}
-			if !exists {
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
+		if err := waitGroupDeparture(pgid, step.wait, GroupExists); err != nil {
+			return err
 		}
 	}
 	return releaseCompletedLease(g, id, marker)
+}
+
+// waitGroupDeparture polls a group that was just signalled until it is gone or
+// the wait ends. Right after the signal an undecided verdict usually means members
+// are still exiting. It can also be a foreign group (a reused pgid, a member that
+// changed user), so it is never acted on: the wait keeps polling and returns the
+// verdict if the window ends with it. Any other error ends the wait.
+func waitGroupDeparture(pgid int, wait time.Duration, exists func(int) (bool, error)) error {
+	var undecided error
+	for deadline := time.Now().Add(wait); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		present, err := exists(pgid)
+		if errors.Is(err, errGroupLivenessUndecided) {
+			undecided = err
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !present {
+			return nil
+		}
+		undecided = nil
+	}
+	return undecided
 }
 
 func releaseCompletedLease(g *Gate, id int, marker Object) error {
