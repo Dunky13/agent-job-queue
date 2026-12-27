@@ -770,28 +770,29 @@ func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t 
 	environment["AGENT_HEAVY_PROFILE"] = "adaptive-acceptance"
 	f.environment = envList(environment)
 	// One command for every run, so every run is the same workload variant: it works for a second, then holds until
-	// its own release file appears. A run is learned from only when the controller sampled it at least twice without a
+	// its own release file appears. Its token is a fresh file from mktemp, not the shell's process id, which Windows
+	// reuses within moments. A run is learned from only when the controller sampled it at least twice without a
 	// gap, so the test releases a job only after that has happened: how many ticks a job meets depends on how fast the
 	// host runs them, which the test must not.
 	releases := filepath.Join(f.root, "learn.release")
-	command := []string{testShell, "-c", `sleep 1; printf done > "$1.$$"; while [ ! -e "$2.$$" ]; do sleep .05; done`, "learn", prefix, releases}
+	command := []string{testShell, "-c", `sleep 1; m=$(mktemp "$1.XXXXXXXX"); while [ ! -e "$2.${m##*.}" ]; do sleep .05; done`, "learn", prefix, releases}
 	seen := map[string]bool{}
-	// nextStarted waits for the next job to reach its command and returns the process id its marker names.
-	nextStarted := func() (pid string) {
+	// nextStarted waits for the next job to reach its command and returns the token its marker names.
+	nextStarted := func() (id string) {
 		fixtureUntil(t, 60*time.Second, func() bool {
 			markers, _ := filepath.Glob(prefix + ".*")
 			for _, marker := range markers {
 				if !seen[marker] {
-					seen[marker], pid = true, strings.TrimPrefix(filepath.Base(marker), filepath.Base(prefix)+".")
+					seen[marker], id = true, strings.TrimPrefix(filepath.Base(marker), filepath.Base(prefix)+".")
 					return true
 				}
 			}
 			return false
 		})
-		return pid
+		return id
 	}
-	release := func(pid string) {
-		if e := os.WriteFile(releases+"."+pid, nil, 0600); e != nil {
+	release := func(id string) {
+		if e := os.WriteFile(releases+"."+id, nil, 0600); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -825,9 +826,9 @@ func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t 
 	// Fixed mode: each finished job adds a successful run.
 	for i := 1; i <= 5; i++ {
 		job := f.launch(command...)
-		pid := nextStarted()
+		id := nextStarted()
 		acceptanceWaitObserved(t, f, i)
-		release(pid)
+		release(id)
 		job.wait(t, 0)
 		want := i
 		fixtureUntil(t, 20*time.Second, func() bool { return len(runs()) >= want })
@@ -840,15 +841,15 @@ func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t 
 	}
 	// While a job waits behind a running one, fixed mode records the decision adaptive would make.
 	holder := f.launch(command...)
-	holderPID := nextStarted()
+	holderID := nextStarted()
 	waiting := f.launch(command...)
 	fixtureUntil(t, 20*time.Second, func() bool { return fixedDecisions() > 0 })
 	acceptanceWaitObserved(t, f, 6)
-	release(holderPID)
+	release(holderID)
 	holder.wait(t, 0)
-	waitingPID := nextStarted()
+	waitingID := nextStarted()
 	acceptanceWaitObserved(t, f, 7)
-	release(waitingPID)
+	release(waitingID)
 	waiting.wait(t, 0)
 	fixtureUntil(t, 20*time.Second, func() bool { return len(runs()) >= 7 })
 	// Adaptive: the history made in fixed mode lets the same job run above the limit at once.
@@ -856,10 +857,10 @@ func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t 
 	blocker := f.launch(command...)
 	extra := f.launch(command...)
 	// Both hold until released, so both markers appear only if they overlap.
-	blockerPID, extraPID := nextStarted(), nextStarted()
+	blockerID, extraID := nextStarted(), nextStarted()
 	acceptanceWaitObserved(t, f, 9)
-	release(blockerPID)
-	release(extraPID)
+	release(blockerID)
+	release(extraID)
 	blocker.wait(t, 0)
 	extra.wait(t, 0)
 	fixtureUntil(t, 20*time.Second, func() bool { return len(runs()) >= 9 })
@@ -877,12 +878,26 @@ func acceptanceWaitObserved(t *testing.T, f *daemonFixture, want int) {
 	t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
 	for acceptanceObservedRuns(f) < want {
+		if name := acceptanceCensoredRun(f); name != "" {
+			t.Fatalf("run %s was censored before it was sampled twice, so it cannot be learned from; the controller's record of each run:\n%s", name, acceptanceRunEvidence(f))
+		}
 		if time.Now().After(deadline) {
 			t.Fatalf("want %d runs sampled twice; the controller's record of each run:\n%s", want, acceptanceRunEvidence(f))
 		}
 		// A slow poll: each one reads every run record, on the host whose slow ticks this waits out.
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// acceptanceCensoredRun names a run the controller no longer counts as observed without a gap, or "".
+func acceptanceCensoredRun(f *daemonFixture) string {
+	paths, _ := filepath.Glob(filepath.Join(f.gate.State, "resource-runs", "*.json"))
+	for _, path := range paths {
+		if run, e := ReadPrivate(path); e == nil && run["complete"] == false {
+			return strings.TrimSuffix(filepath.Base(path), ".json")
+		}
+	}
+	return ""
 }
 
 func acceptanceObservedRuns(f *daemonFixture) (count int) {
