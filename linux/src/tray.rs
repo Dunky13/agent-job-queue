@@ -62,9 +62,9 @@ pub struct AgentTray {
     pub summary: Summary,
     /// Where the symbolic mark icons are, for a desktop that has no installed copy.
     icon_dir: String,
-    /// Told each time the desktop's StatusNotifierWatcher appears (`true`) or goes away (`false`).
+    /// Told each time a tray host appears (`true`: a StatusNotifierWatcher with a registered host) or goes away (`false`).
     host: async_channel::Sender<bool>,
-    /// The watcher is away right now (it was not there at the start, or it left).
+    /// There is no tray host right now (no watcher, or a watcher with no registered host, at the start or since).
     down: Arc<AtomicBool>,
 }
 
