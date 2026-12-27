@@ -13,8 +13,10 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/paths"
+	"github.com/Dunky13/agent-job-queue/internal/winproc"
 	"github.com/Dunky13/agent-job-queue/internal/winsec"
 	"golang.org/x/sys/windows"
 )
@@ -27,8 +29,6 @@ const (
 	openLock
 	openAppendLog
 )
-
-var errWindows = errors.New("process control is not supported on windows yet")
 
 // openPrivate opens path without following a reparse point; files it creates get an owner-only DACL.
 func openPrivate(path string, kind openKind) (*os.File, error) {
@@ -129,17 +129,150 @@ func defaultConfigDirectory(string) (string, error) {
 // platformEnvironment is the allowlisted helper environment; see winsec.Environment.
 func platformEnvironment() (map[string]string, error) { return winsec.Environment() }
 
-// shortcut: fail-closed stub, replace with Job Object membership in the Windows port
-func processGroupOf(pid int) (int, error) { return 0, errWindows }
+// A Windows process has no process group the kernel can signal as one. The group of a service child is a named Job Object
+// that the service creates and owns (winproc.StartGroup): it holds the child and everything the child starts, it is named by
+// the child's PID and creation time, and it ends with its owner. Every function below takes the creation time the caller
+// recorded with the PID and proves it before acting, so a PID that was recycled is never signalled: it reads as gone.
+//
+// Windows has no signal a process can catch except CTRL_BREAK, which reaches only a console the sender shares, and a service
+// child has none of its own (the queue worker gets a hidden console and a helper for its users' commands; the service's own
+// children do not warrant one). So SIGTERM, SIGINT and SIGHUP end the target at once, the way SIGKILL does. A stop that
+// can ask first does not send SIGTERM here (see termEndsAtOnce): the supervisor is asked by deactivating its generation,
+// which it polls and answers by cleaning up and exiting, and the stop waits for that before it forces anything. The
+// supervisor also stops in order when its lifeline closes (see supervisor). A child's own orderly shutdown is lost when
+// the supervisor ends it; that costs little, because service state is written by replacing private files.
 
-// shortcut: fail-closed stub, replace with TerminateProcess in the Windows port
-func signalProcess(pid int, signal syscall.Signal) error { return errWindows }
+// termEndsAtOnce is true where SIGTERM cannot be a request the target may answer: it ends the target at once.
+const termEndsAtOnce = true
 
-// shortcut: fail-closed stub, replace with TerminateJobObject in the Windows port
-func signalProcessGroup(pid int, signal syscall.Signal) error { return errWindows }
+// errUnsupportedSignal refuses a signal with no Windows meaning, so it is never sent as a stronger one.
+var errUnsupportedSignal = errors.New("this signal has no Windows equivalent")
 
-// shortcut: fail-closed stub, replace with a Job Object in the Windows port
-func ownProcessGroup(cmd *exec.Cmd) { cmd.Err = errWindows }
+// terminating is whether signal ends its target here: SIGKILL, and the signals a Unix service treats as a request to stop.
+func terminating(signal syscall.Signal) (bool, error) {
+	switch signal {
+	case 0:
+		return false, nil
+	case syscall.SIGTERM, syscall.SIGKILL, syscall.SIGINT, syscall.SIGHUP:
+		return true, nil
+	}
+	return false, fmt.Errorf("%w: %d", errUnsupportedSignal, int(signal))
+}
+
+// gone maps a process that is exited, or whose PID another process now holds, to the answer Unix gives for no such process.
+func gone(err error) error {
+	if errors.Is(err, winproc.ErrExited) || errors.Is(err, winproc.ErrReused) {
+		return syscall.ESRCH
+	}
+	return err
+}
+
+// openGroup opens the group the process pid with the recorded creation time leads, holding the leader so its PID stays its
+// own. A running process that leads no Job Object of its own is refused: it is not a group this service can signal.
+func openGroup(pid int, birth string) (*winproc.Worker, error) {
+	id := winproc.Identity{PID: pid, Birth: birth}
+	worker, err := winproc.VerifyService(id)
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+		// A group lives only while its owner holds it, and ends with it (kill on close). A leader that still runs with no
+		// group named may be one whose owner has just gone, and whose members the kernel is still ending, so give it the
+		// moment that takes, on its handle, before calling it a process that leads no group.
+		process, openErr := winproc.OpenIdentified(id, 0)
+		if openErr != nil {
+			return nil, gone(openErr)
+		}
+		defer process.Close()
+		if process.WaitExit(groupRundown) {
+			return nil, syscall.ESRCH
+		}
+		return nil, fmt.Errorf("%w: process %d leads no Job Object", winproc.ErrNotMember, pid)
+	}
+	return worker, gone(err)
+}
+
+// groupRundown is how long a leader with no named group is given to end, when its owner has gone. A variable for a test.
+var groupRundown = 2 * time.Second
+
+// killWait is how long a forced end waits for the process to be gone. TerminateProcess is asynchronous; an end that has
+// not finished could be seen by the next look at the service's records as a process still running with its group gone.
+const killWait = 5 * time.Second
+
+// processGroupOf is the group id of the process: its own PID when it leads a Job Object this service made, which is the only
+// group a service child is ever in. Anything else is an error, which the caller treats as an identity it cannot verify.
+func processGroupOf(pid int, birth string) (int, error) {
+	worker, err := openGroup(pid, birth)
+	if err != nil {
+		return 0, err
+	}
+	worker.Close()
+	return pid, nil
+}
+
+// signalProcess signals one process, never a different one that reuses the PID. Signal 0 only checks that it is there.
+func signalProcess(pid int, birth string, signal syscall.Signal) error {
+	terminate, err := terminating(signal)
+	if err != nil {
+		return err
+	}
+	// A probe asks only for what it needs to read, so a process it may see but not end still answers it.
+	var rights uint32
+	if terminate {
+		rights = windows.PROCESS_TERMINATE
+	}
+	process, err := winproc.OpenIdentified(winproc.Identity{PID: pid, Birth: birth}, rights)
+	if err != nil {
+		return gone(err)
+	}
+	defer process.Close()
+	if !terminate {
+		return nil
+	}
+	if err = process.Terminate(); err != nil {
+		if !process.Running() {
+			return syscall.ESRCH
+		}
+		return err
+	}
+	process.WaitExit(killWait)
+	return nil
+}
+
+// signalProcessGroup signals the group the process pid leads, as TerminateJobObject does, never one that another process now
+// leads. Signal 0 only checks that the group is there.
+func signalProcessGroup(pid int, birth string, signal syscall.Signal) error {
+	terminate, err := terminating(signal)
+	if err != nil {
+		return err
+	}
+	worker, err := openGroup(pid, birth)
+	if err != nil {
+		return err
+	}
+	defer worker.Close()
+	if !terminate {
+		return nil
+	}
+	return worker.Job.Terminate()
+}
+
+// ownProcessGroup gives a short-lived command a console process group of its own, so a Ctrl+Break aimed at this process does
+// not reach it. It is not a group that can be signalled: a service child that must be, starts with startOwned.
+func ownProcessGroup(cmd *exec.Cmd) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NEW_PROCESS_GROUP
+}
+
+// startOwned starts cmd as the leader of a group that signalProcessGroup can signal, and keeps the group until release is
+// called, which the caller does once it has waited for cmd. Releasing ends whatever the leader left running. A failed start
+// leaves nothing started or open, and cmd must not be waited for.
+func startOwned(cmd *exec.Cmd) (release func(), err error) {
+	worker, err := winproc.StartGroup(cmd)
+	if err != nil {
+		return nil, err
+	}
+	return worker.Close, nil
+}
 
 // privateUmask makes new files and directories owner-only, which Windows has no umask for;
 // the setting stays for the life of the process.

@@ -121,13 +121,27 @@ func tryLock(f *os.File) (unlock func(), busy bool, err error) {
 	return func() { _ = syscall.Flock(fd, syscall.LOCK_UN) }, false, nil
 }
 
-func processGroupOf(pid int) (int, error) { return syscall.Getpgid(pid) }
+// termEndsAtOnce is false where SIGTERM is a request the target answers by shutting down in order.
+const termEndsAtOnce = false
 
-func signalProcess(pid int, signal syscall.Signal) error { return syscall.Kill(pid, signal) }
+// The birth the callers pass is for Windows, where a handle can hold the process the creation time names; kill(2) takes only
+// a PID, so on Unix the callers' own checks of the birth before and after are the identity proof.
+func processGroupOf(pid int, _ string) (int, error) { return syscall.Getpgid(pid) }
 
-func signalProcessGroup(pid int, signal syscall.Signal) error { return syscall.Kill(-pid, signal) }
+func signalProcess(pid int, _ string, signal syscall.Signal) error { return syscall.Kill(pid, signal) }
+
+func signalProcessGroup(pid int, _ string, signal syscall.Signal) error {
+	return syscall.Kill(-pid, signal)
+}
 
 func ownProcessGroup(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
+
+// startOwned starts cmd as the leader of a process group of its own. A process group is the kernel's, so there is nothing to
+// release.
+func startOwned(cmd *exec.Cmd) (release func(), err error) {
+	ownProcessGroup(cmd)
+	return func() {}, cmd.Start()
+}
 
 // privateUmask sets umask 0077 and returns the function that restores it.
 func privateUmask() func() {

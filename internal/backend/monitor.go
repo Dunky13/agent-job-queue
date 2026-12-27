@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
+	"github.com/Dunky13/agent-job-queue/internal/trustedexec"
 )
 
 const MaxSampleInterval = 10.0
@@ -458,7 +458,7 @@ func (s *ResourceSampler) finishGroup(read *groupRead, listMembers func(int) ([]
 func psOutput(arguments ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, "/bin/ps", arguments...)
+	command := trustedexec.CommandContext(ctx, "/bin/ps", arguments...)
 	command.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
 	command.WaitDelay = time.Second
 	// Its own group, so a group SIGINT (a job's cancel) cannot kill the listing.

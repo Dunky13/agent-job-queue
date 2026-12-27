@@ -32,8 +32,6 @@ const (
 	openAppendNoFollow
 )
 
-var errWindows = errors.New("process control is not supported on windows yet")
-
 // openPrivate opens path without following a reparse point; files it creates get an owner-only DACL.
 func openPrivate(path string, kind openKind) (*os.File, error) {
 	switch kind {
@@ -181,8 +179,16 @@ const (
 	sigCont = syscall.Signal(0x12)
 )
 
-// shortcut: fail-closed stub, replace with a Job Object in the Windows port
-func ownProcessGroup(cmd *exec.Cmd) { cmd.Err = errWindows }
+// ownProcessGroup gives a short-lived command a console process group of its own, so a CTRL_BREAK meant for the caller does
+// not reach it, as a process group does on Unix. It is not a group the queue can signal: a Job Object is not inherited from a
+// console process group, and the queue's only signalled group is a worker's own named Job Object, which the worker joins
+// itself (see ownWorkerGroup and joinWorkerGroup).
+func ownProcessGroup(cmd *exec.Cmd) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NEW_PROCESS_GROUP
+}
 
 // ownSession starts a command that runs outside the queue in a process group of its own, so a CTRL_BREAK meant for
 // the caller does not reach it. Windows has no session to leave.

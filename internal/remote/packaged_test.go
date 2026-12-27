@@ -128,7 +128,7 @@ func TestRemotePackagedGateway(t *testing.T) {
 			if birth != owned.Birth {
 				break
 			}
-			if err := c.killFn(owned.PID, signal); err != nil && err != syscall.ESRCH {
+			if err := c.killFn(owned.PID, owned.Birth, signal); err != nil && err != syscall.ESRCH {
 				t.Errorf("packaged fixture process stop failed: %v", err)
 				return
 			}

@@ -8,10 +8,11 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/trustedexec"
 )
 
 // hostFirewallFacts finds out what the host firewall is, read-only: whether firewalld runs, the zone of the LAN interface, whether
@@ -65,7 +66,7 @@ func firewallCommand(ctx context.Context, tool string, arguments ...string) (str
 	if err != nil {
 		return "", err
 	}
-	command := exec.CommandContext(ctx, tool, arguments...)
+	command := trustedexec.CommandContext(ctx, tool, arguments...)
 	command.WaitDelay = time.Second
 	// As c.command runs a tool: the minimal environment (firewall-cmd is a Python program, and the session's PYTHONPATH is not
 	// ours to run), its own process group and bounded output; the messages are read in the C locale.

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
+	"github.com/Dunky13/agent-job-queue/internal/trustedexec"
 )
 
 // Lifecycle calls execute only the installed owning app. Missing or malformed
@@ -83,7 +84,7 @@ func (c *controller) managedServiceAbsent() error {
 	defer cancel()
 	newCommand := c.newCommand
 	if newCommand == nil {
-		newCommand = exec.CommandContext
+		newCommand = trustedexec.CommandContext
 	}
 	cmd := newCommand(ctx, "/bin/launchctl", "print", fmt.Sprintf("gui/%d/io.went.agent-remote", os.Getuid()))
 	environment, err := controlEnvironment(false)
