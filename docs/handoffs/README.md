@@ -121,3 +121,4 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [WP10, Windows: single instance and reopen, keyboard shortcuts and app commands](wp10-windows-instance-shortcuts.md)
 - [WP12: Windows packaging](wp12-windows-packaging.md)
 - [PR 223: lint, vulnerability scan and tooling tests on Linux](pr223-linux-source-checks.md)
+- [Flaky learning acceptance test on Windows: root cause and fix](flaky-learning-acceptance-windows.md)

@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -764,12 +765,23 @@ func TestRealDaemonControllerLossRunsTheFloorLikeFixedMode(t *testing.T) {
 // mode lets adaptive run the same job above the limit with no warm-up.
 func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t *testing.T) {
 	f := daemonAcceptance(t)
-	prefix, gate := filepath.Join(f.root, "learn.started"), filepath.Join(f.root, "learn.gate")
+	prefix := filepath.Join(f.root, "learn.started")
 	environment := acceptanceEnvironment(f.environment)
 	environment["AGENT_HEAVY_PROFILE"] = "adaptive-acceptance"
 	f.environment = envList(environment)
-	// One command for every run: it works for a second, then holds while the gate file exists.
-	command := []string{testShell, "-c", `sleep 1; printf done > "$1.$$"; while [ -e "$2" ]; do sleep .05; done`, "learn", prefix, gate}
+	// One command for every run: it works for a second, then holds while its gate file exists. A run is learned from only
+	// when the controller sampled it at least twice without a gap, so each job also stays until that has happened:
+	// how many ticks a job meets depends on how fast the host runs them, which the test must not.
+	command := func(gate string) []string {
+		return []string{testShell, "-c", `sleep 1; printf done > "$1.$$"; while [ -e "$2" ]; do sleep .05; done`, "learn", prefix, gate}
+	}
+	hold := func(name string) string {
+		gate := filepath.Join(f.root, name)
+		if e := os.WriteFile(gate, nil, 0600); e != nil {
+			t.Fatal(e)
+		}
+		return gate
+	}
 	startAcceptanceController(t, f, "normal")
 	runs := func() (rows []string) {
 		store, e := NewProfileStore(f.gate.State, true)
@@ -799,46 +811,99 @@ func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t 
 	}
 	// Fixed mode: each finished job adds a successful run.
 	for i := 1; i <= 5; i++ {
-		f.launch(command...).wait(t, 0)
+		gate := hold(fmt.Sprintf("fixed-%d.gate", i))
+		job := f.launch(command(gate)...)
+		acceptanceWaitObserved(t, f, i)
+		os.Remove(gate)
+		job.wait(t, 0)
 		want := i
 		fixtureUntil(t, 20*time.Second, func() bool { return len(runs()) >= want })
 	}
 	fixedRows := runs()
 	for _, row := range fixedRows {
 		if !strings.HasSuffix(row, "|1") {
-			t.Fatalf("a finished fixed-mode job did not record a successful run: %v", fixedRows)
+			t.Fatalf("a finished fixed-mode job did not record a successful run: %v\nthe controller's record of each run, oldest first:\n%s", fixedRows, acceptanceRunEvidence(f))
 		}
 	}
 	// While a job waits behind a running one, fixed mode records the decision adaptive would make.
-	if e := os.WriteFile(gate, nil, 0600); e != nil {
-		t.Fatal(e)
-	}
-	holder := f.launch(command...)
+	holderGate, waitingGate := hold("holder.gate"), hold("waiting.gate")
+	holder := f.launch(command(holderGate)...)
 	acceptanceWaitStartedCount(t, prefix, 6)
-	waiting := f.launch(command...)
+	waiting := f.launch(command(waitingGate)...)
 	fixtureUntil(t, 20*time.Second, func() bool { return fixedDecisions() > 0 })
-	os.Remove(gate)
+	acceptanceWaitObserved(t, f, 6)
+	os.Remove(holderGate)
 	holder.wait(t, 0)
+	acceptanceWaitObserved(t, f, 7)
+	os.Remove(waitingGate)
 	waiting.wait(t, 0)
 	fixtureUntil(t, 20*time.Second, func() bool { return len(runs()) >= 7 })
 	// Adaptive: the history made in fixed mode lets the same job run above the limit at once.
 	acceptanceAdaptive(t, f)
-	if e := os.WriteFile(gate, nil, 0600); e != nil {
-		t.Fatal(e)
-	}
-	blocker := f.launch(command...)
-	extra := f.launch(command...)
+	gate := hold("adaptive.gate")
+	blocker := f.launch(command(gate)...)
+	extra := f.launch(command(gate)...)
 	// Both hold while the gate exists, so both markers appear only if they overlap.
 	acceptanceWaitStartedCount(t, prefix, 9)
+	acceptanceWaitObserved(t, f, 9)
 	os.Remove(gate)
 	blocker.wait(t, 0)
 	extra.wait(t, 0)
 	fixtureUntil(t, 20*time.Second, func() bool { return len(runs()) >= 9 })
 	for _, row := range runs() {
 		if !strings.HasSuffix(row, "|1") || strings.Split(row, "|")[0] != strings.Split(fixedRows[0], "|")[0] {
-			t.Fatalf("adaptive mode did not learn into the same workload: %v", runs())
+			t.Fatalf("adaptive mode did not learn into the same workload: %v\nthe controller's record of each run, oldest first:\n%s", runs(), acceptanceRunEvidence(f))
 		}
 	}
+}
+
+// acceptanceWaitObserved waits until the controller has sampled want runs at least twice, the least it learns a job
+// from when the job outlives a controller interval.
+func acceptanceWaitObserved(t *testing.T, f *daemonFixture, want int) {
+	t.Helper()
+	fixtureUntilExplained(t, 60*time.Second, func() bool { return acceptanceObservedRuns(f) >= want },
+		func() string {
+			return fmt.Sprintf("want %d runs sampled twice; the controller's record of each run:\n%s", want, acceptanceRunEvidence(f))
+		})
+}
+
+func acceptanceObservedRuns(f *daemonFixture) (count int) {
+	paths, _ := filepath.Glob(filepath.Join(f.gate.State, "resource-runs", "*.json"))
+	for _, path := range paths {
+		if run, e := ReadPrivate(path); e == nil && metric(run["samples"]) >= 2 {
+			count++
+		}
+	}
+	return count
+}
+
+// acceptanceRunEvidence is the controller's own record of every run it sampled, oldest first. A run is recorded as a
+// success only when it was observed without a gap, so a missing success is explained by these figures: too few samples,
+// a failed sample, or an incomplete observation.
+func acceptanceRunEvidence(f *daemonFixture) string {
+	paths, e := filepath.Glob(filepath.Join(f.gate.State, "resource-runs", "*.json"))
+	if e != nil {
+		return "glob resource runs: " + e.Error()
+	}
+	type entry struct {
+		started float64
+		line    string
+	}
+	var entries []entry
+	for _, path := range paths {
+		run, e := ReadPrivate(path)
+		if e != nil {
+			entries = append(entries, entry{line: filepath.Base(path) + ": " + e.Error()})
+			continue
+		}
+		entries = append(entries, entry{metric(run["started"]), fmt.Sprintf("  %.8s samples=%v attempts=%v complete=%v sampleFailed=%v latestComplete=%v duration=%.2fs peakMemory=%v", filepath.Base(path), run["samples"], run["attempts"], run["complete"], run["sampleFailed"], run["latestComplete"], metric(run["durationSeconds"]), run["peakMemoryBytes"])})
+	}
+	slices.SortFunc(entries, func(a, b entry) int { return cmp.Compare(a.started, b.started) })
+	lines := make([]string, len(entries))
+	for i, entry := range entries {
+		lines[i] = entry.line
+	}
+	return strings.Join(lines, "\n")
 }
 
 const sharedLeasePlugin = `{"schemaVersion":1,"name":"devices","lanes":[{"name":"shared","concurrency":1,"reservation":{"memoryMiB":65536}}]}`
