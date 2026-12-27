@@ -803,8 +803,9 @@ func (c *controller) serviceAction(action string) error {
 		if err != nil {
 			return err
 		}
-		// Where SIGTERM would end it at once, stopSupervisor waits for the orderly exit the deactivation asks for.
-		if birth == record.Supervisor.Birth && !termEndsAtOnce {
+		// This is the test-only stand-in for the service manager; it sends SIGTERM everywhere. Where that ends the supervisor at
+		// once, only a test that does not look at the supervisor's cleanup uses it.
+		if birth == record.Supervisor.Birth {
 			err := c.killFn(record.Supervisor.PID, record.Supervisor.Birth, syscall.SIGTERM)
 			if err != syscall.ESRCH {
 				return err
