@@ -9,8 +9,16 @@ package buildinfo
 
 import "strconv"
 
-// build is set at link time and read only through Number.
-var build string
+// build, version and published are set at link time and read only through Number, Version and Published.
+var build, version, published string
+
+// Version is the release version this binary was built for, or "" when it was not linked with one. The Linux build links it
+// so the update check can say which release is installed; the build number stays the identity that is compared.
+func Version() string { return version }
+
+// Published reports whether this build came from the release path. A pull-request or local build still has a build number (the
+// restart gate needs one) but is not published, so it is untracked for updates, as on the Mac (QueueUpdatePolicy).
+func Published() bool { return published == "1" }
 
 // Number is this binary's build number, or 0 when it was not linked with one or
 // the value is not a positive decimal integer.

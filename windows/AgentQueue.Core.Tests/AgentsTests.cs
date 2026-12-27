@@ -8,9 +8,8 @@ namespace AgentQueue.Core.Tests;
 
 /// <summary>
 /// The Agents page's words, contract, commands and state against the shared record (<c>native/tests/fixtures/ui-copy.json</c>, <c>agentsPage</c>) and
-/// the answers Go writes (<c>agents-status-linux.json</c> and <c>agents-status-registry-error-linux.json</c>, pinned by <c>TestIntegrationContractGolden</c>).
-/// Go's Windows integration is still a fail-closed stub, so these are the answers of the one platform that has a real one; the shape is the same on every
-/// platform and the shell parses it the same way.
+/// the answers Go writes on Windows (<c>agents-status-windows.json</c> and <c>agents-status-registry-error-windows.json</c>, pinned by
+/// <c>TestWindowsIntegrationContractGolden</c>).
 /// </summary>
 public sealed class AgentsTests : IDisposable
 {
@@ -24,9 +23,9 @@ public sealed class AgentsTests : IDisposable
         return copy.RootElement.GetProperty("agentsPage").Clone();
     }
 
-    private static AgentIntegration Recorded() => AgentIntegration.Parse(Repository.Fixture("agents-status-linux.json"));
+    private static AgentIntegration Recorded() => AgentIntegration.Parse(Repository.Fixture("agents-status-windows.json"));
 
-    private static string Edited(Action<JsonObject> edit, string fixture = "agents-status-linux.json")
+    private static string Edited(Action<JsonObject> edit, string fixture = "agents-status-windows.json")
     {
         var root = JsonNode.Parse(Repository.Fixture(fixture))!.AsObject();
         edit(root);
@@ -61,7 +60,7 @@ public sealed class AgentsTests : IDisposable
     {
         Assert.Equal("For this Windows account", AgentsWords.Account());
         var recorded = Recorded();
-        Assert.Equal("Copy the queue instructions into the harness's shared instructions, or list it in /srv/queue-account/.config/agent-heavy/runners.json to manage it here.", AgentsWords.OtherText(recorded.Registry));
+        Assert.Equal(@"Copy the queue instructions into the harness's shared instructions, or list it in C:\Users\queue-account\AppData\Local\agent-heavy\config\runners.json to manage it here.", AgentsWords.OtherText(recorded.Registry));
         // With no file from Go the clause that names the Mac's file is left out: Windows never shows a Unix path.
         Assert.Equal("Copy the queue instructions into the harness's shared instructions.", AgentsWords.OtherText(null));
         Assert.Equal(AgentsWords.OtherText(null), AgentsWords.OtherText(""));
@@ -78,13 +77,13 @@ public sealed class AgentsTests : IDisposable
         Assert.Null(status.Runners[0].Error);
         Assert.Equal("Instructions must not be group/world-writable", status.Runners[1].Error);
         Assert.StartsWith("## Agent Job Queue", status.Instruction, StringComparison.Ordinal);
-        Assert.Equal("/srv/queue-account/.config/agent-heavy/runners.json", status.Registry);
+        Assert.Equal(@"C:\Users\queue-account\AppData\Local\agent-heavy\config\runners.json", status.Registry);
     }
 
     [Fact]
     public void TheRegistryErrorRowIsAnAgentRowWithGosReason()
     {
-        var status = AgentIntegration.Parse(Repository.Fixture("agents-status-registry-error-linux.json"));
+        var status = AgentIntegration.Parse(Repository.Fixture("agents-status-registry-error-windows.json"));
         var row = status.Runners[^1];
         Assert.Equal((AgentIntegration.RegistryErrorId, "Runner registry", false), (row.Id, row.Name, row.Configured));
         Assert.StartsWith("runners.json entry \"Bad Id\"", row.Error, StringComparison.Ordinal);
@@ -97,9 +96,9 @@ public sealed class AgentsTests : IDisposable
     public void AnAgentIsDescribedByItsStateAndItsFile()
     {
         var status = Recorded();
-        Assert.Equal("Installed. /srv/queue-account/.codex/AGENTS.md", AgentsWords.Help(status.Runners[0]));
+        Assert.Equal(@"Installed. C:\Users\queue-account\.codex\AGENTS.md", AgentsWords.Help(status.Runners[0]));
         // Go's reason is the switch's status, so the help does not say it a second time.
-        Assert.Equal("Not installed. /srv/queue-account/.claude/CLAUDE.md", AgentsWords.Help(status.Runners[1]));
+        Assert.Equal(@"Not installed. C:\Users\queue-account\.claude\CLAUDE.md", AgentsWords.Help(status.Runners[1]));
         var withoutPath = new AgentRunner { Configured = false, Error = null, Id = "x", Name = "X", Path = null };
         Assert.Equal("Instruction path unavailable", AgentsWords.PathLine(withoutPath));
         Assert.Equal("Not installed. Instruction path unavailable", AgentsWords.Help(withoutPath));
@@ -143,7 +142,7 @@ public sealed class AgentsTests : IDisposable
         })
             Assert.Throws<ContractException>(() => AgentIntegration.Parse(Edited(edit)));
         Assert.Throws<ContractException>(() => AgentIntegration.Parse("not json"));
-        Assert.Throws<ContractException>(() => AgentIntegration.Parse(Repository.Fixture("agents-status-linux.json") + " {}"));
+        Assert.Throws<ContractException>(() => AgentIntegration.Parse(Repository.Fixture("agents-status-windows.json") + " {}"));
     }
 
     private sealed class FakeRunner(ProcessResult result) : IProcessRunner
@@ -169,7 +168,7 @@ public sealed class AgentsTests : IDisposable
     [Fact]
     public async Task TheCommandsAreTheMacsArgumentsWithTheMacsDeadline()
     {
-        var client = Client(new ProcessResult(0, Repository.Fixture("agents-status-linux.json")), out var runner);
+        var client = Client(new ProcessResult(0, Repository.Fixture("agents-status-windows.json")), out var runner);
         var status = await client.AgentsAsync(QueueCommand.AgentsStatus);
         Assert.Equal(["agents", "status", "--json"], runner.Arguments);
         Assert.Equal(TimeSpan.FromSeconds(25), runner.Timeout);

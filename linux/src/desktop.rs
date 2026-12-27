@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 pub enum Request {
     Open(PathBuf),
     Reveal(PathBuf),
+    /// An address in the default browser (a release page Go named).
+    OpenUri(String),
     Copy(String),
 }
 
@@ -27,6 +29,15 @@ pub fn perform(parent: &gtk::Window, request: Request, failed: impl Fn(String) +
     match request {
         Request::Open(path) => launch(parent, &path, false, failed),
         Request::Reveal(path) => launch(parent, &path, true, failed),
+        Request::OpenUri(uri) => gtk::UriLauncher::new(&uri).launch(
+            Some(parent),
+            gio::Cancellable::NONE,
+            move |result| {
+                if let Err(error) = result {
+                    failed(format!("Cannot open {uri}: {}", error.message()));
+                }
+            },
+        ),
         Request::Copy(text) => parent.clipboard().set_text(&text),
     }
 }

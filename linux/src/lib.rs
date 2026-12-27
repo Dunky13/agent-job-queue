@@ -24,6 +24,7 @@ pub mod supervisor;
 pub mod system;
 pub mod tray;
 pub mod ui;
+pub mod updates;
 pub mod words;
 
 /// The application id, the desktop file name and the D-Bus name (ADR 0016).

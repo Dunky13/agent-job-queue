@@ -54,7 +54,7 @@ internal sealed class FixtureBackend(string path, string? advicePath = null, str
     /// <summary>Whether the next read of the agents fails, which the launch check uses to prove the page says so.</summary>
     public bool FailNextAgents { get; set; }
 
-    // The recorded agents are Go's own answer (agents-status-*.json, written by TestIntegrationContractGolden); without one the recorded queue has none to give.
+    // The recorded agents are Go's own answer (agents-status-*.json, written by TestWindowsIntegrationContractGolden); without one the recorded queue has none to give.
     public Task<AgentIntegration> ReadAgentsAsync(CancellationToken cancellation)
     {
         AgentReads++;

@@ -4,14 +4,10 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
-	"regexp"
-	"strconv"
 	"strings"
-)
 
-// Sparkle signs the feed bytes that precede its trailing comment, and the
-// comment's length field is that byte count. Checked against sign_update 2.10.1.
-var feedSignatureComment = regexp.MustCompile(`<!-- sparkle-signatures:\nedSignature: ([A-Za-z0-9+/]{86}==)\nlength: ([0-9]+)\n-->\s*$`)
+	"github.com/Dunky13/agent-job-queue/internal/backend"
+)
 
 // loadPublicKey reads the one-line base64 public key the app trusts.
 func loadPublicKey(path string) (ed25519.PublicKey, error) {
@@ -41,17 +37,10 @@ func verifySignatures(key ed25519.PublicKey, archive, signedFeed []byte) error {
 	if err != nil || !ed25519.Verify(key, archive, archiveSignature) {
 		return errors.New("The archive signature does not verify against the Sparkle public key; SPARKLE_ED_PRIVATE_KEY may not match it. " + docsPointer)
 	}
-	match := feedSignatureComment.FindSubmatchIndex(signedFeed)
-	if match == nil {
-		return errors.New("The feed signature comment is missing or malformed")
-	}
-	length, err := strconv.Atoi(string(signedFeed[match[4]:match[5]]))
-	if err != nil || length != match[0] {
-		return errors.New("The feed signature does not cover the feed content")
-	}
-	feedSignature, err := base64.StdEncoding.DecodeString(string(signedFeed[match[2]:match[3]]))
-	if err != nil || !ed25519.Verify(key, signedFeed[:length], feedSignature) {
-		return errors.New("The feed signature does not verify against the Sparkle public key; SPARKLE_ED_PRIVATE_KEY may not match it. " + docsPointer)
+	if _, err := backend.VerifyFeedSignature(key, signedFeed); errors.Is(err, backend.ErrFeedSignatureMismatch) {
+		return errors.New(err.Error() + "; SPARKLE_ED_PRIVATE_KEY may not match it. " + docsPointer)
+	} else if err != nil {
+		return err
 	}
 	return nil
 }

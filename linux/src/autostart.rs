@@ -379,7 +379,7 @@ fn exec_quote(argument: &str) -> String {
 
 /// Writes `data` to `target` so that a reader sees the old file or the whole new one: a private temporary file beside it,
 /// synced, renamed over it, and the directory synced.
-fn write_atomically(directory: &Path, target: &Path, data: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomically(directory: &Path, target: &Path, data: &[u8]) -> io::Result<()> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)

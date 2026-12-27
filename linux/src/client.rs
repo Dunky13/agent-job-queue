@@ -5,6 +5,7 @@
 
 use crate::agents::{self, Status};
 use crate::model::{ActionResult, Advice, Failure, Settings, Snapshot};
+use crate::updates::{self, Report};
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -124,6 +125,17 @@ impl Command {
     /// `agents install|remove --runner ID --json`, answering with the status after the change.
     pub fn agents_change(action: &str, runner: &str) -> Self {
         Self::new(&["agents", action, "--runner", runner, "--json"], 25)
+    }
+
+    /// `agent-heavy update-check --json`: Go reads the signed feed and decides whether a newer build exists. With `installed_only` it
+    /// reads this build's own version and number and touches no network (the page shows them as it opens), so it is a quick read;
+    /// the check itself may wait for the network (Go's own deadline is 20 seconds).
+    pub fn update_check(installed_only: bool) -> Self {
+        if installed_only {
+            Self::new(&["update-check", "--installed", "--json"], 8)
+        } else {
+            Self::new(&["update-check", "--json"], 30)
+        }
     }
 
     /// `agent-heavy version --build`, the number the update check compares.
@@ -321,6 +333,11 @@ impl Client {
     /// Installs or removes the queue's instructions for one agent, answering with the status after the change.
     pub fn agents_change(&self, action: &str, runner: &str) -> Result<Status, ClientError> {
         agents::parse(&self.run(&Command::agents_change(action, runner))?)
+    }
+
+    /// What Go says of the installed build and, unless `installed_only`, of the newest one the signed feed names.
+    pub fn update_check(&self, installed_only: bool) -> Result<Report, ClientError> {
+        updates::parse(&self.run(&Command::update_check(installed_only))?)
     }
 
     /// The build of the `agent-heavy` on disk; 0 is an untracked build.
