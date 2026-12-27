@@ -255,7 +255,7 @@ func (directory *integrationDirectory) removeCreated() error {
 	var first error
 	for index := len(directory.chain) - 1; index >= 0; index-- {
 		if directory.made[index] {
-			if err := winsec.DeleteHandle(windows.Handle(directory.chain[index].Fd())); err != nil && first == nil {
+			if err := winsec.DeleteDirectory(windows.Handle(directory.chain[index].Fd())); err != nil && first == nil {
 				first = err
 			}
 			directory.made[index] = false
@@ -266,7 +266,7 @@ func (directory *integrationDirectory) removeCreated() error {
 
 // sync flushes the directory, through a second handle on the same object that has write access.
 func (directory *integrationDirectory) sync() error {
-	handle, _, err := winsec.OpenAt(directory.handle(), "", windows.FILE_DIRECTORY_FILE, windows.FILE_OPEN, windows.FILE_LIST_DIRECTORY|windows.FILE_WRITE_DATA, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+	handle, _, err := winsec.OpenAt(directory.handle(), "", windows.FILE_DIRECTORY_FILE, windows.FILE_OPEN, windows.FILE_LIST_DIRECTORY|windows.FILE_WRITE_DATA, integrationShareAll)
 	if err != nil {
 		return err
 	}
@@ -410,7 +410,9 @@ func integrationWalk(path string, create bool, created func(string)) (*integrati
 		var handle windows.Handle
 		handle, made, err = winsec.OpenAt(parent.handle(), part, windows.FILE_DIRECTORY_FILE, windows.FILE_OPEN, windows.FILE_LIST_DIRECTORY|integrationStatAccess, integrationShareWrite)
 		if errors.Is(err, fs.ErrNotExist) && create && anchored {
-			handle, made, err = winsec.OpenAt(parent.handle(), part, windows.FILE_DIRECTORY_FILE, windows.FILE_CREATE, windows.FILE_LIST_DIRECTORY|windows.DELETE|integrationStatAccess, integrationShareWrite)
+			// A directory made here shares delete, with no delete access of its own, so that removing it again, through a
+			// second handle on the same object, is allowed; nothing else can rename what was just made without a handle to it.
+			handle, made, err = winsec.OpenAt(parent.handle(), part, windows.FILE_DIRECTORY_FILE, windows.FILE_CREATE, windows.FILE_LIST_DIRECTORY|integrationStatAccess, integrationShareAll)
 			if errors.Is(err, fs.ErrExist) { // Another process made it first.
 				handle, made, err = winsec.OpenAt(parent.handle(), part, windows.FILE_DIRECTORY_FILE, windows.FILE_OPEN, windows.FILE_LIST_DIRECTORY|integrationStatAccess, integrationShareWrite)
 			}
@@ -617,7 +619,10 @@ func integrationChange(runner, action string, hooks integrationHooks) (result er
 				}
 			}
 			if lock != nil && freshLock {
-				_ = winsec.DeleteHandle(windows.Handle(lock.Fd()))
+				if err := winsec.DeleteHandle(windows.Handle(lock.Fd())); err != nil {
+					result = fmt.Errorf("%w (and the lock file it made could not be removed: %v)", result, err)
+				}
+				_ = lock.Close()
 			}
 			if err := parent.removeCreated(); err != nil {
 				result = fmt.Errorf("%w (and a directory it made could not be removed: %v)", result, err)
@@ -640,6 +645,9 @@ func integrationChange(runner, action string, hooks integrationHooks) (result er
 	handle, made, err := winsec.OpenAt(parent.handle(), ".agent-job-queue.lock", 0, windows.FILE_OPEN_IF, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE|windows.DELETE|integrationStatAccess, integrationShareWrite)
 	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		return errors.New("Unsafe agent integration lock")
+	}
+	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		return errors.New("Another agent integration update is running; try again when it finishes")
 	}
 	if err != nil {
 		return integrationOpenFailure(err)

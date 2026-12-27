@@ -52,7 +52,7 @@ func OpenAt(parent windows.Handle, name string, options, disposition, access, sh
 	attributes := &windows.OBJECT_ATTRIBUTES{RootDirectory: parent, ObjectName: object, Attributes: windows.OBJ_CASE_INSENSITIVE, SecurityDescriptor: sd}
 	attributes.Length = uint32(unsafe.Sizeof(*attributes))
 	var status windows.IO_STATUS_BLOCK
-	if err = windows.NtCreateFile(&handle, access|windows.SYNCHRONIZE, attributes, &status, nil, 0, share, disposition, options|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0); err != nil {
+	if err = windows.NtCreateFile(&handle, access|windows.SYNCHRONIZE|windows.FILE_READ_ATTRIBUTES, attributes, &status, nil, 0, share, disposition, options|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0); err != nil {
 		return 0, false, &fs.PathError{Op: "open", Path: name, Err: ntError(err)}
 	}
 	var data windows.ByHandleFileInformation
@@ -93,6 +93,21 @@ func ReplaceAt(handle, root windows.Handle, name string) error {
 		}
 		pause()
 	}
+}
+
+// DeleteDirectory deletes the directory open as handle, which needs no DELETE access of its own: it reopens the same
+// object relative to the handle with DELETE (a reparse point included, so a directory that became a junction goes, not
+// its target) and deletes through that. The handle's sharing must allow delete.
+func DeleteDirectory(handle windows.Handle) error {
+	attributes := &windows.OBJECT_ATTRIBUTES{RootDirectory: handle, ObjectName: &windows.NTUnicodeString{}}
+	attributes.Length = uint32(unsafe.Sizeof(*attributes))
+	var reopened windows.Handle
+	var status windows.IO_STATUS_BLOCK
+	if err := windows.NtCreateFile(&reopened, windows.DELETE|windows.SYNCHRONIZE, attributes, &status, nil, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0); err != nil {
+		return ntError(err)
+	}
+	defer windows.CloseHandle(reopened)
+	return DeleteHandle(reopened)
 }
 
 // DeleteHandle deletes the file or empty directory open as handle (which needs DELETE access) by its handle, with POSIX
