@@ -7,18 +7,22 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"testing"
+
+	"golang.org/x/sys/windows"
+
+	"github.com/Dunky13/agent-job-queue/internal/winsec"
 )
 
-var errInstallWindows = errors.New("managed installation is not supported on windows yet")
+// What `agent-heavy install` is on Windows (ADR 0015). The per-user Inno Setup installer puts the files in place; Go does
+// not copy or register anything. This reads: it says whether the installation in the one place the installer uses is
+// sound, so a shell never has to decide that itself (ADR 0014, "Shells render, Go decides"). Where the Unix installer
+// starts and stops services, Windows has none to register: the app starts `supervise` itself, and a holder that the
+// installer's rename left behind is classified by installWindowsHolderState, which setup next calls.
 
-// shortcut: fail-closed stub, replace with the Windows installer in the Windows port
-func InstallMain(args []string) int {
-	fmt.Fprintln(os.Stderr, "agent-heavy:", errInstallWindows)
-	return 1
-}
-
-// installReadInfo reads the installed build identity through a handle. The Windows installer does not exist yet, so this
-// only serves what a test or a manual install put under the data directory.
+// installReadInfo reads the installed build identity through a handle. The Windows installer writes no build-info.json, so
+// this only serves what a test or a manual install put under the data directory.
 func installReadInfo(filename string) (BuildInfo, error) {
 	file, err := openPrivate(filename, openReadNoFollow)
 	if err != nil {
@@ -43,13 +47,281 @@ func installReadInfo(filename string) (BuildInfo, error) {
 	return ValidateBuildInfo(raw)
 }
 
-// shortcut: fail-closed stub, replace with the Windows install location policy in the Windows port
-func installValidateAppPath(home, app string) error { return errInstallWindows }
+// installApp is the installer's directory under the user's local application data folder: DefaultDirName in
+// windows/installer/AgentQueue.iss.
+var installApp = filepath.Join("Programs", "Agent Queue")
 
-// shortcut: fail-closed stub, replace with handle-based opens in the Windows port
-func installPayloadParent(root, filename string) (*os.File, error) { return nil, errInstallWindows }
+// installLocation is the one directory the installer's default places the app in. The local application data folder is
+// the known folder, never an environment variable, and must sit inside the profile that the directory walk anchors on. A
+// test binary names a profile with AGENT_HEAVY_TEST_HOME; testing.Testing is false in every release binary.
+func installLocation(home string) (string, error) {
+	local := filepath.Join(home, "AppData", "Local")
+	if !testing.Testing() || os.Getenv("AGENT_HEAVY_TEST_HOME") == "" {
+		var err error
+		if local, err = winsec.LocalAppData(); err != nil {
+			return "", err
+		}
+	}
+	if !installUnder(home, local) {
+		return "", errors.New("Your local application data folder is outside your profile, so the installation cannot be verified")
+	}
+	return filepath.Join(local, installApp), nil
+}
 
-// shortcut: fail-closed stub, replace with handle-based reads in the Windows port
+// installUnder says child is a name inside parent, compared the way the file system does.
+func installUnder(parent, child string) bool {
+	return len(child) > len(parent) && child[len(parent)] == filepath.Separator && samePath(child[:len(parent)], parent)
+}
+
+func installValidateAppPath(home, app string) error {
+	location, err := installLocation(home)
+	if err != nil {
+		return err
+	}
+	if !integrationValidPath(app) || filepath.Clean(app) != app || !samePath(app, location) {
+		return errors.New("Reinstall Agent Queue in the default folder of its installer, under your Programs folder, before setup")
+	}
+	return nil
+}
+
+var (
+	errInstallReparse = errors.New("Installer payload path crosses a symbolic link, junction or other reparse point")
+	errInstallParent  = errors.New("Installer payload has unsafe parent ownership or permissions")
+	errInstallFile    = errors.New("Installer payload has unsafe ownership, permissions, or file type")
+)
+
+// installDirectorySafe is the Unix rule for one directory of the path. A directory above the install location may belong
+// to the user, SYSTEM, Administrators or TrustedInstaller and must give no one else a right to replace what exists (strict,
+// below the profile, no right to write at all). Inside it, where the installer put its files with the user's own token,
+// every directory is the user's and nobody else's to change.
+func installDirectorySafe(directory integrationIdentity, strict, inside bool) error {
+	if integrationDirectorySafe(directory, strict, inside) != nil {
+		return errInstallParent
+	}
+	return nil
+}
+
+// installFileSafe is the Unix rule for one file: regular, owned by the user, unlinked elsewhere, and not changeable by
+// anyone else (winsec reads SYSTEM and Administrators as readers only).
+func installFileSafe(file integrationIdentity) error {
+	if !file.regular || !file.owned || file.links != 1 || file.writable {
+		return errInstallFile
+	}
+	return nil
+}
+
+// installOpenFailure words what the kernel's refusals to open a child mean here.
+func installOpenFailure(err error) error {
+	switch {
+	case errors.Is(err, winsec.ErrReparse), errors.Is(err, errIntegrationReparse), errors.Is(err, windows.ERROR_CANT_RESOLVE_FILENAME):
+		// The last is what the kernel answers to an open under a held directory that has become a junction.
+		return errInstallReparse
+	case errors.Is(err, winsec.ErrDeletePending):
+		return errors.New("Installer payload is being deleted")
+	}
+	return err
+}
+
+// Test seams: installSettled runs once a directory of the walk has been checked, before the next one is opened, and
+// installOpening runs once the walk is done, before the file is opened inside its last directory.
+var (
+	installSettled func(path string)
+	installOpening func()
+)
+
+// installWalk pins every directory from the drive root down to the one that holds filename, which must be inside root.
+// Each handle lists but does not share delete, so no directory of the path can be renamed or replaced while the value is
+// open, and every child is opened relative to its parent's handle by the kernel, never by a path: no name is looked up
+// twice, and none is followed when it is a reparse point. The trust anchor is the profile, as in the agent integration.
+func installWalk(root, filename string) (*integrationDirectory, error) {
+	if !integrationValidPath(root) || filepath.Clean(root) != root || !integrationValidPath(filename) || filepath.Clean(filename) != filename || !installUnder(root, filename) {
+		return nil, errors.New("Installer read escapes its canonical payload boundary")
+	}
+	volume, parts, err := integrationPathParts(filename)
+	if err != nil {
+		return nil, errors.New("Installer payload path must be an absolute path of plain names on a drive")
+	}
+	_, rootParts, err := integrationPathParts(root)
+	if err != nil {
+		return nil, errors.New("Installer payload path must be an absolute path of plain names on a drive")
+	}
+	parts = parts[:len(parts)-1]
+	home, err := homeDirectory()
+	if err != nil {
+		return nil, err
+	}
+	probe, homeIdentity, err := integrationOpenDirectory(home, 0, integrationShareAll)
+	if err != nil {
+		return nil, fmt.Errorf("Cannot inspect the home directory: %w", err)
+	}
+	_ = probe.Close()
+	directory := &integrationDirectory{path: filepath.Dir(filename)}
+	fail := func(err error) (*integrationDirectory, error) {
+		_ = directory.Close()
+		return nil, installOpenFailure(err)
+	}
+	underHome, anchored := installUnder(home, directory.path), false
+	check := func(identity integrationIdentity, inside bool) error {
+		anchored = anchored || (identity.volume == homeIdentity.volume && identity.id == homeIdentity.id) || (!underHome && identity.owned)
+		return installDirectorySafe(identity, anchored, inside)
+	}
+	top, identity, err := integrationOpenDirectory(volume+`\`, windows.FILE_LIST_DIRECTORY, integrationShareWrite)
+	if err != nil {
+		return nil, installOpenFailure(err)
+	}
+	directory.chain = append(directory.chain, top)
+	if err := check(identity, false); err != nil {
+		return fail(err)
+	}
+	current := volume + `\`
+	for index, part := range parts {
+		current = filepath.Join(current, part)
+		handle, _, err := winsec.OpenAt(windows.Handle(directory.chain[len(directory.chain)-1].Fd()), part, windows.FILE_DIRECTORY_FILE, windows.FILE_OPEN, windows.FILE_LIST_DIRECTORY|integrationStatAccess, integrationShareWrite)
+		if err != nil {
+			return fail(err)
+		}
+		file := os.NewFile(uintptr(handle), current)
+		directory.chain = append(directory.chain, file)
+		if err := directory.stillDirectory(); err != nil {
+			return fail(err)
+		}
+		if identity, err = integrationInspect(file); err != nil {
+			return fail(fmt.Errorf("Installer payload could not be inspected: %w", err))
+		}
+		if err := check(identity, index >= len(rootParts)-1); err != nil {
+			return fail(err)
+		}
+		if installSettled != nil {
+			installSettled(current)
+		}
+	}
+	// The last directory is an empty one that another handle may have turned into a junction since it was checked.
+	if err := directory.stillDirectory(); err != nil {
+		return fail(err)
+	}
+	return directory, nil
+}
+
+// installPayloadParent returns the pinned directory that holds filename, with every directory above it checked. Only
+// that directory stays open, as on Unix: the others served to establish it.
+func installPayloadParent(root, filename string) (*os.File, error) {
+	directory, err := installWalk(root, filename)
+	if err != nil {
+		return nil, err
+	}
+	last := len(directory.chain) - 1
+	for _, file := range directory.chain[:last] {
+		_ = file.Close()
+	}
+	return directory.chain[last], nil
+}
+
+// installOpenPayload opens name inside the pinned directory and refuses anything but a sound regular file of at most limit
+// bytes. The file is read by the handle, never by its name again.
+func installOpenPayload(directory *integrationDirectory, name string, limit int64) (*os.File, integrationIdentity, error) {
+	if installOpening != nil {
+		installOpening()
+	}
+	handle, _, err := winsec.OpenAt(windows.Handle(directory.chain[len(directory.chain)-1].Fd()), name, 0, windows.FILE_OPEN, windows.FILE_GENERIC_READ, integrationShareAll)
+	if err != nil {
+		return nil, integrationIdentity{}, installOpenFailure(err)
+	}
+	file := os.NewFile(uintptr(handle), name)
+	identity, err := integrationInspect(file)
+	if err == nil {
+		err = installFileSafe(identity)
+	} else {
+		err = fmt.Errorf("Installer payload could not be inspected: %w", err)
+	}
+	if err == nil && identity.size > limit {
+		err = errors.New("Installer payload exceeds its size limit")
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, integrationIdentity{}, err
+	}
+	return file, identity, nil
+}
+
 func installReadPayload(root, filename string, limit int64) ([]byte, error) {
-	return nil, errInstallWindows
+	directory, err := installWalk(root, filename)
+	if err != nil {
+		return nil, err
+	}
+	defer directory.Close()
+	file, before, err := installOpenPayload(directory, filepath.Base(filename), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("Installer payload exceeds its size limit")
+	}
+	after, err := integrationInspect(file)
+	if err != nil {
+		return nil, err
+	}
+	if before != after {
+		return nil, errors.New("Installer payload changed during inspection")
+	}
+	if err := directory.stillDirectory(); err != nil {
+		return nil, installOpenFailure(err)
+	}
+	return data, nil
+}
+
+// installAction names the recoveries Windows has: none changes anything, because the installer owns the files.
+func installAction(id string) installRecoveryAction {
+	return map[string]installRecoveryAction{
+		"reveal":           {ID: "reveal", Title: "Show affected file"},
+		"download-release": {ID: "download-release", Title: "Download current release"},
+	}[id]
+}
+
+// installPreflight reports what is wrong with the installation in app, and reads nothing else: where it is, and whether
+// each of the three programs the app starts is a sound file there.
+func installPreflight(app string) installPreflightReport {
+	report := installPreflightReport{SchemaVersion: 1, Issues: []installPreflightIssue{}}
+	if err := installValidateAppPath(integrationHome(), app); err != nil {
+		report.add("app-location", "Agent Queue is not where its installer puts it", err.Error(), app, "download-release")
+		return report
+	}
+	chain := installWindowsChain(app)
+	for _, filename := range []string{chain.app, chain.heavy, chain.remote} {
+		if err := installInspectPayload(app, filename); err != nil {
+			report.add("app-file", "Agent Queue has a file that cannot be verified", filepath.Base(filename)+": "+err.Error(), filename, "download-release", "reveal")
+		}
+	}
+	return report
+}
+
+func installInspectPayload(root, filename string) error {
+	directory, err := installWalk(root, filename)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	file, _, err := installOpenPayload(directory, filepath.Base(filename), maxArchiveBytes)
+	if err != nil {
+		return err
+	}
+	return file.Close()
+}
+
+// InstallMain is `agent-heavy install --app-dir ABSOLUTE_INSTALL_DIRECTORY --preflight --json`. It prints the report and
+// exits 0 whatever it finds, as the Unix preflight does; every other command line is a usage error.
+func InstallMain(args []string) int {
+	if len(args) != 4 || args[0] != "--app-dir" || args[2] != "--preflight" || args[3] != "--json" || !integrationValidPath(args[1]) || filepath.Clean(args[1]) != args[1] {
+		fmt.Fprintln(os.Stderr, usageError("Usage: agent-heavy install --app-dir ABSOLUTE_INSTALL_DIRECTORY --preflight --json"))
+		return exitUsage
+	}
+	if err := installWritePreflight(installPreflight(args[1])); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
 }
