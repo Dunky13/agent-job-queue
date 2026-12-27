@@ -9,8 +9,12 @@ package buildinfo
 
 import "strconv"
 
-// build is set at link time and read only through Number.
-var build string
+// build and version are set at link time and read only through Number and Version.
+var build, version string
+
+// Version is the release version this binary was built for, or "" when it was not linked with one. The Linux build links it
+// so the update check can say which release is installed; the build number stays the identity that is compared.
+func Version() string { return version }
 
 // Number is this binary's build number, or 0 when it was not linked with one or
 // the value is not a positive decimal integer.

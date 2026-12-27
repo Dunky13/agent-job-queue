@@ -32,7 +32,7 @@ hardened() {
 
 for command in agent-heavy agent-remote; do
   (cd "$root" && CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -buildmode=pie \
-    -ldflags="-s -w -X github.com/Dunky13/agent-job-queue/internal/buildinfo.build=$build -linkmode=external -extldflags=-Wl,-z,relro,-z,now" \
+    -ldflags="-s -w -X github.com/Dunky13/agent-job-queue/internal/buildinfo.build=$build -X github.com/Dunky13/agent-job-queue/internal/buildinfo.version=$version -linkmode=external -extldflags=-Wl,-z,relro,-z,now" \
     -o "$tree/usr/bin/$command" "./cmd/$command")
   # A pure-Go build would look the home directory up in /etc/passwd only.
   grep -q 'CGO_ENABLED=1' < <(go version -m "$tree/usr/bin/$command") || { echo "$command was not built with cgo" >&2; exit 1; }

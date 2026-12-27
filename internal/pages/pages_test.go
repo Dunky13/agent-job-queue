@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/Dunky13/agent-job-queue/internal/backend"
 )
 
 var testSignature = strings.Repeat("A", 86) + "=="
@@ -86,6 +88,11 @@ func TestVerifySignaturesRejectsTamperedContent(t *testing.T) {
 	// Sparkle writes the comment directly after the root element.
 	if err := verifySignatures(testPublic, archive, []byte(testSignFeed(strings.TrimSuffix(feed, "\n")))); err != nil {
 		t.Fatal(err)
+	}
+	// The Linux update check (agent-heavy update-check) reads what this job publishes: the same signed feed, the same identity.
+	read, err := backend.ValidateUpdateFeed(testPublic, []byte(good))
+	if err != nil || read.Build != data.Build || read.Version != data.Version || read.ReleaseURL != releasesURL+"/tag/"+data.Tag {
+		t.Fatalf("update check read %+v, %v", read, err)
 	}
 	cases := map[string]func() ([]byte, []byte){
 		"archive bytes": func() ([]byte, []byte) { return []byte("archive-2x"), []byte(good) },

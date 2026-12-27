@@ -264,3 +264,65 @@ fn the_agents_fixtures_parse_with_gos_paths_and_reasons() {
             .is_some_and(|e| e.contains("runners.json"))
     );
 }
+
+/// What `agent-heavy update-check --json` prints (`update-check-*-linux.json`, written by Go's `TestUpdateCheckContractGolden`):
+/// each state parses with the fields it needs, and a field out of place, a state that does not fit its fields or a link that does not
+/// lead to the project's releases is refused.
+#[test]
+fn the_update_check_fixtures_parse_and_a_state_that_does_not_fit_is_refused() {
+    use agent_queue::updates::{Kind, parse};
+    for (name, state, build, latest) in [
+        (
+            "update-check-available-linux.json",
+            Kind::Available,
+            Some(6),
+            Some(7),
+        ),
+        (
+            "update-check-current-linux.json",
+            Kind::Current,
+            Some(7),
+            Some(7),
+        ),
+        (
+            "update-check-installed-linux.json",
+            Kind::Unchecked,
+            Some(6),
+            None,
+        ),
+        (
+            "update-check-untracked-linux.json",
+            Kind::Untracked,
+            None,
+            None,
+        ),
+    ] {
+        let report =
+            parse(fixture(name).to_string().as_bytes()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            (report.state, report.build, report.latest.map(|l| l.build)),
+            (state, build, latest),
+            "{name}"
+        );
+    }
+    let broken = |change: &dyn Fn(&mut Value)| {
+        let mut value = fixture("update-check-available-linux.json");
+        change(&mut value);
+        parse(value.to_string().as_bytes()).is_err()
+    };
+    assert!(
+        broken(&|v| v["state"] = Value::from("current")),
+        "current but older than the feed"
+    );
+    assert!(
+        broken(&|v| v["latest"]["build"] = Value::from(6)),
+        "available but not newer"
+    );
+    assert!(broken(
+        &|v| v["latest"]["releaseUrl"] = Value::from("https://example.invalid/x")
+    ));
+    assert!(broken(&|v| v["build"] = Value::from("6")));
+    assert!(broken(&|v| v["extra"] = Value::from(1)));
+    assert!(broken(&|v| v["schemaVersion"] = Value::from(2)));
+    assert!(broken(&|v| v["state"] = Value::from("soon")));
+}

@@ -1,0 +1,11 @@
+{
+  "build": 6,
+  "latest": {
+    "build": 7,
+    "releaseUrl": "https://github.com/Dunky13/agent-job-queue/releases/tag/build-7-7777777",
+    "version": "0.1.0"
+  },
+  "schemaVersion": 1,
+  "state": "available",
+  "version": "0.1.0"
+}

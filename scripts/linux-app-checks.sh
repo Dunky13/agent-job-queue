@@ -110,6 +110,19 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     capture agents-before-wide 1400x800 "$appearance" --fixture "$linux_status" --page Agents --debug-placeholder yes
     capture agents-before-narrow 500x700 "$appearance" --fixture "$linux_status" --page Agents --debug-placeholder yes
   done
+  # The About and updates row group (WP10): Settings > About and updates from Go's own answers (`update-check`, recorded as `--updates`:
+  # the capture never reaches the network), a newer build available, this build current, an untracked build, and the version alone
+  # before any check, light and dark, wide and narrow. The "before" is the placeholder the scaffold showed for the page.
+  fixtures=$root/native/tests/fixtures
+  for appearance in light dark; do
+    capture updates-available-wide 1400x800 "$appearance" --fixture "$linux_status" --updates "$fixtures/update-check-available-linux.json" --page "About and updates"
+    capture updates-available-narrow 500x700 "$appearance" --fixture "$linux_status" --updates "$fixtures/update-check-available-linux.json" --page "About and updates"
+    capture updates-current-wide 1400x800 "$appearance" --fixture "$linux_status" --updates "$fixtures/update-check-current-linux.json" --page "About and updates"
+    capture updates-installed-wide 1400x800 "$appearance" --fixture "$linux_status" --updates "$fixtures/update-check-installed-linux.json" --page "About and updates"
+    capture updates-untracked-wide 1400x800 "$appearance" --fixture "$linux_status" --updates "$fixtures/update-check-untracked-linux.json" --page "About and updates"
+    capture updates-before-wide 1400x800 "$appearance" --fixture "$linux_status" --page "About and updates" --debug-placeholder yes
+    capture updates-before-narrow 500x700 "$appearance" --fixture "$linux_status" --page "About and updates" --debug-placeholder yes
+  done
   # The states the happy captures do not show: the advice hint beside the Parallel picker (the limit at 2, as the advice is
   # about), a refused headroom (text typed past Go's range, with Go's sentence), and a login item that is turned off elsewhere,
   # broken, or that this copy cannot write.

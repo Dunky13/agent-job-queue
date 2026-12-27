@@ -23,6 +23,8 @@ mod commands;
 mod scheduling;
 #[path = "gtk/system.rs"]
 mod system;
+#[path = "gtk/updates.rs"]
+mod updates;
 
 fn fixture() -> Vec<u8> {
     std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests/fixtures/queue.json"))
@@ -358,6 +360,10 @@ fn main() {
     // 18. The Agents row group: Settings > Agents, Go's agents and their instruction files.
     agents::agents_page(&app);
 
+    // 19. The About and updates row: Settings > About and updates, the version, the notice that a newer build exists and the
+    // one notification per new build.
+    updates::updates_page(&app);
+
     // Steps that count before and after assert their own span; this one is the whole run, so a warning in a step that does not
     // count (or between steps) fails too.
     assert_eq!(
@@ -367,7 +373,7 @@ fn main() {
         WARNED.lock().unwrap()
     );
 
-    println!("ok: 18 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    println!("ok: 19 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
 /// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,

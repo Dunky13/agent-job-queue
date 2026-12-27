@@ -46,6 +46,7 @@ const usage = `Usage: agent-heavy <command>
   profiles list|show|edit|merge|combine|split|reset|regroup|significance
   agents status|install|remove [--runner ID] [--json]
   version [--json|--build]
+  update-check [--json] [--installed]
   setup [next --json]
 Commands receive stdin EOF. Supply input as argv or an explicit file.
 `
@@ -77,6 +78,8 @@ func Main(args []string) int {
 	switch args[0] {
 	case "version":
 		return VersionMain(args)
+	case "update-check":
+		return UpdateCheckMain(args[1:])
 	case "profiles":
 		return LearningMain(args[1:])
 	case "agents":
@@ -145,7 +148,7 @@ func commandHelp(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "daemon", "supervise", "update-gate", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "wait", "cancel", "pause-job", "resume-job", "logs", "cleanup", "execute", "next", "last", "move", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "setup", "lane", "plugins":
+	case "daemon", "supervise", "update-gate", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "wait", "cancel", "pause-job", "resume-job", "logs", "cleanup", "execute", "next", "last", "move", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "update-check", "setup", "lane", "plugins":
 		for _, arg := range args[1:] {
 			if arg == "--help" || arg == "-h" {
 				return true
