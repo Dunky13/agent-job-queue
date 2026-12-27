@@ -146,7 +146,7 @@ pub fn background_notifications(app: &adw::Application) {
     shell.render(jobs(&[nightly, deploy], &[]));
     recorded.take();
 
-    // A cancel an hour after a reported failure: critical in tone, and Go's count is still above none because of the failure
+    // A cancel within the hour after a reported failure: critical in tone, and Go's count is still above none because of the failure
     // already told. It is recorded and never told, alone or in a crowd.
     let cancelled = [
         (96, "Cancelled by hand"),

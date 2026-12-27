@@ -58,7 +58,7 @@ impl Opens {
 
 /// One notification to send. Never `Urgent`: that priority goes through the desktop's do-not-disturb, and a failure or a drain
 /// waiting for a person is not worth that. GLib 2.80's freedesktop backend (`urgency_from_priority`, gfdonotificationbackend.c,
-/// the one KDE and a desktop with no portal use) sends `Normal` and `High` both as urgency normal and only `Urgent` as critical,
+/// the one an unsandboxed app uses outside GNOME Shell, KDE included: the portal backend is chosen only inside a sandbox) sends `Normal` and `High` both as urgency normal and only `Urgent` as critical,
 /// so there they look alike; the portal and GTK backends pass `High` on, and what a desktop does with it is its own.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Alert {
