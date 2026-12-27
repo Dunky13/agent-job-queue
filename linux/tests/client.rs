@@ -472,3 +472,23 @@ fn a_password_is_not_in_what_a_failure_or_a_debug_shows() {
         "{shown}"
     );
 }
+
+/// Go's own sentence is shown as Go wrote it, whatever the password was: Go never echoes it, so nothing in the sentence is the
+/// password, and replacing its letters would garble the only feedback on a refused password.
+#[test]
+fn go_s_refusal_is_shown_whole_whatever_the_password() {
+    let go = "Use at least 4 characters. No special characters required.";
+    for password in [
+        "a",
+        "e",
+        "ab",
+        "characters",
+        "least 4 char",
+        "My port is 8443",
+    ] {
+        match controller("remote-refused").phone_configure(password) {
+            Err(ClientError::Failed(text)) => assert_eq!(text, go, "{password}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}

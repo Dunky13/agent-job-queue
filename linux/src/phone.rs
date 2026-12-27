@@ -15,6 +15,7 @@ use crate::system::{Notice, announce, caption};
 use adw::prelude::*;
 use gtk::glib;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// The Mac's words, as `ui-copy.json` has them under `phonePage`; the rest are this platform's own and wait for the owner's review
@@ -182,23 +183,43 @@ pub fn password_in(input: &[u8]) -> Option<String> {
         .map(String::from)
 }
 
-/// What a failure may say: never the password, nor any run of four or more of its characters, should a controller echo it in
-/// part. (A password shorter than four is replaced whole.)
+/// The most characters of a password looked for in a controller's output: no one types more, and Go refuses a password over 72
+/// bytes, so a longer one saved nothing.
+const REDACT_LIMIT: usize = 4096;
+
+/// What a controller's own raw output may say: never the password, nor any run of four or more of its characters (a controller
+/// that echoes it cut off, or in pieces); a password shorter than four is replaced whole. One pass over the text, linear in it
+/// and in the password. Go's own sentences are not passed through this: Go never echoes the password (a Go test pins it), and
+/// replacing letters in them garbles the only feedback on a refused password.
 pub fn redact(text: &str, password: &str) -> String {
-    let chars: Vec<char> = password.chars().collect();
-    if chars.is_empty() {
+    const RUN: usize = 4;
+    let secret: Vec<char> = password.chars().take(REDACT_LIMIT).collect();
+    if secret.is_empty() {
         return text.to_string();
     }
-    let mut out = text.to_string();
-    // Longest runs first, so the whole password goes as one.
-    for length in (chars.len().min(4)..=chars.len()).rev() {
-        for run in chars.windows(length) {
-            let run: String = run.iter().collect();
-            out = out.replace(&run, "\u{0}");
+    let chars: Vec<char> = text.chars().collect();
+    let mut covered = vec![false; chars.len()];
+    let width = secret.len().min(RUN);
+    // A short password is one window; a longer one is every window of four of its characters.
+    let windows: HashSet<&[char]> = if secret.len() < RUN {
+        HashSet::from([&secret[..]])
+    } else {
+        secret.windows(RUN).collect()
+    };
+    for start in 0..(chars.len() + 1).saturating_sub(width) {
+        if windows.contains(&chars[start..start + width]) {
+            covered[start..start + width].fill(true);
         }
     }
-    // A mark first, so a later run is never looked for inside the words that replaced an earlier one.
-    out.replace('\u{0}', "[redacted]")
+    let mut out = String::with_capacity(text.len());
+    for (index, character) in chars.iter().enumerate() {
+        if !covered[index] {
+            out.push(*character);
+        } else if index == 0 || !covered[index - 1] {
+            out.push_str("[redacted]");
+        }
+    }
+    out
 }
 
 /// What the page is waiting for.
@@ -978,6 +999,11 @@ mod tests {
             "echo: [redacted]"
         );
         assert_eq!(redact("x hors y", "correct horse"), "x[redacted] y");
+        assert_eq!(
+            redact("ho rse", "correct horse"),
+            "ho rse",
+            "three characters are not a run"
+        );
         // Short passwords are replaced whole.
         assert_eq!(redact("is abc ok", "abc"), "is [redacted] ok");
         assert_eq!(
@@ -985,6 +1011,46 @@ mod tests {
             Some("pa ss")
         );
         assert!(password_in(b"not json").is_none());
+        // Text shorter than the run, and an empty text, are no trouble.
+        assert_eq!(redact("ab", "correct horse"), "ab");
+        assert_eq!(redact("", "abc"), "");
+        // Characters, not bytes: a multi-byte password is found and nothing is cut inside a character.
+        assert_eq!(redact("ça va: pässwörd!", "pässwörd"), "ça va: [redacted]!");
+    }
+
+    /// A password the size of a paste against a large output is one pass: the work was once cubic in the password, and an hour of
+    /// a frozen window for a paste of 16 KB. This bound is a hang guard, not a timing claim.
+    #[test]
+    fn a_huge_password_is_redacted_in_one_pass() {
+        let mut seed = 12345_u64;
+        let mut letter = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            char::from(b'a' + ((seed >> 33) % 26) as u8)
+        };
+        let password: String = (0..65_536).map(|_| letter()).collect();
+        let text = format!(
+            "{}{}{}",
+            "#".repeat(500_000),
+            &password[1000..1400],
+            "~".repeat(500_000)
+        );
+        let started = std::time::Instant::now();
+        let out = redact(&text, &password);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            out.len() < text.len()
+                && out.contains("[redacted]")
+                && !out.contains(&password[1000..1010])
+        );
+        // And a long password against an output that has none of it changes nothing.
+        let plain = "#".repeat(1_000_000);
+        assert_eq!(redact(&plain, &password), plain);
     }
 
     fn view<'a>(status: Option<&'a Status>, busy: Busy, error: Option<&'a str>) -> View<'a> {

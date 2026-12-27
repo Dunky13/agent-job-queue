@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -182,7 +183,7 @@ func homeContents(t *testing.T, home string) map[string]string {
 
 // enterInstallerTestMode gives c the paths agent-remote resolves when the
 // installer runs it: its own home, no AGENT_REMOTE_* and the installer signal.
-// It stops the test unless the fixture's app is the recorded owner.
+// It stops the test unless the fixture resolves as the installer's helper does on this platform.
 func enterInstallerTestMode(t *testing.T, c *controller) {
 	t.Helper()
 	app := c.p.managedApp
@@ -204,8 +205,14 @@ func enterInstallerTestMode(t *testing.T, c *controller) {
 	}
 	t.Setenv("AGENT_QUEUE_INSTALL_TEST_MODE", "1")
 	p, err := newPaths()
-	if err != nil || p.testing || !p.installTesting || p.managedApp != app {
-		t.Fatal("fixture does not resolve like the installer's helper", err, p.testing, p.installTesting, p.managedApp)
+	// A Linux install has no managed app and never reads the installation record (the app owns the service): there the fixture's
+	// app is not the owner, and the guards under test are the same ones, which refuse before any service is reached.
+	wantApp := app
+	if runtime.GOOS == "linux" {
+		wantApp = ""
+	}
+	if err != nil || p.testing || !p.installTesting || p.managedApp != wantApp || p.linuxApp != (runtime.GOOS == "linux") {
+		t.Fatal("fixture does not resolve like the installer's helper", err, p.testing, p.installTesting, p.managedApp, p.linuxApp)
 	}
 	c.p = p
 }
@@ -220,4 +227,37 @@ func recordingAgentQueue(t *testing.T, c *controller) string {
 		t.Fatal(err)
 	}
 	return filepath.Join(c.p.home, "service-management.argv")
+}
+
+// Status writes nothing in the installer's test mode, and that includes asking the firewall again and keeping the answer.
+func TestInstallerTestModeStatusNeverKeepsFirewallAdvice(t *testing.T) {
+	c := fixtureController(t)
+	enterInstallerTestMode(t, c)
+	if err := c.p.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	settings := testSettings()
+	settings.Enabled = true
+	if err := writePrivate(c.p.config, settings); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	c.firewallProbe = func(*Settings) firewallFacts { asked++; return firewallFacts{Firewalld: true} }
+	before := homeContents(t, c.p.home)
+	c.checkFirewall()
+	if asked != 0 {
+		t.Error("the firewall was asked in the installer's test mode")
+	}
+	if _, err := c.status(); err != nil {
+		t.Fatal(err)
+	}
+	if after := homeContents(t, c.p.home); !maps.Equal(before, after) {
+		t.Errorf("status changed the home in installer test mode:\n%v\n%v", before, after)
+	}
+	// Outside that mode the same call asks and keeps the answer.
+	c.p.installTesting = false
+	c.checkFirewall()
+	if asked != 1 {
+		t.Errorf("asked %d times", asked)
+	}
 }

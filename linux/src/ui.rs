@@ -304,6 +304,8 @@ pub struct Shell {
     phone_reads: Cell<u32>,
     /// A read is on its way, and the number of changes begun: an answer that was read before a change began is stale.
     phone_reading: Cell<bool>,
+    /// A read with a firewall check was asked for while another was on its way.
+    phone_check_pending: Cell<bool>,
     phone_epoch: Cell<u64>,
     /// The controller commands this window sent (`enable`, `disable`, `configure`), for the tests.
     phone_sent: RefCell<Vec<String>>,
@@ -1010,6 +1012,7 @@ impl Shell {
             phone_recording: RefCell::default(),
             phone_reads: Cell::new(0),
             phone_reading: Cell::new(false),
+            phone_check_pending: Cell::new(false),
             phone_epoch: Cell::new(0),
             phone_sent: RefCell::default(),
             on_phone_access: RefCell::new(None),
@@ -2798,9 +2801,14 @@ impl Shell {
     }
 
     fn read_phone_with(self: &Rc<Self>, check_firewall: bool) {
-        if self.phone_state.borrow().busy == phone::Busy::Changing
-            || self.phone_reading.replace(true)
-        {
+        if self.phone_state.borrow().busy == phone::Busy::Changing {
+            return;
+        }
+        if self.phone_reading.replace(true) {
+            // A read is on its way. A firewall check asked for meanwhile (the page opened, Refresh) is not lost: one follows it.
+            if check_firewall {
+                self.phone_check_pending.set(true);
+            }
             return;
         }
         let first = self.phone_state.borrow().status.is_none();
@@ -2845,6 +2853,9 @@ impl Shell {
             }
             shell.phone_reading.set(false);
             shell.update_phone();
+            if shell.phone_check_pending.replace(false) {
+                shell.read_phone_with(true);
+            }
         });
     }
 
@@ -2969,7 +2980,6 @@ impl Shell {
         self.begin_phone_change("configure");
         let (shell, source) = (Rc::clone(self), self.source.clone());
         glib::spawn_future_local(async move {
-            let secret = password.clone();
             // An error carries what was saved, if anything was: a refused password saved nothing, and a failed enable did not undo
             // the password.
             type Saved = (Option<phone::Status>, ClientError);
@@ -3013,15 +3023,18 @@ impl Shell {
                 }
                 failure => {
                     // Never reflect an accidentally echoed password into the page.
-                    let (saved, why) = match failure {
+                    let (saved, why, about) = match failure {
                         Ok(Err((saved, error))) => {
-                            (saved, phone::redact(&error.to_string(), &secret))
+                            // What the controller printed was scrubbed once, off this thread, before it got here.
+                            let about = saved.is_none() && matches!(error, ClientError::Failed(_));
+                            (saved, error.to_string(), about)
                         }
-                        _ => (None, phone::copy::CHANGE_STOPPED.into()),
+                        _ => (None, phone::copy::CHANGE_STOPPED.into(), false),
                     };
                     shell.end_phone_change(|state| {
-                        // Only a password Go refused is about the password field.
-                        state.error_about_password = saved.is_none();
+                        // Only a password Go refused is about the password field: not a deadline, a missing controller or a
+                        // worker that stopped.
+                        state.error_about_password = about;
                         if saved.is_some() {
                             state.status = saved;
                         }

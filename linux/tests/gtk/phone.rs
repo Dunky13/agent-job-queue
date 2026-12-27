@@ -126,7 +126,7 @@ case "$*" in
   echo "$input" >> "$d/stdin"
   case "$input" in
   '{{"password":"abc"}}') echo '{{"error":"Use at least 4 characters. No special characters required."}}'; exit 125 ;;
-  '{{"password":"echo-me-1234"}}') echo '{{"error":"Cannot use echo-me-1234 here"}}'; exit 125 ;;
+  '{{"password":"echo-me-1234"}}') echo 'Cannot use echo-me-1234 here' >&2; exit 125 ;;
   '{{"password":"correct horse"}}') if [ ! -f "$d/current-enabled" ]; then cp "$d/saved" "$d/current"; fi; cat "$d/current" ;;
   *) exit 8 ;;
   esac ;;
@@ -560,16 +560,26 @@ fn polling(app: &adw::Application) {
     settle(&shell);
     assert_eq!(shell.phone_reads(), reads + 1, "polls never overlap");
     assert_eq!(log(), ["status --json --check-firewall", "status --json"]);
+    // A Refresh pressed while a poll is being read is not lost: it follows, and it has the firewall asked again.
+    shell.poll_phone();
+    shell.read_phone();
+    assert!(shell.phone_in_flight());
+    settle(&shell);
+    assert_eq!(shell.phone_reads(), reads + 3);
+    assert_eq!(
+        &log()[2..],
+        ["status --json", "status --json --check-firewall"]
+    );
     // Another page: the timer ticks and nothing is read.
     shell.show(Page::Permissions);
     settle(&shell);
     shell.poll_phone();
     settle(&shell);
-    assert_eq!(shell.phone_reads(), reads + 1, "no read off the page");
+    assert_eq!(shell.phone_reads(), reads + 3, "no read off the page");
     // Back on the page it is read as it opens, with the firewall asked again; hidden, it is not read.
     shell.show(Page::PhoneAccess);
     settle(&shell);
-    assert_eq!(shell.phone_reads(), reads + 2);
+    assert_eq!(shell.phone_reads(), reads + 4);
     assert_eq!(
         log().last().map(String::as_str),
         Some("status --json --check-firewall")
@@ -579,7 +589,7 @@ fn polling(app: &adw::Application) {
     settle(&shell);
     assert_eq!(
         shell.phone_reads(),
-        reads + 2,
+        reads + 4,
         "no read with the window hidden"
     );
     shell.window.destroy();

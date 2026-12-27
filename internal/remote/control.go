@@ -69,12 +69,24 @@ type remotePaths struct {
 // appStartsService is true where the app, not a launch registration, starts the service once enable has recorded the choice.
 func (p remotePaths) appStartsService() bool { return p.managedApp != "" || p.linuxApp }
 
+// refuseTestMode fails closed: a published build never moves its state, settings and tools to a test mode's, whoever set the
+// variables that ask for it.
+func refuseTestMode(p remotePaths, published bool) error {
+	if published && (p.testing || p.installTesting) {
+		return errors.New("Test mode is not available in a published build")
+	}
+	return nil
+}
+
 func newPaths() (remotePaths, error) {
 	home, err := homeDirectory()
 	if err != nil {
 		return remotePaths{}, err
 	}
 	p := remotePaths{testing: os.Getenv("AGENT_REMOTE_TEST_MODE") == "1", installTesting: os.Getenv("AGENT_QUEUE_INSTALL_TEST_MODE") == "1", home: home}
+	if err := refuseTestMode(p, buildinfo.Published()); err != nil {
+		return remotePaths{}, err
+	}
 	stateDirectory, err := defaultStateDirectory(home)
 	if err != nil && !p.testing {
 		return remotePaths{}, err
@@ -111,6 +123,12 @@ func newPaths() (remotePaths, error) {
 	p.firewallFile = filepath.Join(p.state, "firewall.json")
 	p.children = filepath.Join(p.state, "children")
 	if !p.testing {
+		if runtime.GOOS == "linux" {
+			// The app owns the service. A Linux install has no managed app to complete and no installation record to read, so
+			// whatever file lies in the data directory is not consulted.
+			p.linuxApp = true
+			return p, nil
+		}
 		installed, err := appservices.Load(home)
 		if err != nil {
 			return remotePaths{}, fmt.Errorf("Cannot read managed phone service ownership: %w", err)
@@ -122,13 +140,7 @@ func newPaths() (remotePaths, error) {
 		if err != nil {
 			return remotePaths{}, err
 		}
-		if runtime.GOOS == "linux" {
-			// /usr/bin/agent-remote is no bundle, and no Linux install has a managed app to complete. The app owns the service
-			// even if a stray installation record names one (serviceAction asks linuxApp first).
-			p.linuxApp = true
-		} else {
-			p.managedCandidate, _ = appservices.BundleForExecutable(executable)
-		}
+		p.managedCandidate, _ = appservices.BundleForExecutable(executable)
 	}
 	return p, nil
 }
@@ -293,8 +305,8 @@ type controller struct {
 	newCommand       func(context.Context, string, ...string) *exec.Cmd
 	installMigration bool
 	firewall         firewallControl
-	firewallProbe    func(*Settings) *firewallAdvice // the host firewall's advice; tests replace it
-	release          context.CancelFunc              // ends a deadline extended for a prompt
+	firewallProbe    func(*Settings) firewallFacts // what the host firewall is; tests replace it
+	release          context.CancelFunc            // ends a deadline extended for a prompt
 	lanCategory      networkCategory
 	now              func() time.Time // nil is the clock; tests set it
 }
@@ -306,7 +318,7 @@ func newController(p remotePaths, ctx context.Context) *controller {
 	c.serviceFn = c.serviceAction
 	c.reconcileFn = c.reconcileChildren
 	c.firewall = platformFirewall(ctx, p)
-	c.firewallProbe = c.hostFirewallAdvice
+	c.firewallProbe = c.hostFirewallFacts
 	return c
 }
 

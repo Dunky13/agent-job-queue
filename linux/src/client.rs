@@ -19,19 +19,6 @@ use wait_timeout::ChildExt;
 const OUTPUT_LIMIT: usize = 2_097_152;
 const INPUT_LIMIT: usize = 16_384;
 
-/// The variables that send `agent-remote` to a test mode's directories (`internal/remote/control.go`).
-const TEST_VARIABLES: [&str; 9] = [
-    "AGENT_REMOTE_TEST_MODE",
-    "AGENT_REMOTE_STATE",
-    "AGENT_REMOTE_CONFIG",
-    "AGENT_REMOTE_BIND",
-    "AGENT_REMOTE_TEST_CONTROLLER",
-    "AGENT_REMOTE_TEST_HELPER",
-    "AGENT_REMOTE_TEST_ACK_GATE",
-    "AGENT_REMOTE_TEST_CONTROL_ATTEMPT",
-    "AGENT_QUEUE_INSTALL_TEST_MODE",
-];
-
 #[derive(Debug)]
 pub enum ClientError {
     /// The controller is not installed or could not start.
@@ -310,9 +297,14 @@ impl Client {
             .args(&command.arguments)
             .envs(env.iter().map(|(k, v)| (k, v)));
         if command.controller == Controller::Remote && !cfg!(debug_assertions) {
-            // A release build never lets a variable of the session send phone access to a test mode's directories.
-            for name in TEST_VARIABLES {
-                process.env_remove(name);
+            // A release build never lets a variable of the session send phone access to a test mode's directories: every
+            // `AGENT_REMOTE_` variable and the installer's test signal go, by prefix, so no list here can drift from Go's. (Go also
+            // refuses test mode in a published build.)
+            for (name, _) in std::env::vars_os() {
+                let name = name.to_string_lossy();
+                if name.starts_with("AGENT_REMOTE_") || name == "AGENT_QUEUE_INSTALL_TEST_MODE" {
+                    process.env_remove(&*name);
+                }
             }
         }
         let mut child = process
@@ -351,17 +343,19 @@ impl Client {
         if status.success() {
             return Ok(out);
         }
-        // What a controller printed never carries the password it was given, whole or in part, and is scrubbed before it is cut.
+        // Go's own sentence is shown as Go wrote it: Go never echoes what it was given (a Go test pins that), and replacing letters in
+        // it would garble the only feedback on a refused password. Raw output is not Go's: what a controller printed that is not its
+        // JSON never carries the password it was given, whole or in part, and is scrubbed before it is cut.
+        if command.structured_errors
+            && let Ok(failure) = serde_json::from_slice::<Failure>(&out)
+        {
+            return Err(ClientError::Failed(failure.error));
+        }
         let secret = command
             .input
             .as_deref()
             .and_then(phone::password_in)
             .unwrap_or_default();
-        if command.structured_errors
-            && let Ok(failure) = serde_json::from_slice::<Failure>(&out)
-        {
-            return Err(ClientError::Failed(phone::redact(&failure.error, &secret)));
-        }
         let text = [out, err].concat();
         let text = phone::redact(&String::from_utf8_lossy(&text), &secret);
         let text: String = text.trim().chars().take(1_000).collect();

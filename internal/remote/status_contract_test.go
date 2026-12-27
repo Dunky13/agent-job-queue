@@ -159,8 +159,9 @@ func TestFirewallAdviceIsKeptAndRecomputedOnRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	asked := 0
+	facts := firewallFacts{Firewalld: true, Zone: "home"}
 	advice := linuxFirewallAdvice(8743, true, "home", false, false)
-	c.firewallProbe = func(*Settings) *firewallAdvice { asked++; return advice }
+	c.firewallProbe = func(*Settings) firewallFacts { asked++; return facts }
 	if err := c.enable(); err != nil {
 		t.Fatal(err)
 	}
@@ -184,13 +185,13 @@ func TestFirewallAdviceIsKeptAndRecomputedOnRequest(t *testing.T) {
 		t.Fatalf("a status read asked the firewall (%d)", asked)
 	}
 	// The owner opened the port: asking again, as the page does on open and on Refresh, drops the advice.
-	advice = nil
+	facts.FirewalldOpen = true
 	c.checkFirewall()
 	if asked != 2 || shown() != nil {
 		t.Fatalf("asked %d times, shows %v", asked, shown())
 	}
 	// Advice kept for another port is not shown, and turning access off forgets it.
-	advice = linuxFirewallAdvice(8743, true, "", false, false)
+	facts = firewallFacts{Firewalld: true}
 	c.checkFirewall()
 	other := testSettings()
 	other.Port = 9000
@@ -224,6 +225,79 @@ func TestStatusArgumentsAcceptEachFlagOnce(t *testing.T) {
 	} {
 		if got := statusArguments(strings.Fields(arguments)); got != want {
 			t.Errorf("%q: %v", arguments, got)
+		}
+	}
+}
+
+// What is kept is facts, never command text, and a file that is not exactly those facts shows nothing: a corrupt or tampered file
+// cannot put a line of its own in front of someone who will paste it after sudo.
+func TestAFirewallFileThatIsNotFactsShowsNothing(t *testing.T) {
+	c := fixtureController(t)
+	settings := testSettings()
+	settings.Enabled = true
+	good := `{"port":8743,"firewalld":true,"zone":"home","firewalldOpen":false,"ufw":false}`
+	for name, body := range map[string]string{
+		"good":                good,
+		"corrupt":             `{"port":`,
+		"extra key":           `{"port":8743,"firewalld":true,"zone":"home","firewalldOpen":false,"ufw":false,"commands":["sudo rm -rf /"]}`,
+		"old advice":          `{"port":8743,"advice":{"message":"x","commands":["sudo rm -rf /"]}}`,
+		"a zone with text":    `{"port":8743,"firewalld":true,"zone":"home; sudo rm -rf /","firewalldOpen":false,"ufw":false}`,
+		"another port":        `{"port":9000,"firewalld":true,"zone":"home","firewalldOpen":false,"ufw":false}`,
+		"a port out of range": `{"port":80,"firewalld":true,"zone":"","firewalldOpen":false,"ufw":false}`,
+	} {
+		if err := os.WriteFile(c.p.firewallFile, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := c.storedFirewallAdvice(&settings)
+		if (name == "good") != (got != nil) {
+			t.Errorf("%s: %v", name, got)
+		}
+		if got != nil && !strings.Contains(got.Commands[0], "--zone=home --permanent --add-port=8743/tcp") {
+			t.Errorf("%s: the commands are Go's, built from the facts: %v", name, got.Commands)
+		}
+	}
+	// A file others can write is not read either.
+	if err := os.WriteFile(c.p.firewallFile, []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setMode(t, c.p.firewallFile, 0o666)
+	if got := c.storedFirewallAdvice(&settings); got != nil {
+		t.Errorf("a writable file: %v", got)
+	}
+}
+
+// A published build never takes the state, settings and tools of a test mode, whoever set the variables.
+func TestAPublishedBuildRefusesTestMode(t *testing.T) {
+	for name, p := range map[string]remotePaths{"test mode": {testing: true}, "installer test mode": {installTesting: true}} {
+		if err := refuseTestMode(p, true); err == nil || !strings.Contains(err.Error(), "published build") {
+			t.Errorf("%s in a published build: %v", name, err)
+		}
+		if err := refuseTestMode(p, false); err != nil {
+			t.Errorf("%s in a build that is not published: %v", name, err)
+		}
+	}
+	if err := refuseTestMode(remotePaths{}, true); err != nil {
+		t.Errorf("a published build outside test mode: %v", err)
+	}
+}
+
+// Go never echoes what configure was given, so the shell shows its sentence as it is: a refusal names no part of the input.
+func TestConfigureRefusalsNeverContainTheInput(t *testing.T) {
+	for _, password := range []string{"abc", "pass\nword", "tab\tbed", "nul\x00char", strings.Repeat("é", 37), strings.Repeat("longpassword", 8)} {
+		data, _ := json.Marshal(map[string]any{"password": password})
+		fields, _ := decodeObject(data)
+		_, err := prepareConfiguration(fields)
+		if err == nil {
+			t.Fatalf("accepted %q", password)
+		}
+		runs := []string{password}
+		if len(password) >= 4 {
+			runs = append(runs, password[:4])
+		}
+		for _, run := range runs {
+			if len(run) >= 3 && strings.Contains(err.Error(), run) {
+				t.Errorf("the refusal of %q names %q: %v", password, run, err)
+			}
 		}
 	}
 }

@@ -2,6 +2,7 @@ package remote
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -37,34 +38,56 @@ func linuxFirewallAdvice(port int, firewalld bool, zone string, firewalldOpen, u
 	return &firewallAdvice{Message: fmt.Sprintf("A firewall on this computer may block phones from reaching port %d. To allow it, run:", port), Commands: commands}
 }
 
-// firewallRecord is the advice as it was found for one port: what a status read shows, with no tool run.
-type firewallRecord struct {
-	Port   int             `json:"port"`
-	Advice *firewallAdvice `json:"advice"`
+// firewallFacts is what the host firewall was found to be for one port. Only these facts are kept; the advice, with its commands, is
+// built again from them by `linuxFirewallAdvice` whenever it is shown, so no command text is ever read back from a file.
+type firewallFacts struct {
+	Port          int    `json:"port"`
+	Firewalld     bool   `json:"firewalld"`
+	Zone          string `json:"zone"`
+	FirewalldOpen bool   `json:"firewalldOpen"`
+	UFW           bool   `json:"ufw"`
 }
 
-// recordFirewallAdvice asks the host firewall (once, when access is enabled or when the person asks again) and keeps the answer.
+// zoneName is what a firewalld zone is called; anything else is never put in a command to copy.
+var zoneName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+
+// advice is the advice these facts call for, or nil when there is none or the facts are not believable.
+func (f firewallFacts) advice() *firewallAdvice {
+	if f.Port < 1024 || f.Port > 65535 || f.Zone != "" && !zoneName.MatchString(f.Zone) {
+		return nil
+	}
+	return linuxFirewallAdvice(f.Port, f.Firewalld, f.Zone, f.FirewalldOpen, f.UFW)
+}
+
+// recordFirewallAdvice asks the host firewall (once, when access is enabled or when the person asks again) and keeps what it found.
 func (c *controller) recordFirewallAdvice(settings *Settings) *firewallAdvice {
-	advice := c.firewallProbe(settings)
+	facts := c.firewallProbe(settings)
+	facts.Port = settings.Port
+	advice := facts.advice()
 	if advice == nil {
 		_ = removeIfExists(c.p.firewallFile) // best effort: a status read that cannot read it shows no advice
 	} else {
-		_ = writePrivate(c.p.firewallFile, firewallRecord{Port: settings.Port, Advice: advice})
+		_ = writePrivate(c.p.firewallFile, facts)
 	}
 	return advice
 }
 
-// storedFirewallAdvice is what was kept, if it is about the port in use now.
+// storedFirewallAdvice is the advice for what was kept, if it is about the port in use now. A file that does not read as exactly
+// these facts shows nothing.
 func (c *controller) storedFirewallAdvice(settings *Settings) *firewallAdvice {
-	var record firewallRecord
-	if readPrivate(c.p.firewallFile, &record) != nil || record.Port != settings.Port {
+	var facts firewallFacts
+	if readPrivate(c.p.firewallFile, &facts) != nil || facts.Port != settings.Port {
 		return nil
 	}
-	return record.Advice
+	return facts.advice()
 }
 
 // checkFirewall asks again when the person opens the page or presses Refresh, after the owner may have opened the port.
 func (c *controller) checkFirewall() {
+	// Status writes nothing in the installer's test mode, and keeping the answer is a write.
+	if c.p.installTesting {
+		return
+	}
 	if settings, err := loadSettings(c.p); err == nil && settings != nil && settings.Enabled {
 		c.recordFirewallAdvice(settings)
 	}

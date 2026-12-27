@@ -240,8 +240,13 @@ pub async fn notifications_available() -> bool {
     let Ok(connection) = gio::bus_get_future(gio::BusType::Session).await else {
         return false;
     };
-    bus_serves(&connection, "org.freedesktop.Notifications").await
-        || bus_serves(&connection, "org.gtk.Notifications").await
+    notifications_on(&connection).await
+}
+
+/// The same question of any bus connection (the tests ask private buses, whose services they know).
+pub async fn notifications_on(connection: &gio::DBusConnection) -> bool {
+    bus_serves(connection, "org.freedesktop.Notifications").await
+        || bus_serves(connection, "org.gtk.Notifications").await
 }
 
 /// This session's desktop and whether its notification settings can be opened.

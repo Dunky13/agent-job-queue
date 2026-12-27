@@ -195,12 +195,131 @@ pub fn permissions_page(app: &adw::Application) {
     );
 }
 
-/// The notification service is looked for on the session bus, by the window the app runs. A name nobody owns reads as unavailable and
-/// one a service owns as available. The test makes the first true by looking before it owns anything, and the second by owning the
-/// name itself; a runner whose bus already has a service (one installed, started or activatable) shows the second at once, and the
-/// first half is then not this run's to check.
+/// A private session bus the test owns: no service directory, so nothing can be started on it and nothing runs on it but what the
+/// test puts there. It ends with the value.
+struct PrivateBus {
+    child: std::process::Child,
+    address: String,
+    _directory: std::path::PathBuf,
+}
+
+impl PrivateBus {
+    fn start() -> Self {
+        use std::io::BufRead;
+        let directory = std::env::temp_dir().join(format!(
+            "agent-queue-gtk-bus-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let config = directory.join("bus.conf");
+        std::fs::write(
+            &config,
+            format!(
+                "<busconfig><type>session</type><listen>unix:tmpdir={}</listen><auth>EXTERNAL</auth>\
+                 <policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>\
+                 <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
+                directory.display()
+            ),
+        )
+        .unwrap();
+        let mut child = std::process::Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", config.display()))
+            .args(["--nofork", "--print-address=1"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("dbus-daemon starts");
+        let mut address = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        assert!(address.starts_with("unix:"), "the bus said {address:?}");
+        Self {
+            child,
+            address: address.trim().to_string(),
+            _directory: directory,
+        }
+    }
+
+    fn connect(&self) -> gio::DBusConnection {
+        let address = self.address.clone();
+        let result = Rc::new(RefCell::new(None));
+        let sink = result.clone();
+        glib::spawn_future_local(async move {
+            *sink.borrow_mut() = Some(
+                gio::DBusConnection::for_address_future(
+                    &address,
+                    gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                        | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+                    None,
+                )
+                .await,
+            );
+        });
+        while result.borrow().is_none() {
+            glib::MainContext::default().iteration(true);
+        }
+        let connected = result.borrow_mut().take().unwrap();
+        connected.expect("the private bus accepts a connection")
+    }
+}
+
+impl Drop for PrivateBus {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self._directory);
+    }
+}
+
+fn probe(connection: &gio::DBusConnection) -> bool {
+    let answered = Rc::new(Cell::new(None));
+    let (sink, connection) = (answered.clone(), connection.clone());
+    glib::spawn_future_local(async move {
+        sink.set(Some(permissions::notifications_on(&connection).await));
+    });
+    while answered.get().is_none() {
+        glib::MainContext::default().iteration(true);
+    }
+    answered.get().unwrap()
+}
+
+/// The notification service is looked for on the bus. Both answers are checked on private buses, whatever this runner's own session
+/// has: on one with no service the answer is no, and the same bus, once something owns the freedesktop name, says yes; GNOME Shell's
+/// own name counts too. The window that the app runs asks the session bus, and shows what it was told.
 fn notification_service(app: &adw::Application) {
-    // A live window asks the bus; no controller runs for this page.
+    let empty = PrivateBus::start();
+    let connection = empty.connect();
+    assert!(
+        !probe(&connection),
+        "a bus with no notification service says there is none"
+    );
+    for name in ["org.freedesktop.Notifications", "org.gtk.Notifications"] {
+        let acquired = Rc::new(Cell::new(false));
+        let flag = acquired.clone();
+        let owning = empty.connect();
+        let owner = gio::bus_own_name_on_connection(
+            &owning,
+            name,
+            gio::BusNameOwnerFlags::NONE,
+            move |_, _| flag.set(true),
+            // Nobody owned it a moment ago: losing it now is a failure of this test, not a reason to wait.
+            |_, lost| panic!("the test could not own {lost}"),
+        );
+        while !acquired.get() {
+            glib::MainContext::default().iteration(true);
+        }
+        assert!(probe(&connection), "a service owns {name}");
+        gio::bus_unown_name(owner);
+        drop(owning);
+    }
+    drop(empty);
+
+    // The window asks this session's bus, which may have a service or not: it shows what it was told, in the word and the tone
+    // that go with it, and claims nothing before it is told.
     let shell = Shell::new(
         app,
         Source::Live(agent_queue::client::Client::new("/nonexistent/agent-heavy")),
@@ -210,15 +329,6 @@ fn notification_service(app: &adw::Application) {
     shell.show(Page::Permissions);
     let page = shell.permissions_page().clone();
     let first = || page.words()[0].label().to_string();
-    let wait_for = |want: &str| {
-        for _ in 0..4000 {
-            if first() == want {
-                return;
-            }
-            glib::MainContext::default().iteration(true);
-        }
-        panic!("the notification row never said {want:?}: {:?}", first());
-    };
     assert_eq!(
         first(),
         shown::CHECKING,
@@ -227,26 +337,12 @@ fn notification_service(app: &adw::Application) {
     while first() == shown::CHECKING {
         glib::MainContext::default().iteration(true);
     }
-    if first() == shown::UNAVAILABLE {
-        assert!(page.words()[0].has_css_class("aq-tone-caution"));
-        let acquired = Rc::new(Cell::new(false));
-        let flag = acquired.clone();
-        let owner = gio::bus_own_name(
-            gio::BusType::Session,
-            "org.freedesktop.Notifications",
-            gio::BusNameOwnerFlags::NONE,
-            |_, _| {},
-            move |_, _| flag.set(true),
-            // Nobody owned it a moment ago: losing it now is a failure of this test, not a reason to wait.
-            |_, name| panic!("the test could not own {name}"),
-        );
-        while !acquired.get() {
-            glib::MainContext::default().iteration(true);
-        }
-        shell.read_permissions();
-        wait_for(shown::AVAILABLE);
-        gio::bus_unown_name(owner);
-    }
-    assert!(page.words()[0].has_css_class("aq-tone-positive"));
+    let (word, tone) = if first() == shown::AVAILABLE {
+        (shown::AVAILABLE, "aq-tone-positive")
+    } else {
+        (shown::UNAVAILABLE, "aq-tone-caution")
+    };
+    assert_eq!(first(), word);
+    assert!(page.words()[0].has_css_class(tone));
     shell.window.destroy();
 }
