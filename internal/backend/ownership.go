@@ -191,8 +191,8 @@ func groupExistsWith(pgid int, probe func(int, syscall.Signal) error, snapshot f
 // errGroupLivenessUndecided says the kernel denied the zero-signal probe and the
 // listing did not show a settled group of reaped zombies. Darwin denies the probe
 // while members are still leaving (exiting, or zombie and not yet reaped), and a
-// member of another user answers it the same way, so a caller that has not just
-// signalled the group never reads it as gone. Cleanup, which has, keeps waiting
+// member of another user answers it the same way. Nothing reads it as gone and
+// nothing signals on it; a caller that has just signalled the group keeps waiting
 // for the departure and retains the lock if it does not complete.
 var errGroupLivenessUndecided = errors.New("Cannot verify the owned process group; retaining its lock")
 
@@ -705,9 +705,10 @@ func Cleanup(g *Gate, id int) error {
 }
 
 // waitGroupDeparture polls a group that was just signalled until it is gone or
-// the wait ends. A group the kernel will not vouch for yet is leaving, not
-// foreign: it was verified as owned and signalled moments ago. That verdict is
-// kept as the answer only if the wait ends with it. Any other error ends the wait.
+// the wait ends. Right after the signal an undecided verdict usually means members
+// are still exiting. It can also be a foreign group (a reused pgid, a member that
+// changed user), so it is never acted on: the wait keeps polling and returns the
+// verdict if the window ends with it. Any other error ends the wait.
 func waitGroupDeparture(pgid int, wait time.Duration, exists func(int) (bool, error)) error {
 	var undecided error
 	for deadline := time.Now().Add(wait); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {

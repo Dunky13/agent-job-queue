@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os/exec"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -279,5 +280,38 @@ func TestWaitGroupDepartureFailsClosed(t *testing.T) {
 	e = waitGroupDeparture(42, 5*time.Second, func(int) (bool, error) { calls++; return false, failure })
 	if !errors.Is(e, failure) || calls != 1 {
 		t.Fatalf("another failure did not end the wait: error=%v checks=%d", e, calls)
+	}
+}
+
+// A group that is undecided and then present to the deadline is not released: the
+// wait ends cleanly and the release check refuses it, with the lease still held.
+func TestWaitGroupDepartureLeavesAPresentGroupToTheReleaseCheck(t *testing.T) {
+	g := testGate(t)
+	worker, pgid, _ := liveWorkerRunning(t, `while :; do sleep 1; done`)
+	m := marker(1)
+	for _, key := range []string{"pgid", "pid", "boot_uuid", "members"} {
+		m[key] = worker[key]
+	}
+	m["initial_members"] = worker["members"]
+	if ok, err := AcquireLease(g, m, 1); err != nil || !ok {
+		t.Fatalf("acquire %v %v", ok, err)
+	}
+	calls := 0
+	e := waitGroupDeparture(pgid, 250*time.Millisecond, func(int) (bool, error) {
+		defer func() { calls++ }()
+		if calls == 0 {
+			return false, errGroupLivenessUndecided
+		}
+		return true, nil
+	})
+	if e != nil || calls < 2 {
+		t.Fatalf("a present group ended the wait with an error, or the verdicts were not both seen: error=%v checks=%d", e, calls)
+	}
+	e = releaseCompletedLease(g, 1, m)
+	if e == nil || !strings.Contains(e.Error(), "remains; shared slot retained") {
+		t.Fatalf("a live group's lease was not retained: %v", e)
+	}
+	if held, err := ValidateMarker(g, 1); err != nil || held == nil {
+		t.Fatalf("the lease was released while its group lives: %v %v", held, err)
 	}
 }
