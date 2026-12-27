@@ -8,7 +8,7 @@ use agent_queue::tray::{self, AgentTray};
 use gio::prelude::*;
 use gtk::gio;
 use gtk::glib;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -26,6 +26,25 @@ const WATCHER_XML: &str = r#"<node>
   </interface>
 </node>"#;
 
+/// A watcher on the bus: the owned name, and the object it serves, which goes with it.
+struct Watcher {
+    owner: gio::OwnerId,
+    object: Rc<RefCell<Option<(gio::DBusConnection, gio::RegistrationId)>>>,
+}
+
+impl Watcher {
+    /// Takes the object down and gives the name up, as a watcher that exits does. The bus connection is shared and can
+    /// outlive the name, so the object must not be left on it for the next watcher.
+    fn leave(self) {
+        if let Some((connection, object)) = self.object.take() {
+            connection
+                .unregister_object(object)
+                .expect("the watcher object is taken down");
+        }
+        gio::bus_unown_name(self.owner);
+    }
+}
+
 /// Puts a watcher on the bus that accepts every item, and tells `registered` with each item it is given. It says there is a
 /// tray host while `host` is set. The name is taken only once the object is served, as a real watcher does; `named` is given
 /// the connection when it is, which is where the test emits the watcher's signals from.
@@ -33,17 +52,19 @@ fn own_watcher(
     registered: async_channel::Sender<String>,
     host: Rc<Cell<bool>>,
     named: async_channel::Sender<gio::DBusConnection>,
-) -> gio::OwnerId {
+) -> Watcher {
     let info = gio::DBusNodeInfo::for_xml(WATCHER_XML).expect("the watcher interface");
     let interface = info.lookup_interface(WATCHER).expect("the interface");
-    gio::bus_own_name(
+    let object = Rc::new(RefCell::new(None));
+    let served = object.clone();
+    let owner = gio::bus_own_name(
         gio::BusType::Session,
         WATCHER,
         gio::BusNameOwnerFlags::NONE,
         move |connection, _| {
             let registered = registered.clone();
             let host = host.clone();
-            connection
+            let id = connection
                 .register_object("/StatusNotifierWatcher", &interface)
                 .method_call(move |_, _, _, _, method, parameters, invocation| {
                     if method == "RegisterStatusNotifierItem" {
@@ -63,12 +84,14 @@ fn own_watcher(
                 })
                 .build()
                 .expect("the watcher object");
+            *served.borrow_mut() = Some((connection, id));
         },
         move |connection, _| {
             let _ = named.send_blocking(connection);
         },
         |_, _| {},
-    )
+    );
+    Watcher { owner, object }
 }
 
 /// Tells the tray service the watcher's host changed, as a real watcher does when a host registers or goes.
@@ -122,14 +145,14 @@ fn the_tray_waits_for_a_watcher_that_comes_late_and_follows_it_away_and_back() {
     assert!(item.starts_with("org.kde.StatusNotifierItem-"), "{item}");
 
     // It goes away and comes back, and the tray follows each time.
-    gio::bus_unown_name(owner);
+    owner.leave();
     assert!(!next(&hosts, "the host left"), "the host left");
     let (registered, items) = async_channel::unbounded();
     let (named, _named) = async_channel::unbounded();
     let owner = own_watcher(registered, Rc::new(Cell::new(true)), named);
     assert!(next(&hosts, "the host came back"), "the host came back");
     next(&items, "the item registered again");
-    gio::bus_unown_name(owner);
+    owner.leave();
     let _ = handle.shutdown();
 }
 
@@ -171,6 +194,6 @@ fn a_watcher_without_a_host_is_no_tray_until_a_host_registers_and_again_when_it_
         !next(&hosts, "the host unregistered"),
         "the host unregistered"
     );
-    gio::bus_unown_name(owner);
+    owner.leave();
     let _ = handle.shutdown();
 }
