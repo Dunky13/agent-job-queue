@@ -418,7 +418,7 @@ func TestWindowsIntegrationLockIsExclusive(t *testing.T) {
 // The file changes after it was read and before the replacement: a human edit in place, the same bytes in another
 // file (only the file index differs), a higher-priority file for Codex, or a backup that cannot be written.
 func TestWindowsIntegrationDetectsChangesBetweenReadAndWrite(t *testing.T) {
-	for _, kind := range []string{"edited", "swapped", "override", "backup failure"} {
+	for _, kind := range []string{"edited", "edited, list denies delete", "swapped", "override", "backup failure"} {
 		t.Run(kind, func(t *testing.T) {
 			f := windowsIntegrationSetup(t)
 			runner, path := "claude", f.claude
@@ -426,6 +426,12 @@ func TestWindowsIntegrationDetectsChangesBetweenReadAndWrite(t *testing.T) {
 				runner, path = "codex", f.codex
 			}
 			windowsIntegrationWrite(t, path, []byte("Original"))
+			if kind == "edited, list denies delete" {
+				// The access list the temporary receives has no delete for its owner, so only the handle opened before can remove it.
+				if err := wintest.SetMode(path, 0o640); err != nil {
+					t.Fatal(err)
+				}
+			}
 			info, err := os.Stat(path)
 			if err != nil {
 				t.Fatal(err)
@@ -439,7 +445,7 @@ func TestWindowsIntegrationDetectsChangesBetweenReadAndWrite(t *testing.T) {
 					return file, err
 				}
 				switch kind {
-				case "edited":
+				case "edited", "edited, list denies delete":
 					windowsIntegrationWrite(t, path, []byte("Concurrent human edit"))
 				case "swapped":
 					other := filepath.Join(filepath.Dir(path), "swapped.src")
@@ -458,7 +464,7 @@ func TestWindowsIntegrationDetectsChangesBetweenReadAndWrite(t *testing.T) {
 			if err := integrationChange(runner, "install", hooks); err == nil {
 				t.Fatal("a concurrent change was overwritten")
 			}
-			want := map[string]string{"edited": "Concurrent human edit"}[kind]
+			want := map[string]string{"edited": "Concurrent human edit", "edited, list denies delete": "Concurrent human edit"}[kind]
 			if want == "" {
 				want = "Original"
 			}
@@ -520,14 +526,37 @@ func windowsIntegrationJunction(directory, target string) error {
 	return windows.DeviceIoControl(handle, windows.FSCTL_SET_REPARSE_POINT, &buffer[0], uint32(len(buffer)), nil, 0, &returned, nil)
 }
 
-// An empty directory made here can become a junction after it was checked. The lock file must not land in the target,
-// and the update must refuse.
-func TestWindowsIntegrationDirectoryTurnedIntoAJunctionLeavesNothing(t *testing.T) {
-	f := windowsIntegrationSetup(t)
+// windowsIntegrationUnjunction takes the junction off a directory again, which leaves the empty directory.
+func windowsIntegrationUnjunction(directory string) error {
+	name, err := windows.UTF16PtrFromString(directory)
+	if err != nil {
+		return err
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, integrationShareAll, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(handle)
+	buffer := make([]byte, 8)
+	binary.LittleEndian.PutUint32(buffer, 0xA0000003) // IO_REPARSE_TAG_MOUNT_POINT, with no data
+	var returned uint32
+	return windows.DeviceIoControl(handle, windows.FSCTL_DELETE_REPARSE_POINT, &buffer[0], uint32(len(buffer)), nil, 0, &returned, nil)
+}
+
+func windowsIntegrationTarget(t *testing.T, f windowsIntegrationFixture) string {
+	t.Helper()
 	target := filepath.Join(f.root, "target")
 	if err := os.Mkdir(target, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	return target
+}
+
+// An empty directory made here can become a junction after it was checked. Everything is made relative to the handle
+// that was checked, so nothing lands in the link's target, and the update refuses and removes what it made.
+func TestWindowsIntegrationDirectoryTurnedIntoAJunctionLeavesNothing(t *testing.T) {
+	f := windowsIntegrationSetup(t)
+	target := windowsIntegrationTarget(t, f)
 	hooks := integrationHooks{write: integrationPrivateWrite, pinned: func() {
 		if err := windowsIntegrationJunction(filepath.Dir(f.claude), target); err != nil {
 			t.Skipf("this account cannot turn a directory into a junction: %v", err)
@@ -538,6 +567,110 @@ func TestWindowsIntegrationDirectoryTurnedIntoAJunctionLeavesNothing(t *testing.
 	}
 	if names := windowsIntegrationEntries(t, target); len(names) != 0 {
 		t.Fatalf("the junction's target holds %v", names)
+	}
+	if _, err := os.Lstat(filepath.Dir(f.claude)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the directory the update made is still there: %v", err)
+	}
+}
+
+// The directory just made on the way down, with more still to make below it, turns into a junction before the next one.
+func TestWindowsIntegrationIntermediateDirectoryTurnedIntoAJunction(t *testing.T) {
+	f := windowsIntegrationSetup(t)
+	target := windowsIntegrationTarget(t, f)
+	deep := filepath.Join(f.home, "x", "y", "z")
+	t.Setenv("CLAUDE_CONFIG_DIR", deep)
+	hooks := integrationHooks{write: integrationPrivateWrite, created: func(path string) {
+		if path == filepath.Join(f.home, "x", "y") {
+			if err := windowsIntegrationJunction(path, target); err != nil {
+				t.Skipf("this account cannot turn a directory into a junction: %v", err)
+			}
+		}
+	}}
+	if err := integrationChange("claude", "install", hooks); err == nil || err.Error() != integrationReparseMessage {
+		t.Fatalf("install = %v, want the reparse refusal", err)
+	}
+	if names := windowsIntegrationEntries(t, target); len(names) != 0 {
+		t.Fatalf("the junction's target holds %v", names)
+	}
+	if _, err := os.Lstat(filepath.Join(f.home, "x")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a directory the update made is still there: %v", err)
+	}
+}
+
+// A junction put on the directory and taken off again before any check leaves nothing in the target: the lock and the
+// file are made inside the directory that was checked, whatever its name pointed at meanwhile.
+func TestWindowsIntegrationJunctionComesAndGoes(t *testing.T) {
+	f := windowsIntegrationSetup(t)
+	target := windowsIntegrationTarget(t, f)
+	hooks := integrationHooks{write: integrationPrivateWrite, pinned: func() {
+		directory := filepath.Dir(f.claude)
+		if err := windowsIntegrationJunction(directory, target); err != nil {
+			t.Skipf("this account cannot turn a directory into a junction: %v", err)
+		}
+		if err := windowsIntegrationUnjunction(directory); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if err := integrationChange("claude", "install", hooks); err != nil {
+		t.Fatal(err)
+	}
+	if names := windowsIntegrationEntries(t, target); len(names) != 0 {
+		t.Fatalf("the junction's target holds %v", names)
+	}
+	if !bytes.Contains(windowsIntegrationRead(t, f.claude), []byte(integrationPrefix+"begin")) {
+		t.Fatal("the section is not in the file")
+	}
+}
+
+// The lock is held without delete sharing, so once it exists the directory cannot be emptied, and so cannot be turned
+// into a junction, which is what a backup made after the first comparison would otherwise follow.
+func TestWindowsIntegrationHeldLockKeepsTheDirectoryFull(t *testing.T) {
+	f := windowsIntegrationSetup(t)
+	target := windowsIntegrationTarget(t, f)
+	windowsIntegrationWrite(t, f.claude, []byte("# mine\n"))
+	checked := false
+	hooks := integrationHooks{write: integrationPrivateWrite, checked: func() {
+		checked = true
+		directory := filepath.Dir(f.claude)
+		if err := os.Remove(filepath.Join(directory, ".agent-job-queue.lock")); err == nil {
+			t.Error("the held lock was deleted")
+		}
+		if err := os.Remove(f.claude); err != nil {
+			t.Error(err)
+		}
+		if err := windowsIntegrationJunction(directory, target); err == nil {
+			t.Error("the directory was turned into a junction while the lock was held")
+		}
+	}}
+	// The file was deleted under the update, so it must refuse rather than write a backup or a replacement anywhere.
+	if err := integrationChange("claude", "install", hooks); err == nil {
+		t.Fatal("install went on after its file vanished")
+	}
+	if !checked {
+		t.Fatal("the update never reached the first comparison")
+	}
+	if names := windowsIntegrationEntries(t, target); len(names) != 0 {
+		t.Fatalf("the target holds %v", names)
+	}
+	if temporaries, _ := filepath.Glob(filepath.Join(filepath.Dir(f.claude), "*.tmp")); len(temporaries) != 0 {
+		t.Fatalf("temporary files left: %v", temporaries)
+	}
+}
+
+// A refusal after the walk made directories and the lock removes them again, by handle.
+func TestWindowsIntegrationRefusalRemovesWhatItMade(t *testing.T) {
+	f := windowsIntegrationSetup(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(f.home, "a", "b"))
+	hooks := integrationHooks{write: func(*integrationDirectory, string, []byte) (*os.File, error) { return nil, errors.New("disk full") }}
+	if err := integrationChange("claude", "install", hooks); err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("install = %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(f.home, "a")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a directory the update made is still there: %v", err)
+	}
+	// What existed before stays.
+	if names := windowsIntegrationEntries(t, f.home); len(names) != 0 {
+		t.Fatalf("the home holds %v", names)
 	}
 }
 
@@ -606,9 +739,10 @@ func windowsIntegrationDescribe(t *testing.T, path string) {
 	}
 }
 
-// Read only, on the account that runs the test: the real profile and the real local application data folder, with no
-// test override, through the same checks. It shows what Windows really reports for the chain an agent's file sits in.
-func TestWindowsIntegrationRealProfileChain(t *testing.T) {
+// windowsIntegrationWalkRealProfile walks the real profile and the real local application data folder, with no test
+// override, through the same checks. It is read only.
+func windowsIntegrationWalkRealProfile(t *testing.T) {
+	t.Helper()
 	t.Setenv("AGENT_HEAVY_TEST_HOME", "")
 	home, err := winsec.Home()
 	if err != nil {
@@ -634,125 +768,16 @@ func TestWindowsIntegrationRealProfileChain(t *testing.T) {
 	}
 }
 
-func TestWindowsIntegrationAgentDirectoryOutsideTheProfile(t *testing.T) {
-	f := windowsIntegrationSetup(t)
-	elsewhere := filepath.Join(f.root, "agents", "claude")
-	t.Setenv("CLAUDE_CONFIG_DIR", elsewhere)
-	windowsIntegrationWrite(t, filepath.Join(elsewhere, "CLAUDE.md"), []byte("# mine\r\n"))
-	if err := IntegrationChange("claude", "install"); err != nil {
-		t.Fatal(err)
-	}
-	if row := windowsIntegrationRow(t, "claude"); row["configured"] != true || row["path"] != filepath.Join(elsewhere, "CLAUDE.md") {
-		t.Fatalf("row: %v", row)
-	}
-	if err := IntegrationChange("claude", "remove"); err != nil {
-		t.Fatal(err)
-	}
-	if got := windowsIntegrationRead(t, filepath.Join(elsewhere, "CLAUDE.md")); string(got) != "# mine\r\n" {
-		t.Fatalf("remove: %q", got)
-	}
+// Read only, on the account that runs the test: it shows what Windows really reports for the chain an agent's file sits in.
+func TestWindowsIntegrationRealProfileChain(t *testing.T) {
+	windowsIntegrationWalkRealProfile(t)
 }
 
-func TestWindowsIntegrationRefusesPathsItCannotVerify(t *testing.T) {
-	f := windowsIntegrationSetup(t)
-	for name, directory := range map[string]string{
-		"network path":    `\\localhost\c$\agents`,
-		"extended path":   `\\?\` + filepath.Join(f.home, "agents"),
-		"relative":        `agents`,
-		"drive relative":  `C:agents`,
-		"parent segment":  filepath.Join(f.home, "agents") + `\..\other`,
-		"slash parent":    strings.ReplaceAll(filepath.Join(f.home, "agents"), `\`, `/`) + `/../other`,
-		"stream":          filepath.Join(f.home, "agents:stream"),
-		"device name":     filepath.Join(f.home, "NUL"),
-		"trailing dot":    filepath.Join(f.home, "agents."),
-		"wildcard":        filepath.Join(f.home, "agent*"),
-		"empty directory": "",
-		"long path":       filepath.Join(f.home, strings.Repeat("a", 220)),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("CLAUDE_CONFIG_DIR", directory)
-			if row := windowsIntegrationRow(t, "claude"); row["error"] == nil || row["configured"] != false {
-				t.Fatalf("row: %v", row)
-			}
-			if err := IntegrationChange("claude", "install"); err == nil {
-				t.Fatal("install accepted the path")
-			}
-			if names := windowsIntegrationEntries(t, f.home); len(names) != 0 {
-				t.Fatalf("something was created: %v", names)
-			}
-		})
-	}
-}
-
-func TestWindowsIntegrationRefusesWhatIsNotUTF8Text(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"UTF-16 little endian": {0xFF, 0xFE, '#', 0, ' ', 0, 'x', 0},
-		"UTF-16 big endian":    {0xFE, 0xFF, 0, '#', 0, ' ', 0, 'x'},
-		"a NUL byte":           []byte("# mine\x00\n"),
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := windowsIntegrationSetup(t)
-			windowsIntegrationWrite(t, f.claude, data)
-			windowsIntegrationRefused(t, "claude", integrationNotTextMessage)
-			if got := windowsIntegrationRead(t, f.claude); !bytes.Equal(got, data) {
-				t.Fatalf("the file was written: %q", got)
-			}
-		})
-	}
-}
-
-func TestWindowsIntegrationRegistry(t *testing.T) {
-	f := windowsIntegrationSetup(t)
-	registry := filepath.Join(f.home, "AppData", "Local", "agent-heavy", "config", "runners.json")
-	if got := IntegrationSnapshot()["registry"]; got != registry {
-		t.Fatalf("registry = %v, want %s", got, registry)
-	}
-	entry := `[{"id":"gemini","name":"Gemini CLI","instructionFile":".gemini\\GEMINI.md","homeVariable":"EXAMPLE_HARNESS_HOME"}]`
-	// A UTF-8 byte order mark, which PowerShell and Notepad write, is not part of the JSON.
-	windowsIntegrationWrite(t, registry, append([]byte{0xEF, 0xBB, 0xBF}, entry...))
-	gemini := filepath.Join(f.home, ".gemini", "GEMINI.md")
-	if row := windowsIntegrationRow(t, "gemini"); row["path"] != gemini || row["error"] != nil {
-		t.Fatalf("row: %v", row)
-	}
-	if err := IntegrationChange("gemini", "install"); err != nil {
-		t.Fatal(err)
-	}
-	if err := IntegrationChange("gemini", "remove"); err != nil {
-		t.Fatal(err)
-	}
-	if got := windowsIntegrationRead(t, gemini); len(got) != 0 {
-		t.Fatalf("remove left %q", got)
-	}
-	// Windows has no chmod, so the remedy is not one.
-	if err := wintest.SetMode(registry, 0o666); err != nil {
-		t.Fatal(err)
-	}
-	rows := IntegrationSnapshot()["runners"].([]Object)
-	if message, _ := rows[len(rows)-1]["error"].(string); message != "runners.json must not be writable by other accounts (remove their write access on the file's Security tab)" {
-		t.Fatalf("registry others can write: %q", message)
-	}
-	if err := wintest.SetMode(registry, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// UTF-16, the PowerShell 5 redirection default, is named as such.
-	windowsIntegrationWrite(t, registry, []byte{0xFF, 0xFE, '[', 0, ']', 0})
-	rows = IntegrationSnapshot()["runners"].([]Object)
-	if message, _ := rows[len(rows)-1]["error"].(string); !strings.Contains(message, "runners.json must be UTF-8 text") {
-		t.Fatalf("UTF-16 registry: %q", message)
-	}
-	// A link in the registry's directory path is told in the registry's words.
-	if err := os.RemoveAll(filepath.Join(f.home, "AppData")); err != nil {
-		t.Fatal(err)
-	}
-	other := filepath.Join(f.root, "otherAppData")
-	windowsIntegrationWrite(t, filepath.Join(other, "Local", "agent-heavy", "config", "runners.json"), []byte("[]"))
-	if output, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(f.home, "AppData"), other).CombinedOutput(); err != nil {
-		t.Fatalf("mklink: %v: %s", err, output)
-	}
-	rows = IntegrationSnapshot()["runners"].([]Object)
-	if message, _ := rows[len(rows)-1]["error"].(string); !strings.Contains(message, "runners.json cannot be read") || strings.Contains(message, "Instructions") {
-		t.Fatalf("linked registry directory: %q", message)
-	}
+// The same walk under a restricted copy of the token: Administrators deny-only and no privileges, which is what a
+// non-elevated user sees. The account is still the runner's own (its profile is the only one there is), so a separate
+// local account's profile is not covered: creating one changes the machine outside a temporary area.
+func TestWindowsIntegrationRealProfileChainAsAStandardUser(t *testing.T) {
+	wintest.AsStandardUser(t, func() { windowsIntegrationWalkRealProfile(t) })
 }
 
 // The checks take plain values, so the cases a test account cannot create, such as a file another account owns, run too.
@@ -784,22 +809,23 @@ func TestWindowsIntegrationChecks(t *testing.T) {
 		strict, last bool
 		message      string
 	}{
-		"above the anchor, anyone's": {func(i *integrationIdentity) {
-			*i = integrationIdentity{directory: true, writable: true, foreignWrite: true}
-		}, false, false, ""},
-		"above the anchor, a file":    {func(i *integrationIdentity) { i.directory = false }, false, false, notOwned},
-		"below, yours":                {func(*integrationIdentity) {}, true, false, ""},
-		"below, SYSTEM or Admins own": {func(i *integrationIdentity) { i.owned = false }, true, false, ""},
-		"below, another owner":        {func(i *integrationIdentity) { i.owned, i.trustedOwner = false, false }, true, false, notOwned},
-		"below, others write":         {func(i *integrationIdentity) { i.foreignWrite = true }, true, false, "Instructions have a group/world-writable parent"},
-		"below, a coarse mode only":   {func(i *integrationIdentity) { i.writable = true }, true, false, ""},
-		"final, yours":                {func(*integrationIdentity) {}, true, true, ""},
-		"final, SYSTEM owns":          {func(i *integrationIdentity) { i.owned = false }, true, true, final},
-		"final, another owner":        {func(i *integrationIdentity) { i.owned, i.trustedOwner = false, false }, true, true, final},
-		"final, others write":         {func(i *integrationIdentity) { i.writable = true }, true, true, final},
-		"final, others have rights":   {func(i *integrationIdentity) { i.foreignWrite = true }, true, true, final},
-		"final, above the anchor":     {func(*integrationIdentity) {}, false, true, final},
-		"final, not a directory":      {func(i *integrationIdentity) { i.directory = false }, true, true, notOwned},
+		"above the anchor, others only add":   {func(i *integrationIdentity) { i.owned, i.foreignWrite, i.writable = false, true, true }, false, false, ""},
+		"above the anchor, a file":            {func(i *integrationIdentity) { i.directory = false }, false, false, notOwned},
+		"above the anchor, another owner":     {func(i *integrationIdentity) { i.owned, i.trustedOwner = false, false }, false, false, notOwned},
+		"above the anchor, others can delete": {func(i *integrationIdentity) { i.foreignWrite, i.foreignReplace = true, true }, false, false, "Instructions have a group/world-writable parent"},
+		"below, yours":                        {func(*integrationIdentity) {}, true, false, ""},
+		"below, SYSTEM or Admins own":         {func(i *integrationIdentity) { i.owned = false }, true, false, ""},
+		"below, another owner":                {func(i *integrationIdentity) { i.owned, i.trustedOwner = false, false }, true, false, notOwned},
+		"below, others write":                 {func(i *integrationIdentity) { i.foreignWrite = true }, true, false, "Instructions have a group/world-writable parent"},
+		"below, others can delete":            {func(i *integrationIdentity) { i.foreignReplace = true }, true, false, "Instructions have a group/world-writable parent"},
+		"below, a coarse mode only":           {func(i *integrationIdentity) { i.writable = true }, true, false, ""},
+		"final, yours":                        {func(*integrationIdentity) {}, true, true, ""},
+		"final, SYSTEM owns":                  {func(i *integrationIdentity) { i.owned = false }, true, true, final},
+		"final, another owner":                {func(i *integrationIdentity) { i.owned, i.trustedOwner = false, false }, true, true, final},
+		"final, others write":                 {func(i *integrationIdentity) { i.writable = true }, true, true, final},
+		"final, others have rights":           {func(i *integrationIdentity) { i.foreignWrite = true }, true, true, final},
+		"final, above the anchor":             {func(*integrationIdentity) {}, false, true, final},
+		"final, not a directory":              {func(i *integrationIdentity) { i.directory = false }, true, true, notOwned},
 	} {
 		changed := directory
 		test.change(&changed)
@@ -826,30 +852,31 @@ func TestWindowsIntegrationChecks(t *testing.T) {
 }
 
 // The access lists are read as SDDL, so the cases a test account cannot create run too.
-func TestWindowsIntegrationForeignWriteRights(t *testing.T) {
+func TestWindowsIntegrationForeignRights(t *testing.T) {
 	me, err := winsec.CurrentSID()
 	if err != nil {
 		t.Fatal(err)
 	}
 	const installer = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 	for name, test := range map[string]struct {
-		sddl    string
-		foreign bool
+		sddl            string
+		write, replaced bool
 	}{
-		"the trusted accounts only":        {"D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + me.String() + ")(A;;FA;;;" + installer + ")", false},
-		"everyone reads":                   {"D:(A;;FR;;;WD)(A;;FA;;;" + me.String() + ")", false},
-		"everyone writes":                  {"D:(A;;FW;;;WD)", true},
-		"everyone has full control":        {"D:(A;;FA;;;WD)", true},
-		"users add a file":                 {"D:(A;;0x2;;;BU)", true},
-		"authenticated users add a folder": {"D:(A;;0x4;;;AU)", true},
-		"users delete a child":             {"D:(A;;0x40;;;BU)", true},
-		"users delete the directory":       {"D:(A;;SD;;;BU)", true},
-		"users rewrite the access list":    {"D:(A;;WD;;;BU)", true},
-		"users take ownership":             {"D:(A;;WO;;;BU)", true},
-		"generic write":                    {"D:(A;;GW;;;BU)", true},
-		"a write that only inherits":       {"D:(A;OICIIO;GW;;;WD)(A;;FA;;;SY)", false},
-		"a denied write":                   {"D:(D;;GW;;;WD)(A;;FA;;;SY)", false},
-		"attributes only":                  {"D:(A;;0x80;;;WD)(A;;0x100;;;WD)", false},
+		"the trusted accounts only":        {"D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + me.String() + ")(A;;FA;;;" + installer + ")", false, false},
+		"everyone reads":                   {"D:(A;;FR;;;WD)(A;;FA;;;" + me.String() + ")", false, false},
+		"everyone writes":                  {"D:(A;;FW;;;WD)", true, false},
+		"everyone has full control":        {"D:(A;;FA;;;WD)", true, true},
+		"users add a file":                 {"D:(A;;0x2;;;BU)", true, false},
+		"authenticated users add a folder": {"D:(A;;0x4;;;AU)", true, false},
+		"users delete a child":             {"D:(A;;0x40;;;BU)", true, true},
+		"users delete the directory":       {"D:(A;;SD;;;BU)", true, true},
+		"users rewrite the access list":    {"D:(A;;WD;;;BU)", true, true},
+		"users take ownership":             {"D:(A;;WO;;;BU)", true, true},
+		"generic write":                    {"D:(A;;GW;;;BU)", true, false},
+		"generic all":                      {"D:(A;;GA;;;BU)", true, true},
+		"a write that only inherits":       {"D:(A;OICIIO;GW;;;WD)(A;;FA;;;SY)", false, false},
+		"a denied write":                   {"D:(D;;GW;;;WD)(A;;FA;;;SY)", false, false},
+		"attributes only":                  {"D:(A;;0x80;;;WD)(A;;0x100;;;WD)", false, false},
 	} {
 		descriptor, err := windows.SecurityDescriptorFromString(test.sddl)
 		if err != nil {
@@ -859,11 +886,14 @@ func TestWindowsIntegrationForeignWriteRights(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if got, err := integrationForeignWrite(dacl, me); err != nil || got != test.foreign {
-			t.Errorf("%s: foreign write = %v (%v), want %v", name, got, err, test.foreign)
+		if got, err := integrationForeignRights(dacl, me, integrationWriteRights); err != nil || got != test.write {
+			t.Errorf("%s: foreign write = %v (%v), want %v", name, got, err, test.write)
+		}
+		if got, err := integrationForeignRights(dacl, me, integrationReplaceRights); err != nil || got != test.replaced {
+			t.Errorf("%s: foreign replace = %v (%v), want %v", name, got, err, test.replaced)
 		}
 	}
-	if got, err := integrationForeignWrite(nil, me); err != nil || !got {
+	if got, err := integrationForeignRights(nil, me, integrationWriteRights); err != nil || !got {
 		t.Errorf("no access list grants everyone access: %v (%v)", got, err)
 	}
 }

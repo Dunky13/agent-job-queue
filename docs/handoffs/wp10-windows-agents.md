@@ -57,3 +57,4 @@ CI results are in the pull request. Local: see the PR body.
 ## Next
 
 1. Run the page against a real `agent-heavy.exe` on a real Windows account, with Narrator and a high-contrast theme.
+2. The remaining Windows rows (Phone access, About and updates, Permissions, Assist, notifications) are the open rows of the Windows column in the [spec](../specs/cross-platform-desktop.md) parity table, one WP10 pull request per row group.
