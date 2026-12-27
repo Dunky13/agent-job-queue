@@ -510,7 +510,12 @@ fn live_walkthrough(app: &adw::Application, shared: &serde_json::Value) {
     );
     phone_page.save_button().emit_clicked();
     settle(&shell);
-    let sent = shell.phone_sent();
+    // One change on the page, two commands to Go: the password, then access with it.
+    assert_eq!(
+        shell.phone_sent().last().map(String::as_str),
+        Some("configure")
+    );
+    let sent = log();
     assert_eq!(&sent[sent.len() - 2..], ["configure", "enable"]);
     assert_eq!(*told.borrow(), [true, false, true]);
     assert!(has(&phone_page.shown_text(), &notice(2)));
