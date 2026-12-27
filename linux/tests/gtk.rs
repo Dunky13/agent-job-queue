@@ -795,10 +795,11 @@ fn row_buttons(widget: &gtk::Widget) -> Vec<gtk::Button> {
 }
 
 fn collect(widget: &gtk::Widget, out: &mut Vec<gtk::Button>) {
-    if let Some(button) = widget.downcast_ref::<gtk::Button>() {
-        if button.label().is_some() && button.is_visible() {
-            out.push(button.clone());
-        }
+    if let Some(button) = widget.downcast_ref::<gtk::Button>()
+        && button.label().is_some()
+        && button.is_visible()
+    {
+        out.push(button.clone());
     }
     let mut child = widget.first_child();
     while let Some(c) = child {

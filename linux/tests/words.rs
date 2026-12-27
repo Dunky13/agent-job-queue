@@ -130,10 +130,10 @@ fn text(line: &[Segment]) -> String {
 fn jobs_with_tone(id: i64, tone: Option<&str>) -> agent_queue::model::Snapshot {
     let mut value: Value = serde_json::from_slice(&fixture("queue.json")).unwrap();
     for job in value["jobs"].as_array_mut().unwrap() {
-        if job["id"] == id {
-            if let Some(tone) = tone {
-                job["elapsedTone"] = tone.into();
-            }
+        if job["id"] == id
+            && let Some(tone) = tone
+        {
+            job["elapsedTone"] = tone.into();
         }
     }
     parse_status(value.to_string().as_bytes()).expect("the edited fixture parses")
