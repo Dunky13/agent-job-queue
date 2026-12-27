@@ -235,12 +235,14 @@ func TestUpdateFeedAcceptsSparklesOwnSignedOutput(t *testing.T) {
 	if err != nil || feed.Build != 840 || feed.Version != "0.1.0" || feed.ReleaseURL != "https://github.com/Dunky13/agent-job-queue/releases/tag/build-840-340fe88" {
 		t.Fatalf("live feed = %+v, %v", feed, err)
 	}
-	// Every byte is covered: the signed part by the signature, the trailer by its strict shape and the length field.
+	// Every bit is covered: the signed part by the signature, the trailer by its strict shape, the length field and the strict decoding.
 	for i := range live {
-		changed := bytes.Clone(live)
-		changed[i] ^= 1
-		if _, err := ValidateUpdateFeed(key, changed); err == nil {
-			t.Fatalf("a change at byte %d was accepted", i)
+		for bit := 0; bit < 8; bit++ {
+			changed := bytes.Clone(live)
+			changed[i] ^= 1 << bit
+			if _, err := ValidateUpdateFeed(key, changed); err == nil {
+				t.Fatalf("a change of bit %d at byte %d was accepted", bit, i)
+			}
 		}
 	}
 	report, err := updateCheckReport("0.1.0", 839, true, func() ([]byte, error) { return live, nil })
@@ -249,9 +251,44 @@ func TestUpdateFeedAcceptsSparklesOwnSignedOutput(t *testing.T) {
 	}
 }
 
-// The redirect rules the privacy claim rests on, run through the client's own CheckRedirect: one same-host redirect is followed, and
-// a redirect to http, to another host or past three is refused.
-func TestUpdateCheckFollowsOnlySameHostHTTPSRedirects(t *testing.T) {
+// The redirect rules the privacy claim rests on, one case each, through the function the client uses. A case names the rule that must
+// refuse it, so removing any rule changes that case's answer: the scheme, the host (a port is part of it) and the count of three.
+func TestUpdateFeedRedirectRules(t *testing.T) {
+	request := func(url string) *http.Request {
+		r, err := http.NewRequest(http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	first := request(UpdateFeedURL)
+	for _, c := range []struct {
+		name string
+		to   string
+		sent int // requests made so far, the length of via
+		want string
+	}{
+		{"same host, another path (what a relative Location resolves to)", "https://dunky13.github.io/agent-job-queue/b", 1, ""},
+		{"third redirect", "https://dunky13.github.io/b", 3, ""},
+		{"fourth redirect", "https://dunky13.github.io/b", 4, "Too many"},
+		{"another host", "https://example.invalid/b", 1, "another host"},
+		{"same host, another port", "https://dunky13.github.io:8443/b", 1, "another host"},
+		{"https to http", "http://dunky13.github.io/b", 1, "HTTPS"},
+	} {
+		via := make([]*http.Request, c.sent)
+		for i := range via {
+			via[i] = first
+		}
+		err := updateFeedRedirects(request(c.to), via)
+		if (c.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+}
+
+// Through the real client: a redirect inside the host is followed and a chain stops at the count. (A redirect to http or another host
+// cannot be told apart here from a refused connection, so those rules are the table's.)
+func TestUpdateCheckFollowsRedirectsWithinTheHost(t *testing.T) {
 	body := updateTestFeed(t, nil)
 	hops := 0
 	var server *httptest.Server
@@ -264,11 +301,6 @@ func TestUpdateCheckFollowsOnlySameHostHTTPSRedirects(t *testing.T) {
 		case "/chain":
 			hops++
 			http.Redirect(w, r, "/chain", http.StatusFound)
-		case "/plain":
-			http.Redirect(w, r, strings.Replace(server.URL, "https://", "http://", 1)+"/appcast.xml", http.StatusFound)
-		case "/elsewhere":
-			// A different host name for the same listener: refused before any connection is made.
-			http.Redirect(w, r, strings.Replace(server.URL, "127.0.0.1", "localhost", 1)+"/appcast.xml", http.StatusFound)
 		}
 	}))
 	defer server.Close()
@@ -284,10 +316,8 @@ func TestUpdateCheckFollowsOnlySameHostHTTPSRedirects(t *testing.T) {
 	if err := fetch("/moved"); err != nil {
 		t.Errorf("a redirect inside the host was refused: %v", err)
 	}
-	for _, path := range []string{"/plain", "/elsewhere", "/chain"} {
-		if err := fetch(path); err == nil {
-			t.Errorf("%s was followed", path)
-		}
+	if err := fetch("/chain"); err == nil {
+		t.Error("a chain of redirects was followed to its end")
 	}
 	if hops != 4 {
 		t.Errorf("a chain was followed %d times, want the first request and three redirects", hops)

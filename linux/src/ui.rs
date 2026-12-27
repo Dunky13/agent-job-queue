@@ -2761,6 +2761,12 @@ impl Shell {
             }
         }
         self.update_updates();
+        // Turning checks off says the person no longer wants update notices: one still showing goes too.
+        if !on && self.updates_state.borrow().error.is_none() {
+            if let Some(hook) = self.on_update.borrow().as_ref() {
+                hook(updates::Outcome::Withdraw);
+            }
+        }
         self.update_tick();
     }
 

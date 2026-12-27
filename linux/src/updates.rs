@@ -24,7 +24,7 @@ pub mod copy {
     pub const VERSION: &str = "Version";
     pub const UNKNOWN_VERSION: &str = "Unknown version";
     pub const UNTRACKED_BUILD: &str = "{} · untracked build";
-    /// The Mac's third part marks a build its metadata could not confirm; there is none here, so it is empty.
+    /// The third part is the Mac's marker for a build that was never published (`UNTRACKED_SUFFIX`), or empty.
     pub const BUILD: &str = "{} · build {}{}";
     /// The Mac marks a build its metadata cannot confirm as published (`" (untracked)"`).
     pub const UNTRACKED_SUFFIX: &str = " (untracked)";
@@ -848,7 +848,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("updates.json");
         let store = Store::at(path.clone());
-        let on = format!(r#"{{"automatic":true,"x":"{}"}}"#, "a".repeat(5000));
+        // Valid, and accepted but for its size: only the bound refuses it.
+        let on = format!(r#"{{"automatic":true}}{}"#, " ".repeat(5000));
         std::fs::write(&path, on).unwrap();
         assert!(!store.load().automatic);
         std::fs::write(&path, r#"{"automatic":true}"#).unwrap();

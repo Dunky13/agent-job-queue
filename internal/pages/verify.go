@@ -37,8 +37,10 @@ func verifySignatures(key ed25519.PublicKey, archive, signedFeed []byte) error {
 	if err != nil || !ed25519.Verify(key, archive, archiveSignature) {
 		return errors.New("The archive signature does not verify against the Sparkle public key; SPARKLE_ED_PRIVATE_KEY may not match it. " + docsPointer)
 	}
-	if _, err := backend.VerifyFeedSignature(key, signedFeed); err != nil {
-		return errors.New(err.Error() + "; SPARKLE_ED_PRIVATE_KEY may not match the public key. " + docsPointer)
+	if _, err := backend.VerifyFeedSignature(key, signedFeed); errors.Is(err, backend.ErrFeedSignatureMismatch) {
+		return errors.New(err.Error() + "; SPARKLE_ED_PRIVATE_KEY may not match it. " + docsPointer)
+	} else if err != nil {
+		return err
 	}
 	return nil
 }

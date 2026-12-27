@@ -549,6 +549,16 @@ jobs:
             cargo-${{ runner.os }}-${{ runner.arch }}-linux-packages-
       - name: Build the binaries with cgo and the release app, stage the tree and the tarball
         run: bash scripts/build-linux.sh
+      # The linker ignores a misspelled -X symbol, so the built binary says what it was linked with: untracked on a pull request
+      # build, tracked with its number and version on a published one.
+      - name: The built agent-heavy reports whether this build is published
+        run: |
+          . dist/linux/build.env
+          report=$(dist/linux/tree/usr/bin/agent-heavy update-check --installed --json)
+          echo "$report"
+          if [[ $PUBLISHABLE == 1 ]]; then want=unchecked; else want=untracked; fi
+          jq -e --arg state "$want" --arg version "$VERSION" --argjson build "$BUILD" \
+            '.state == $state and .build == $build and .version == $version' <<<"$report"
       # The same payload is packaged twice, as builds N and N+1, so the install jobs can upgrade over a running app.
       - name: Build the deb and rpm packages for builds N and N+1
         run: |

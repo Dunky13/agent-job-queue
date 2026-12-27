@@ -375,6 +375,13 @@ fn live(app: &adw::Application) {
     settle(&shell);
     assert_eq!(log().len(), 7, "one failed attempt, not one per tick");
 
+    // Turning checks off takes back a notification still showing.
+    page.automatic_row().set_active(true);
+    outcomes.borrow_mut().clear();
+    page.automatic_row().set_active(false);
+    assert!(!shell.updates_preference().automatic);
+    assert_eq!(*outcomes.borrow(), [Outcome::Withdraw]);
+
     // A choice that cannot be saved is told and not made: the switch goes back.
     std::fs::remove_file(scratch.0.join("fail")).unwrap();
     let blocker = scratch.0.join("blocker");

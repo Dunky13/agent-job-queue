@@ -64,24 +64,27 @@ type UpdateFeed struct {
 // sign_update 2.10.1 and the live feed (testdata/appcast.live.xml).
 var feedSignatureComment = regexp.MustCompile(`<!-- sparkle-signatures:\nedSignature: ([A-Za-z0-9+/]{86}==)\nlength: ([0-9]+)\n-->\s*$`)
 
+// ErrFeedSignatureMismatch is a well-formed signature the key does not verify: the key and the signing key differ, or the feed changed.
+var ErrFeedSignatureMismatch = errors.New("The feed signature does not verify against the public key")
+
 // VerifyFeedSignature proves the key signed these exact feed bytes, as Sparkle's `SURequireSignedFeed` does, and returns how many
 // of them are signed: only those may be read. internal/pages uses it too, so the publisher and the check cannot disagree.
 func VerifyFeedSignature(key ed25519.PublicKey, signedFeed []byte) (int, error) {
 	if len(key) != ed25519.PublicKeySize {
-		return 0, errors.New("The update public key is not valid")
+		return 0, errors.New("The public key is not valid")
 	}
 	match := feedSignatureComment.FindSubmatchIndex(signedFeed)
 	if match == nil {
-		return 0, errors.New("The update feed is not signed")
+		return 0, errors.New("The feed signature comment is missing or malformed")
 	}
 	length, err := strconv.Atoi(string(signedFeed[match[4]:match[5]]))
 	if err != nil || length != match[0] {
-		return 0, errors.New("The update feed signature does not cover the feed")
+		return 0, errors.New("The feed signature does not cover the feed content")
 	}
 	// Strict: bits after the last full byte must be zero, so one signature has one spelling.
 	signature, err := base64.StdEncoding.Strict().DecodeString(string(signedFeed[match[2]:match[3]]))
 	if err != nil || !ed25519.Verify(key, signedFeed[:length], signature) {
-		return 0, errors.New("The update feed signature does not verify")
+		return 0, ErrFeedSignatureMismatch
 	}
 	return length, nil
 }
