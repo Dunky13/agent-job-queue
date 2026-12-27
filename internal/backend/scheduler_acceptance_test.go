@@ -769,18 +769,31 @@ func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t 
 	environment := acceptanceEnvironment(f.environment)
 	environment["AGENT_HEAVY_PROFILE"] = "adaptive-acceptance"
 	f.environment = envList(environment)
-	// One command for every run: it works for a second, then holds while its gate file exists. A run is learned from only
-	// when the controller sampled it at least twice without a gap, so each job also stays until that has happened:
-	// how many ticks a job meets depends on how fast the host runs them, which the test must not.
-	command := func(gate string) []string {
-		return []string{testShell, "-c", `sleep 1; printf done > "$1.$$"; while [ -e "$2" ]; do sleep .05; done`, "learn", prefix, gate}
+	// One command for every run, so every run is the same workload variant: it works for a second, then holds until
+	// its own release file appears. A run is learned from only when the controller sampled it at least twice without a
+	// gap, so the test releases a job only after that has happened: how many ticks a job meets depends on how fast the
+	// host runs them, which the test must not.
+	releases := filepath.Join(f.root, "learn.release")
+	command := []string{testShell, "-c", `sleep 1; printf done > "$1.$$"; while [ ! -e "$2.$$" ]; do sleep .05; done`, "learn", prefix, releases}
+	seen := map[string]bool{}
+	// nextStarted waits for the next job to reach its command and returns the process id its marker names.
+	nextStarted := func() (pid string) {
+		fixtureUntil(t, 60*time.Second, func() bool {
+			markers, _ := filepath.Glob(prefix + ".*")
+			for _, marker := range markers {
+				if !seen[marker] {
+					seen[marker], pid = true, strings.TrimPrefix(filepath.Base(marker), filepath.Base(prefix)+".")
+					return true
+				}
+			}
+			return false
+		})
+		return pid
 	}
-	hold := func(name string) string {
-		gate := filepath.Join(f.root, name)
-		if e := os.WriteFile(gate, nil, 0600); e != nil {
+	release := func(pid string) {
+		if e := os.WriteFile(releases+"."+pid, nil, 0600); e != nil {
 			t.Fatal(e)
 		}
-		return gate
 	}
 	startAcceptanceController(t, f, "normal")
 	runs := func() (rows []string) {
@@ -811,10 +824,10 @@ func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t 
 	}
 	// Fixed mode: each finished job adds a successful run.
 	for i := 1; i <= 5; i++ {
-		gate := hold(fmt.Sprintf("fixed-%d.gate", i))
-		job := f.launch(command(gate)...)
+		job := f.launch(command...)
+		pid := nextStarted()
 		acceptanceWaitObserved(t, f, i)
-		os.Remove(gate)
+		release(pid)
 		job.wait(t, 0)
 		want := i
 		fixtureUntil(t, 20*time.Second, func() bool { return len(runs()) >= want })
@@ -826,32 +839,33 @@ func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t 
 		}
 	}
 	// While a job waits behind a running one, fixed mode records the decision adaptive would make.
-	holderGate, waitingGate := hold("holder.gate"), hold("waiting.gate")
-	holder := f.launch(command(holderGate)...)
-	acceptanceWaitStartedCount(t, prefix, 6)
-	waiting := f.launch(command(waitingGate)...)
+	holder := f.launch(command...)
+	holderPID := nextStarted()
+	waiting := f.launch(command...)
 	fixtureUntil(t, 20*time.Second, func() bool { return fixedDecisions() > 0 })
 	acceptanceWaitObserved(t, f, 6)
-	os.Remove(holderGate)
+	release(holderPID)
 	holder.wait(t, 0)
+	waitingPID := nextStarted()
 	acceptanceWaitObserved(t, f, 7)
-	os.Remove(waitingGate)
+	release(waitingPID)
 	waiting.wait(t, 0)
 	fixtureUntil(t, 20*time.Second, func() bool { return len(runs()) >= 7 })
 	// Adaptive: the history made in fixed mode lets the same job run above the limit at once.
 	acceptanceAdaptive(t, f)
-	gate := hold("adaptive.gate")
-	blocker := f.launch(command(gate)...)
-	extra := f.launch(command(gate)...)
-	// Both hold while the gate exists, so both markers appear only if they overlap.
-	acceptanceWaitStartedCount(t, prefix, 9)
+	blocker := f.launch(command...)
+	extra := f.launch(command...)
+	// Both hold until released, so both markers appear only if they overlap.
+	blockerPID, extraPID := nextStarted(), nextStarted()
 	acceptanceWaitObserved(t, f, 9)
-	os.Remove(gate)
+	release(blockerPID)
+	release(extraPID)
 	blocker.wait(t, 0)
 	extra.wait(t, 0)
 	fixtureUntil(t, 20*time.Second, func() bool { return len(runs()) >= 9 })
 	for _, row := range runs() {
-		if !strings.HasSuffix(row, "|1") || strings.Split(row, "|")[0] != strings.Split(fixedRows[0], "|")[0] {
+		// One command for every run, so the adaptive extra finds exact-variant history, not a sibling variant's.
+		if !strings.HasSuffix(row, "|1") || strings.Split(row, "|")[0] != strings.Split(fixedRows[0], "|")[0] || strings.Split(row, "|")[1] != strings.Split(fixedRows[0], "|")[1] {
 			t.Fatalf("adaptive mode did not learn into the same workload: %v\nthe controller's record of each run, oldest first:\n%s", runs(), acceptanceRunEvidence(f))
 		}
 	}
@@ -861,10 +875,14 @@ func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t 
 // from when the job outlives a controller interval.
 func acceptanceWaitObserved(t *testing.T, f *daemonFixture, want int) {
 	t.Helper()
-	fixtureUntilExplained(t, 60*time.Second, func() bool { return acceptanceObservedRuns(f) >= want },
-		func() string {
-			return fmt.Sprintf("want %d runs sampled twice; the controller's record of each run:\n%s", want, acceptanceRunEvidence(f))
-		})
+	deadline := time.Now().Add(60 * time.Second)
+	for acceptanceObservedRuns(f) < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("want %d runs sampled twice; the controller's record of each run:\n%s", want, acceptanceRunEvidence(f))
+		}
+		// A slow poll: each one reads every run record, on the host whose slow ticks this waits out.
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func acceptanceObservedRuns(f *daemonFixture) (count int) {
@@ -896,7 +914,7 @@ func acceptanceRunEvidence(f *daemonFixture) string {
 			entries = append(entries, entry{line: filepath.Base(path) + ": " + e.Error()})
 			continue
 		}
-		entries = append(entries, entry{metric(run["started"]), fmt.Sprintf("  %.8s samples=%v attempts=%v complete=%v sampleFailed=%v latestComplete=%v duration=%.2fs peakMemory=%v", filepath.Base(path), run["samples"], run["attempts"], run["complete"], run["sampleFailed"], run["latestComplete"], metric(run["durationSeconds"]), run["peakMemoryBytes"])})
+		entries = append(entries, entry{metric(run["started"]), fmt.Sprintf("  %s samples=%v attempts=%v complete=%v sampleFailed=%v latestComplete=%v duration=%.2fs peakMemory=%v", strings.TrimSuffix(filepath.Base(path), ".json"), run["samples"], run["attempts"], run["complete"], run["sampleFailed"], run["latestComplete"], metric(run["durationSeconds"]), run["peakMemoryBytes"])})
 	}
 	slices.SortFunc(entries, func(a, b entry) int { return cmp.Compare(a.started, b.started) })
 	lines := make([]string, len(entries))
