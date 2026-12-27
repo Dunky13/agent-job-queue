@@ -87,6 +87,8 @@ impl Command {
         Self {
             controller: Controller::Remote,
             input,
+            // `agent-remote` refuses as `{"error": ...}`; the person reads the sentence.
+            structured_errors: true,
             ..Self::new(arguments, timeout_seconds)
         }
     }
