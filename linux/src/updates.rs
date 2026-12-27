@@ -410,7 +410,9 @@ impl Updates {
         updates.add(&progress);
         updates.add(&releases);
         updates.add(&check);
-        updates.add(&automatic);
+        // A row sits in its group's list, ahead of any other widget, so the choice has a group of its own, after the check.
+        let choice = adw::PreferencesGroup::new();
+        choice.add(&automatic);
 
         let error_group = adw::PreferencesGroup::new();
         let error = Notice::new(Tone::Caution, None);
@@ -418,6 +420,7 @@ impl Updates {
         error_group.set_visible(false);
         page.add(&about);
         page.add(&updates);
+        page.add(&choice);
         page.add(&error_group);
 
         let this = Rc::new(Self {

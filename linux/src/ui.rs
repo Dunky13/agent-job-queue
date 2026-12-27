@@ -128,6 +128,9 @@ fn headroom_index(key: Headroom) -> usize {
     }
 }
 
+/// Told what a scheduled update check decided about the notification.
+pub type UpdateHook = Box<dyn Fn(updates::Outcome)>;
+
 /// Told of each reading with the one before it.
 pub type ReadingHook = Box<dyn Fn(Option<&Snapshot>, &Snapshot)>;
 
@@ -269,7 +272,7 @@ pub struct Shell {
     /// Scheduled checks run only once the app starts them (`start_update_schedule`): a capture or a test never reaches the network.
     updates_scheduled: Cell<bool>,
     /// Told what a scheduled check decided about the notification.
-    pub on_update: RefCell<Option<Box<dyn Fn(updates::Outcome)>>>,
+    pub on_update: RefCell<Option<UpdateHook>>,
     /// Settings > General: the login item as the autostart entry says it is now.
     general: Rc<General>,
     login: RefCell<LoginItem>,
