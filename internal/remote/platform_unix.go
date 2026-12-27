@@ -121,6 +121,9 @@ func tryLock(f *os.File) (unlock func(), busy bool, err error) {
 	return func() { _ = syscall.Flock(fd, syscall.LOCK_UN) }, false, nil
 }
 
+// termEndsAtOnce is false where SIGTERM is a request the target answers by shutting down in order.
+const termEndsAtOnce = false
+
 // The birth the callers pass is for Windows, where a handle can hold the process the creation time names; kill(2) takes only
 // a PID, so on Unix the callers' own checks of the birth before and after are the identity proof.
 func processGroupOf(pid int, _ string) (int, error) { return syscall.Getpgid(pid) }

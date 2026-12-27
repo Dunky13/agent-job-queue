@@ -334,7 +334,9 @@ func TestRemoteSupervisorRevalidatesBootAndBirthBeforeEscalation(t *testing.T) {
 			if change == "birth-unavailable" && err == nil || change != "birth-unavailable" && err != nil {
 				t.Fatal(err)
 			}
-			if len(signals) != 1 || signals[0] != syscall.SIGTERM {
+			// Where SIGTERM would end the supervisor at once, nothing is sent before the grace is spent, so an
+			// identity that fails its recheck then is never sent anything.
+			if termEndsAtOnce && len(signals) != 0 || !termEndsAtOnce && (len(signals) != 1 || signals[0] != syscall.SIGTERM) {
 				t.Fatal("escalated against an unverified process identity", signals)
 			}
 		})

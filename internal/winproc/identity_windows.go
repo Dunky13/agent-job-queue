@@ -67,14 +67,22 @@ func OpenIdentified(id Identity, extra uint32) (*Process, error) {
 	return process, nil
 }
 
+// ServiceJobName is the name of the identity's Job Object when a service started the process with StartGroup.
+func (id Identity) ServiceJobName() (string, error) { return ServiceJobName(id.PID, id.Birth) }
+
 // Verify opens the Job Object of a recorded identity, if and only if the process with that PID is the
 // recorded one (same creation time) and is in that Job Object. Anything else fails closed.
-func Verify(id Identity) (*Worker, error) {
+func Verify(id Identity) (*Worker, error) { return verify(id, Identity.JobName) }
+
+// VerifyService is Verify for a process a service started with StartGroup.
+func VerifyService(id Identity) (*Worker, error) { return verify(id, Identity.ServiceJobName) }
+
+func verify(id Identity, jobName func(Identity) (string, error)) (*Worker, error) {
 	process, err := OpenIdentified(id, 0)
 	if err != nil {
 		return nil, err
 	}
-	name, err := id.JobName()
+	name, err := jobName(id)
 	if err != nil {
 		process.Close()
 		return nil, err

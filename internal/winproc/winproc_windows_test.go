@@ -57,6 +57,9 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	case "tree":
 		treeMain()
+	case "exit5":
+		// What a leader does the moment it runs, so a test can tell it ran from one that was ended before it could.
+		os.Exit(5)
 	case "counter":
 		counterMain()
 	case "spawner":

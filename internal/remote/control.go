@@ -33,6 +33,7 @@ import (
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
 	"github.com/Dunky13/agent-job-queue/internal/paths"
 	"github.com/Dunky13/agent-job-queue/internal/selfexec"
+	"github.com/Dunky13/agent-job-queue/internal/trustedexec"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -327,7 +328,7 @@ func (c *controller) command(arguments []string, input []byte, timeout time.Dura
 	defer cancel()
 	newCommand := c.newCommand
 	if newCommand == nil {
-		newCommand = exec.CommandContext
+		newCommand = trustedexec.CommandContext
 	}
 	cmd := newCommand(ctx, arguments[0], arguments[1:]...)
 	cmd.WaitDelay = time.Second
@@ -351,6 +352,9 @@ func (c *controller) command(arguments []string, input []byte, timeout time.Dura
 	if err != nil {
 		var exitError *exec.ExitError
 		if !errors.As(err, &exitError) {
+			if errors.Is(err, trustedexec.ErrRefused) {
+				return nil, fmt.Errorf("A required remote-access tool is unavailable: %w", err)
+			}
 			return nil, errors.New("A required remote-access tool is unavailable")
 		}
 		if check {
@@ -799,7 +803,8 @@ func (c *controller) serviceAction(action string) error {
 		if err != nil {
 			return err
 		}
-		if birth == record.Supervisor.Birth {
+		// Where SIGTERM would end it at once, stopSupervisor waits for the orderly exit the deactivation asks for.
+		if birth == record.Supervisor.Birth && !termEndsAtOnce {
 			err := c.killFn(record.Supervisor.PID, record.Supervisor.Birth, syscall.SIGTERM)
 			if err != syscall.ESRCH {
 				return err
@@ -1174,10 +1179,14 @@ func (c *controller) stopSupervisorWithGrace(grace time.Duration) error {
 	if pid == os.Getpid() {
 		return errors.New("Refusing to stop the current control process")
 	}
-	if err := c.killFn(pid, record.Supervisor.Birth, syscall.SIGTERM); err == syscall.ESRCH {
-		return nil
-	} else if err != nil {
-		return err
+	// Where SIGTERM would end the supervisor at once, the stop has already asked it: the generation was deactivated, which
+	// it polls and answers by cleaning up and exiting. Send nothing, and give that the grace before forcing anything.
+	if !termEndsAtOnce {
+		if err := c.killFn(pid, record.Supervisor.Birth, syscall.SIGTERM); err == syscall.ESRCH {
+			return nil
+		} else if err != nil {
+			return err
+		}
 	}
 	deadline := time.Now().Add(grace)
 	for {
@@ -1504,6 +1513,8 @@ func (c *controller) supervisor() (result error) {
 	defer unlockSupervisor()
 	ctx, stop := signal.NotifyContext(c.ctx, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer stop()
+	ctx, stopWatching := lifelineContext(ctx)
+	defer stopWatching()
 	if err := c.deactivate(""); err != nil {
 		return err
 	}
@@ -1728,6 +1739,25 @@ func (c *controller) supervisor() (result error) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	return nil
+}
+
+// lifelineContext ends ctx when the lifeline closes, which is when the app that supervises this process is gone. On Unix a
+// closed lifeline already sends the process SIGTERM, which the caller's signal context handles, so this adds nothing there.
+// On Windows nothing sends a signal, and a process that has not asked to be told is ended outright (see internal/lifeline),
+// so without this the supervisor's cleanup (deactivating its generation, ending its children, removing its records) would
+// be skipped on every stop by the app.
+func lifelineContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	closed := make(chan os.Signal, 1)
+	lifeline.Notify(closed)
+	go func() {
+		select {
+		case <-closed:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
 }
 
 // Main is the standalone remote controller entrypoint.

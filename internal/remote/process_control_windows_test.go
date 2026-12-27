@@ -4,16 +4,26 @@ package remote
 
 import (
 	"bufio"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
+	"github.com/Dunky13/agent-job-queue/internal/lifeline"
+	"github.com/Dunky13/agent-job-queue/internal/trustedexec"
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
+	"github.com/Dunky13/agent-job-queue/internal/wintest"
 	"golang.org/x/sys/windows"
 )
 
@@ -34,6 +44,10 @@ func TestWindowsProcessControlHelper(t *testing.T) {
 		os.Exit(0)
 	case "idle":
 		time.Sleep(2 * time.Minute)
+		os.Exit(0)
+	case "stdin":
+		// A process that stops in order when asked: its stdin closes. A forced end shows as another exit code.
+		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
 	}
 }
@@ -226,7 +240,7 @@ func TestWindowsUnsupportedSignalIsRefused(t *testing.T) {
 // The owner's lifetime is the group's: releasing it ends what the leader started, and the Job Object's name goes with it.
 func TestWindowsReleasingTheGroupEndsItsMembersAndFreesItsName(t *testing.T) {
 	h := start(t, "leader", true)
-	name, err := winproc.WorkerJobName(h.pid, h.birth)
+	name, err := winproc.ServiceJobName(h.pid, h.birth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,5 +264,276 @@ func TestWindowsBirthIsTheCreationTimeOfThisProcess(t *testing.T) {
 	}
 	if boot, err := (&controller{}).platformBoot(); err != nil || boot == "" {
 		t.Fatalf("boot identity %q: %v", boot, err)
+	}
+}
+
+// A tool path that is not an absolute path under a trusted location is refused before anything runs: /bin/launchctl would be
+// C:\bin\launchctl.exe, a folder any local user can create.
+func TestWindowsControllerRefusesUnixToolPaths(t *testing.T) {
+	c := fixtureController(t)
+	for _, tool := range []string{"/bin/launchctl", "/usr/sbin/sysctl", "/bin/ps", "launchctl"} {
+		if _, err := c.command([]string{tool, "print"}, nil, 5*time.Second, false); !errors.Is(err, trustedexec.ErrRefused) {
+			t.Fatalf("%s answered %v", tool, err)
+		}
+	}
+}
+
+// A recorded PID that another account's process now holds answers access denied to a standard user. It is not the recorded
+// process, so it reads as gone, and reconciling removes the record without signalling anything. Another failure stays an error.
+func TestWindowsBirthOfAProcessThatCannotBeOpenedReadsAsGone(t *testing.T) {
+	previous := processBirth
+	t.Cleanup(func() { processBirth = previous })
+	c := fixtureController(t)
+	processBirth = func(int) (string, error) { return "", fmt.Errorf("open: %w", windows.ERROR_ACCESS_DENIED) }
+	if birth, err := c.platformBirth(987654); birth != "" || err != nil {
+		t.Fatalf("access denied answered %q, %v", birth, err)
+	}
+	processBirth = func(int) (string, error) { return "", windows.ERROR_NOT_ENOUGH_MEMORY }
+	if _, err := c.platformBirth(987654); err == nil {
+		t.Fatal("another failure was read as a process that is gone")
+	}
+	processBirth = func(int) (string, error) { return "", fmt.Errorf("open: %w", windows.ERROR_ACCESS_DENIED) }
+	c.birthFn = c.platformBirth
+	c.bootFn = func() (string, error) { return "fixture-boot", nil }
+	signalled := false
+	c.killGroupFn = func(int, string, syscall.Signal) error { signalled = true; return nil }
+	c.killFn = func(int, string, syscall.Signal) error { signalled = true; return nil }
+	token := strings.Repeat("a", 32)
+	path, _ := c.p.childPath(token, "api")
+	if err := writePrivate(path, childRecord{PID: 987654, Birth: "recorded-birth", Generation: token, Role: "api", BootUUID: "fixture-boot"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.reconcileChildren(""); err != nil || signalled || c.unresolvedChildren() {
+		t.Fatalf("reconcile after access denied: %v, signalled %v, unresolved %v", err, signalled, c.unresolvedChildren())
+	}
+}
+
+// As a standard user, the System process and any other account's process may not be opened. Asking for one's birth is an
+// answer, never an error, which would wedge reconciling.
+func TestWindowsBirthOfAnotherAccountsProcessIsNeverAnErrorAsStandardUser(t *testing.T) {
+	const systemProcess = 4
+	wintest.AsStandardUser(t, func() {
+		if birth, err := (&controller{}).platformBirth(systemProcess); err != nil {
+			t.Fatalf("birth of the System process: %q, %v", birth, err)
+		}
+	})
+}
+
+// start a helper that is not in a group, with the write end of its stdin kept so the test can ask it to stop.
+func startStoppable(t *testing.T, mode string) (h *helper, stdin io.WriteCloser) {
+	t.Helper()
+	cmd := helperCommand(mode)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownProcessGroup(cmd)
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	h = &helper{cmd: cmd, pid: cmd.Process.Pid, exited: make(chan struct{}), release: func() {}}
+	if h.birth, err = (&controller{}).platformBirth(h.pid); err != nil || h.birth == "" {
+		_ = cmd.Process.Kill()
+		t.Fatalf("the helper has no birth: %q %v", h.birth, err)
+	}
+	go func() { _ = cmd.Wait(); close(h.exited) }()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = stdin.Close()
+		h.waitLeader(t)
+	})
+	return h, stdin
+}
+
+// stopOf is a controller that holds the helper as the supervisor of an active generation and records what it is sent.
+func stopOf(t *testing.T, h *helper, signals *[]syscall.Signal) *controller {
+	t.Helper()
+	c := fixtureController(t)
+	c.bootFn = func() (string, error) { return "boot", nil }
+	if err := writePrivate(c.p.pid, generationRecord{Token: strings.Repeat("c", 32), Active: false, BootUUID: "boot", Supervisor: processRecord{PID: h.pid, Birth: h.birth}}); err != nil {
+		t.Fatal(err)
+	}
+	real := c.killFn
+	c.killFn = func(pid int, birth string, signal syscall.Signal) error {
+		*signals = append(*signals, signal)
+		return real(pid, birth, signal)
+	}
+	return c
+}
+
+// The orderly exit the deactivation asks for wins: a supervisor that stops in order within the grace is sent nothing, so it
+// is never ended while it cleans up.
+func TestWindowsStopLetsASupervisorThatCooperatesExitInOrder(t *testing.T) {
+	h, stdin := startStoppable(t, "stdin")
+	var signals []syscall.Signal
+	c := stopOf(t, h, &signals)
+	real, calls := c.birthFn, 0
+	c.birthFn = func(pid int) (string, error) {
+		calls++
+		if calls == 2 { // the first look is the identity check; the second is the wait for the exit
+			_ = stdin.Close()
+		}
+		return real(pid)
+	}
+	if err := c.stopSupervisorWithGrace(30 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	h.waitLeader(t)
+	if len(signals) != 0 || h.cmd.ProcessState.ExitCode() != 0 {
+		t.Fatalf("the supervisor left in order but was sent %v and exited %d", signals, h.cmd.ProcessState.ExitCode())
+	}
+}
+
+// One that does not stop within the grace is ended, once, with the kill, after its identity is proved again.
+func TestWindowsStopEndsASupervisorThatDoesNotExitWithinTheGrace(t *testing.T) {
+	h, _ := startStoppable(t, "idle")
+	var signals []syscall.Signal
+	c := stopOf(t, h, &signals)
+	if err := c.stopSupervisorWithGrace(200 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	h.waitLeader(t)
+	if len(signals) != 1 || signals[0] != syscall.SIGKILL || h.cmd.ProcessState.ExitCode() != winproc.TerminatedCode {
+		t.Fatalf("sent %v, exit %d", signals, h.cmd.ProcessState.ExitCode())
+	}
+}
+
+// The supervisor's own lifeline closing is its orderly stop: it cleans up and exits 0, where an abrupt end shows another exit
+// code and leaves its generation, socket and children behind.
+func TestWindowsRemoteServeEndsInOrderWhenItsLifelineCloses(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real private embedded gateway acceptance")
+	}
+	c := fixtureController(t)
+	t.Setenv("AGENT_REMOTE_TEST_HELPER", "1")
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_REMOTE_TEST_CONTROLLER", self)
+	cli := func(input string, args ...string) {
+		t.Helper()
+		command, err := selfArguments(args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, command[0], command[1:]...)
+		cmd.Env = os.Environ()
+		cmd.Stdin = strings.NewReader(input)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("remote %s: %v %s", args[0], err, output)
+		}
+	}
+	input, _ := json.Marshal(map[string]any{"password": "2468", "port": port})
+	cli(string(input), "configure")
+	cli("", "enable")
+
+	// The lifeline: an inheritable read end for serve, and the write end this test keeps and closes.
+	var read, write windows.Handle
+	inheritable := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), InheritHandle: 1}
+	if err := windows.CreatePipe(&read, &write, &inheritable, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetHandleInformation(write, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
+		t.Fatal(err)
+	}
+	closeWrite := sync.OnceFunc(func() { _ = windows.CloseHandle(write) })
+	defer closeWrite()
+	command, _ := selfArguments("serve")
+	process := exec.Command(command[0], command[1:]...)
+	process.Env = append(os.Environ(), fmt.Sprintf("%s=%d", lifeline.Env, read))
+	log, err := os.OpenFile(filepath.Join(c.p.state, "lifeline-test.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	process.Stdout, process.Stderr = log, log
+	process.SysProcAttr = &syscall.SysProcAttr{AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(read)}}
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = windows.CloseHandle(read)
+	exited := make(chan error, 1)
+	go func() { exited <- process.Wait() }()
+	ended := false
+	t.Cleanup(func() {
+		_ = c.disable()
+		if !ended {
+			_ = process.Process.Kill()
+			<-exited
+		}
+	})
+	serveLog := func() string {
+		body, _ := os.ReadFile(filepath.Join(c.p.state, "lifeline-test.log"))
+		return string(body)
+	}
+	deadline := time.Now().Add(60 * time.Second)
+	for !c.isRunning() {
+		select {
+		case err := <-exited:
+			ended = true
+			t.Fatalf("serve exited before readiness: %v %s", err, serveLog())
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("embedded gateway did not become ready: %s", serveLog())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	// Pin what serve owns before it goes, so its end can be seen by handle.
+	paths, err := c.childRecords()
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("serve has no children: %v %v", paths, err)
+	}
+	var children []windows.Handle
+	for _, path := range paths {
+		var record childRecord
+		if err := readPrivate(path, &record); err != nil {
+			t.Fatal(err)
+		}
+		handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(record.PID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer windows.CloseHandle(handle)
+		children = append(children, handle)
+	}
+	select {
+	case err := <-exited:
+		ended = true
+		t.Fatalf("serve ended while the app still held its lifeline: %v", err)
+	default:
+	}
+	closeWrite()
+	select {
+	case err := <-exited:
+		ended = true
+		if err != nil {
+			t.Fatalf("closing the lifeline did not end serve through its orderly shutdown: %v %s", err, serveLog())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("serve outlived the app that supervised it")
+	}
+	for _, child := range children {
+		if event, err := windows.WaitForSingleObject(child, 30_000); err != nil || event != windows.WAIT_OBJECT_0 {
+			t.Fatalf("a service child still runs: %d %v", event, err)
+		}
+	}
+	if c.isRunning() {
+		t.Fatal("serve left an active generation behind")
+	}
+	if record, err := c.generation(); err != nil || record != nil {
+		t.Fatalf("serve left its generation record behind: %v %v", record, err)
+	}
+	if remaining, err := c.childRecords(); err != nil || len(remaining) != 0 {
+		t.Fatalf("serve left owned children behind: %v %v", remaining, err)
 	}
 }

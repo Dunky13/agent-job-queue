@@ -12,7 +12,7 @@ import (
 )
 
 // StartGroup starts cmd as the leader of a process group this process creates and owns: a named Job Object (see
-// WorkerJobName) holding the leader and everything it starts. Go's exec.Cmd has no hook between creating a process and
+// ServiceJobName) holding the leader and everything it starts. Go's exec.Cmd has no hook between creating a process and
 // letting it run, so the leader is created suspended, assigned to the Job Object, and only then resumed: it never runs
 // a line outside the group, and nothing it starts can be born outside it. PROC_THREAD_ATTRIBUTE_JOB_LIST would avoid
 // the suspension but needs CreateProcess called directly, which exec.Cmd does not allow.
@@ -60,7 +60,7 @@ func StartGroup(cmd *exec.Cmd) (worker *Worker, err error) {
 		return nil, fmt.Errorf("cannot read the creation time of the process it started: %w", err)
 	}
 	id := Identity{cmd.Process.Pid, birth}
-	name, err := id.JobName()
+	name, err := id.ServiceJobName()
 	if err != nil {
 		return nil, err
 	}

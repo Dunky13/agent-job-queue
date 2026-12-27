@@ -135,10 +135,14 @@ func platformEnvironment() (map[string]string, error) { return winsec.Environmen
 //
 // Windows has no signal a process can catch except CTRL_BREAK, which reaches only a console the sender shares, and a service
 // child has none of its own (the queue worker gets a hidden console and a helper for its users' commands; the service's own
-// children do not warrant one). So SIGTERM, SIGINT and SIGHUP end the target at once, the way SIGKILL does, and the stop
-// sequences that send SIGTERM, wait and then send SIGKILL end at the first step. That costs little a child's orderly shutdown
-// would save: service state is written by replacing private files, and the supervisor, which holds the children, stops in
-// order when its lifeline closes (see internal/lifeline).
+// children do not warrant one). So SIGTERM, SIGINT and SIGHUP end the target at once, the way SIGKILL does. A stop that
+// can ask first does not send SIGTERM here (see termEndsAtOnce): the supervisor is asked by deactivating its generation,
+// which it polls and answers by cleaning up and exiting, and the stop waits for that before it forces anything. The
+// supervisor also stops in order when its lifeline closes (see supervisor). A child's own orderly shutdown is lost when
+// the supervisor ends it; that costs little, because service state is written by replacing private files.
+
+// termEndsAtOnce is true where SIGTERM cannot be a request the target may answer: it ends the target at once.
+const termEndsAtOnce = true
 
 // errUnsupportedSignal refuses a signal with no Windows meaning, so it is never sent as a stronger one.
 var errUnsupportedSignal = errors.New("this signal has no Windows equivalent")
@@ -165,7 +169,7 @@ func gone(err error) error {
 // openGroup opens the group the process pid with the recorded creation time leads, holding the leader so its PID stays its
 // own. A running process that leads no Job Object of its own is refused: it is not a group this service can signal.
 func openGroup(pid int, birth string) (*winproc.Worker, error) {
-	worker, err := winproc.Verify(winproc.Identity{PID: pid, Birth: birth})
+	worker, err := winproc.VerifyService(winproc.Identity{PID: pid, Birth: birth})
 	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
 		return nil, fmt.Errorf("%w: process %d leads no Job Object", winproc.ErrNotMember, pid)
 	}
@@ -189,7 +193,12 @@ func signalProcess(pid int, birth string, signal syscall.Signal) error {
 	if err != nil {
 		return err
 	}
-	process, err := winproc.OpenIdentified(winproc.Identity{PID: pid, Birth: birth}, windows.PROCESS_TERMINATE)
+	// A probe asks only for what it needs to read, so a process it may see but not end still answers it.
+	var rights uint32
+	if terminate {
+		rights = windows.PROCESS_TERMINATE
+	}
+	process, err := winproc.OpenIdentified(winproc.Identity{PID: pid, Birth: birth}, rights)
 	if err != nil {
 		return gone(err)
 	}

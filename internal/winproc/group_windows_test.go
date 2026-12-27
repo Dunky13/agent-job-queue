@@ -25,7 +25,7 @@ func treeMain() {
 	inGroup := false
 	if err == nil {
 		var worker *Worker
-		if worker, err = Verify(self); err == nil {
+		if worker, err = VerifyService(self); err == nil {
 			inGroup = true
 			worker.Close()
 		}
@@ -112,7 +112,7 @@ func (tr *tree) waitLeader(t *testing.T) {
 	}
 }
 
-// The leader is in its Job Object before it runs a line, and its grandchild is born there.
+// The leader reports being in its Job Object when it runs, and its grandchild is born there.
 func TestWindowsStartGroupPutsTheLeaderAndItsDescendantsInTheJobObject(t *testing.T) {
 	tr := startTree(t)
 	defer tr.grandchild.Close()
@@ -121,7 +121,7 @@ func TestWindowsStartGroupPutsTheLeaderAndItsDescendantsInTheJobObject(t *testin
 		tr.waitLeader(t)
 	}()
 	if !tr.inGroup {
-		t.Fatal("the leader ran a line before it was in its Job Object")
+		t.Fatal("the leader was not in its Job Object when it ran")
 	}
 	pids, err := tr.worker.Job.PIDs()
 	if err != nil {
@@ -134,7 +134,7 @@ func TestWindowsStartGroupPutsTheLeaderAndItsDescendantsInTheJobObject(t *testin
 	if err != nil || !member {
 		t.Fatalf("the leader's child is not in the Job Object: %v %v", member, err)
 	}
-	verified, err := Verify(tr.worker.ID)
+	verified, err := VerifyService(tr.worker.ID)
 	if err != nil {
 		t.Fatalf("the group cannot be verified from its identity: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestWindowsTerminatingTheGroupEndsEveryMember(t *testing.T) {
 func TestWindowsClosingTheGroupEndsEveryMemberAndFreesItsName(t *testing.T) {
 	tr := startTree(t)
 	defer tr.grandchild.Close()
-	name, err := tr.worker.ID.JobName()
+	name, err := tr.worker.ID.ServiceJobName()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestWindowsStartedGroupRefusesAReusedProcessId(t *testing.T) {
 	}()
 	stale := tr.worker.ID
 	stale.Birth = strings.Replace(stale.Birth, ":", ".", 1)
-	if _, err := Verify(stale); !errors.Is(err, ErrReused) {
+	if _, err := VerifyService(stale); !errors.Is(err, ErrReused) {
 		t.Fatalf("a stale identity verified the group: %v", err)
 	}
 	if process, err := OpenIdentified(stale, windows.PROCESS_TERMINATE); !errors.Is(err, ErrReused) {
@@ -222,20 +222,92 @@ func TestWindowsStartedGroupRefusesAReusedProcessId(t *testing.T) {
 	process.Close()
 }
 
-// A start that cannot finish leaves no process running and no Job Object open.
+// The leader is in its Job Object at the instant it is resumed, not only some time after: the seam that resumes it checks
+// membership first. A start that assigned after resuming would let the leader run, and start children, outside the group.
+func TestWindowsStartGroupAssignsTheLeaderBeforeResumingIt(t *testing.T) {
+	previous := resumeThread
+	var resumes int
+	var member error
+	resumeThread = func(handle windows.Handle) (uint32, error) {
+		resumes++
+		owner, err := threadOwner(handle)
+		if err != nil {
+			member = err
+			return previous(handle)
+		}
+		birth, err := Birth(int(owner))
+		if err != nil {
+			member = err
+			return previous(handle)
+		}
+		group, err := VerifyService(Identity{int(owner), birth})
+		if err == nil {
+			group.Close()
+		}
+		member = err
+		return previous(handle)
+	}
+	t.Cleanup(func() { resumeThread = previous })
+	tr := startTree(t)
+	defer tr.grandchild.Close()
+	defer func() {
+		tr.worker.Close()
+		tr.waitLeader(t)
+	}()
+	if resumes != 1 || member != nil {
+		t.Fatalf("the leader was resumed %d times, and was in its Job Object at the resume: %v", resumes, member)
+	}
+}
+
+// A start that cannot finish leaves no process running and no Job Object open. The leader would exit with a code of its own
+// the moment it ran, so a leader that is ended by the failure path, and never ran, is told from one that ran.
 func TestWindowsStartGroupThatCannotResumeKillsTheLeader(t *testing.T) {
 	previous := resumeThread
-	resumeThread = func(windows.Handle) (uint32, error) { return 0, errors.New("refused for the test") }
+	var identity Identity
+	resumeThread = func(handle windows.Handle) (uint32, error) {
+		owner, err := threadOwner(handle)
+		if err != nil {
+			return 0, err
+		}
+		birth, err := Birth(int(owner))
+		if err != nil {
+			return 0, err
+		}
+		identity = Identity{int(owner), birth}
+		return 0, errors.New("refused for the test")
+	}
 	t.Cleanup(func() { resumeThread = previous })
 	cmd := exec.Command(selfExe(t))
-	cmd.Env = environment("idle")
-	if worker, err := StartGroup(cmd); err == nil {
-		worker.Close()
-		t.Fatal("a leader that could not be resumed was reported started")
+	cmd.Env = environment("exit5")
+	started := make(chan error, 1)
+	go func() {
+		worker, err := StartGroup(cmd)
+		if err == nil {
+			worker.Close()
+			err = errors.New("a leader that could not be resumed was reported started")
+		}
+		started <- err
+	}()
+	select {
+	case err := <-started:
+		if err == nil || !strings.Contains(err.Error(), "refused for the test") {
+			t.Fatalf("the start answered %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the failed start left the leader suspended and was not able to reap it")
 	}
-	// StartGroup returned only after Wait did, and the leader sleeps for minutes, so it was ended and reaped by the failure.
-	if cmd.ProcessState == nil {
-		t.Fatal("the leader was not reaped")
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() == 5 {
+		t.Fatalf("the leader was not ended by the failure path before it ran: %v", cmd.ProcessState)
+	}
+	name, err := identity.ServiceJobName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job, err := OpenWorkerJob(name); !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		if err == nil {
+			job.Close()
+		}
+		t.Fatalf("the failed start left its Job Object open: %v", err)
 	}
 	if _, err := StartGroup(exec.Command(`C:\no\such\program.exe`)); err == nil {
 		t.Fatal("a program that does not exist started")

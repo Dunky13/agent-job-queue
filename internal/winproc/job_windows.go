@@ -12,8 +12,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// ErrJobExists reports a worker Job Object name that is already taken. The name carries the PID and the
-// creation time, so only the same process creating its Job Object twice can meet it.
+// ErrJobExists reports a Job Object name that is already taken. A name carries the PID and the creation time of the
+// process it is for, and its prefix says which kind of group it names (a queue worker's, or a service child's, see
+// ServiceJobName), so it is taken only by the same process creating the same kind of Job Object twice, or by someone
+// who squatted on it.
 var ErrJobExists = errors.New("a Job Object with this name already exists")
 
 // TerminatedCode is the exit code of processes ended by Job Object termination, matching Unix SIGKILL.
@@ -34,6 +36,17 @@ func WorkerJobName(pid int, birth string) (string, error) {
 		return "", err
 	}
 	return `Local\agent-heavy-worker-` + strconv.Itoa(pid) + "-" + strconv.FormatUint(nanos/100, 10), nil
+}
+
+// ServiceJobName is the name of the Job Object a service creates for a child it starts (see StartGroup). Its prefix is
+// not the queue worker's, so a worker and a service child never meet on one name, and a service cannot be made to
+// signal a worker's group, or the other way round, through a recorded PID and creation time.
+func ServiceJobName(pid int, birth string) (string, error) {
+	nanos, err := BirthNanos(birth)
+	if err != nil {
+		return "", err
+	}
+	return `Local\agent-heavy-service-` + strconv.Itoa(pid) + "-" + strconv.FormatUint(nanos/100, 10), nil
 }
 
 func setLimits(handle windows.Handle, flags uint32) error {
