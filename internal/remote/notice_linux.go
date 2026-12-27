@@ -4,7 +4,6 @@ package remote
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -12,9 +11,9 @@ import (
 	"time"
 )
 
-// hostFirewallNotice says when an active host firewall will block the phone, with the command to
-// open the port. It changes nothing: that firewall is the owner's.
-func (c *controller) hostFirewallNotice(settings *Settings) string {
+// hostFirewallAdvice says when an active host firewall will probably block the phone, with the commands that open the port. It
+// changes nothing: that firewall is the owner's.
+func (c *controller) hostFirewallAdvice(settings *Settings) *firewallAdvice {
 	port := settings.Port
 	zone := ""
 	firewalld := false
@@ -28,26 +27,7 @@ func (c *controller) hostFirewallNotice(settings *Settings) string {
 		zone = lanZone(ctx, settings.Hosts)
 	}
 	data, _ := os.ReadFile("/etc/ufw/ufw.conf")
-	return linuxFirewallNotice(port, firewalld, zone, strings.Contains("\n"+string(data), "\nENABLED=yes"))
-}
-
-func linuxFirewallNotice(port int, firewalld bool, zone string, ufw bool) string {
-	var commands []string
-	if firewalld {
-		// The zone of the LAN interface; without one, firewalld's default zone applies.
-		flag := ""
-		if zone != "" {
-			flag = " --zone=" + zone
-		}
-		commands = append(commands, fmt.Sprintf("sudo firewall-cmd%s --permanent --add-port=%d/tcp && sudo firewall-cmd --reload", flag, port))
-	}
-	if ufw {
-		commands = append(commands, fmt.Sprintf("sudo ufw allow %d/tcp", port))
-	}
-	if len(commands) == 0 {
-		return ""
-	}
-	return "A firewall on this computer may block phones from reaching port " + fmt.Sprint(port) + ". To allow it, run: " + strings.Join(commands, " ; ")
+	return linuxFirewallAdvice(port, firewalld, zone, strings.Contains("\n"+string(data), "\nENABLED=yes"))
 }
 
 // lanZone is the firewalld zone of the interface that carries the phone-access address.

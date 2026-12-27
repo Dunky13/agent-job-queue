@@ -332,3 +332,76 @@ fn the_update_check_fixtures_parse_and_a_state_that_does_not_fit_is_refused() {
     assert!(broken(&|v| v["schemaVersion"] = Value::from(2)));
     assert!(broken(&|v| v["state"] = Value::from("soon")));
 }
+
+/// What `agent-remote status --json` prints (`remote-status-*-linux.json`, written by Go's `TestStatusContractGolden`): the state
+/// of each situation the page shows, and the host firewall's advice. A field Go adds, drops or retypes is an error.
+#[test]
+fn the_phone_status_fixtures_parse_and_say_what_go_says() {
+    use agent_queue::phone::{Busy, View, parse, state_word};
+    let word = |name: &str| {
+        let status =
+            parse(fixture(name).to_string().as_bytes()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let error = status.error.clone();
+        state_word(&View {
+            status: Some(&status),
+            busy: Busy::No,
+            error: error.as_deref(),
+            notice: None,
+            pending: None,
+            error_event: 0,
+            notice_event: 0,
+        })
+        .0
+    };
+    assert_eq!(word("remote-status-off-linux.json"), "Off");
+    assert_eq!(word("remote-status-saved-linux.json"), "Off");
+    assert_eq!(
+        word("remote-status-ready-linux.json"),
+        "Available over HTTPS on your home LAN"
+    );
+    assert_eq!(
+        word("remote-status-attention-linux.json"),
+        "Needs attention"
+    );
+    let ready = parse(
+        fixture("remote-status-ready-linux.json")
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let firewall = ready.firewall.expect("the host firewall's advice");
+    assert!(firewall.message.contains("port 8443"));
+    assert!(firewall.commands[0].starts_with("sudo firewall-cmd --zone=home"));
+    assert!(ready.certificate_path.ends_with("/root.crt"));
+    for name in [
+        "remote-status-off-linux.json",
+        "remote-status-saved-linux.json",
+        "remote-status-ready-linux.json",
+        "remote-status-attention-linux.json",
+    ] {
+        let value = fixture(name);
+        let broken = |edit: &dyn Fn(&mut Value)| {
+            let mut value = value.clone();
+            edit(&mut value);
+            parse(value.to_string().as_bytes()).is_err()
+        };
+        assert!(
+            broken(&|v| v["surprise"] = Value::Bool(true)),
+            "{name}: a field Go adds"
+        );
+        assert!(
+            broken(&|v| {
+                v.as_object_mut().unwrap().remove("firewall");
+            }),
+            "{name}: a field Go drops"
+        );
+        assert!(
+            broken(&|v| v["port"] = Value::String("8443".into())),
+            "{name}: a retyped field"
+        );
+        assert!(
+            broken(&|v| v["authAdmission"]["burst_size"] = Value::from(1)),
+            "{name}: a field in the limits"
+        );
+    }
+}

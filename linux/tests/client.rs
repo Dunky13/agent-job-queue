@@ -99,6 +99,48 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("nobuild", "echo 0"),
 ];
 
+/// Stand-ins for `agent-remote`, which sits beside the `agent-heavy` the client was made with: the argv and what is on standard input must be
+/// exactly the Mac's, and each answer is Go's own fixture.
+const REMOTE_SCRIPTS: &[(&str, &str)] = &[
+    (
+        "remote-status",
+        concat!(
+            "[ \"$*\" = \"status --json\" ] || exit 9\ncat '",
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/tests/fixtures/remote-status-ready-linux.json'"
+        ),
+    ),
+    (
+        "remote-enable",
+        concat!(
+            "[ \"$*\" = \"enable\" ] || exit 9\ncat '",
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/tests/fixtures/remote-status-ready-linux.json'"
+        ),
+    ),
+    (
+        "remote-disable",
+        concat!(
+            "[ \"$*\" = \"disable\" ] || exit 9\ncat '",
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/tests/fixtures/remote-status-saved-linux.json'"
+        ),
+    ),
+    (
+        "remote-configure",
+        concat!(
+            "[ \"$*\" = \"configure\" ] || exit 9\ninput=$(cat)\n[ \"$input\" = '{\"password\":\"correct horse\"}' ] || exit 8\ncat '",
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/tests/fixtures/remote-status-saved-linux.json'"
+        ),
+    ),
+    (
+        "remote-refused",
+        "echo '{\"error\":\"Use at least 4 characters. No special characters required.\"}'\nexit 125",
+    ),
+    ("remote-contract", "echo '{\"jobs\":[]}'"),
+];
+
 fn scripts() -> &'static std::path::Path {
     static DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -109,12 +151,20 @@ fn scripts() -> &'static std::path::Path {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos())
         ));
-        for (name, script) in SCRIPTS {
+        let write = |name: &str, program: &str, script: &str| {
             let scripts = dir.join(name);
             std::fs::create_dir_all(&scripts).unwrap();
-            let path = scripts.join("agent-heavy");
+            let path = scripts.join(program);
             std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        for (name, script) in SCRIPTS {
+            write(name, "agent-heavy", script);
+        }
+        for (name, script) in REMOTE_SCRIPTS {
+            // The client is made with the `agent-heavy` beside it; phone access must never run that one.
+            write(name, "agent-heavy", "exit 9");
+            write(name, "agent-remote", script);
         }
         dir
     })
@@ -307,4 +357,69 @@ fn the_update_check_asks_go_and_shows_its_answer_or_its_refusal() {
         controller("contract").update_check(false),
         Err(ClientError::Contract(_))
     ));
+}
+
+/// Phone access is `agent-remote status --json`, `enable`, `disable` and `configure` with the password as JSON on standard input, the
+/// Mac's commands, and the answer after each is Go's status. A refusal is shown in Go's words, not as the JSON it came in.
+#[test]
+fn phone_access_is_read_and_changed_through_the_macs_commands() {
+    let status = controller("remote-status").phone_status().unwrap();
+    assert!(status.enabled && status.running);
+    assert_eq!(status.url, "https://192.168.1.20:8443/");
+    assert!(
+        status
+            .firewall
+            .is_some_and(|firewall| firewall.commands.len() == 2)
+    );
+    assert!(
+        controller("remote-enable")
+            .phone_enabled(true)
+            .unwrap()
+            .enabled
+    );
+    assert!(
+        !controller("remote-disable")
+            .phone_enabled(false)
+            .unwrap()
+            .enabled
+    );
+    // The password reaches the controller on standard input only, as JSON, and never in the argv.
+    let saved = controller("remote-configure")
+        .phone_configure("correct horse")
+        .unwrap();
+    assert!(saved.configured && !saved.enabled);
+    // Each stand-in exits 9 or 8 for any other argv or input: the commands really are these.
+    assert!(controller("remote-enable").phone_status().is_err());
+    assert!(controller("remote-status").phone_enabled(true).is_err());
+    assert!(
+        controller("remote-configure")
+            .phone_configure("wrong")
+            .is_err()
+    );
+    match controller("remote-refused").phone_configure("abc") {
+        Err(ClientError::Failed(text)) => {
+            assert_eq!(
+                text,
+                "Use at least 4 characters. No special characters required."
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        controller("remote-contract").phone_status(),
+        Err(ClientError::Contract(_))
+    ));
+}
+
+/// Phone access never runs `agent-heavy`, and a controller that is not installed is told, not guessed.
+#[test]
+fn phone_access_runs_the_remote_controller_beside_the_heavy_one() {
+    // The heavy stand-in of this directory exits 9 for everything; the remote one answers.
+    assert!(controller("remote-status").status().is_err());
+    assert!(controller("remote-status").phone_status().is_ok());
+    // No `agent-remote` beside this `agent-heavy`.
+    match controller("status").phone_status() {
+        Err(ClientError::Unavailable(text)) => assert!(text.contains("agent-remote"), "{text}"),
+        other => panic!("{other:?}"),
+    }
 }

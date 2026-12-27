@@ -59,7 +59,13 @@ type remotePaths struct {
 	testing, installTesting                                                                 bool
 	state, config, plist, socket, pid, gatewayConfig, certificate, log, errorFile, children string
 	home, managedApp, managedCandidate                                                      string
+	// linuxApp is a packaged Linux install: the app supervises `agent-remote serve` as its child (ADR 0016 allows no user unit),
+	// so there is no launch registration to make or to take back. Never set in test mode.
+	linuxApp bool
 }
+
+// appStartsService is true where the app, not a launch registration, starts the service once enable has recorded the choice.
+func (p remotePaths) appStartsService() bool { return p.managedApp != "" || p.linuxApp }
 
 func newPaths() (remotePaths, error) {
 	home, err := homeDirectory()
@@ -113,7 +119,12 @@ func newPaths() (remotePaths, error) {
 		if err != nil {
 			return remotePaths{}, err
 		}
-		p.managedCandidate, _ = appservices.BundleForExecutable(executable)
+		if runtime.GOOS == "linux" {
+			// /usr/bin/agent-remote is no bundle, and no Linux install has a managed app to complete.
+			p.linuxApp = true
+		} else {
+			p.managedCandidate, _ = appservices.BundleForExecutable(executable)
+		}
 	}
 	return p, nil
 }
@@ -626,7 +637,17 @@ func (c *controller) status() (map[string]any, error) {
 	if settings != nil && settings.AuthAdmission != nil {
 		admission = *settings.AuthAdmission
 	}
-	return map[string]any{"authAdmission": admission, "enabled": enabled, "configured": settings != nil, "running": running, "url": url, "port": port, "username": username, "certificatePath": cert, "error": errorValue}, nil
+	var firewall *firewallAdvice
+	if enabled {
+		firewall = c.hostFirewallAdvice(settings)
+	}
+	return statusDocument(admission, enabled, settings != nil, running, url, port, cert, errorValue, firewall), nil
+}
+
+// statusDocument is `agent-remote status --json`: the one place its shape is written, so a golden test pins what the shells read.
+// `firewall` is the host firewall's advice on Linux, where Go only says what the owner of that firewall can do; null elsewhere.
+func statusDocument(admission AuthAdmissionSettings, enabled, configured, running bool, url string, port int, certificate string, failure any, firewall *firewallAdvice) map[string]any {
+	return map[string]any{"authAdmission": admission, "enabled": enabled, "configured": configured, "running": running, "url": url, "port": port, "username": username, "certificatePath": certificate, "error": failure, "firewall": firewall}
 }
 
 const remoteNotRunning = "Remote service is not running"
@@ -638,7 +659,7 @@ const managedEnableNotice = "Phone access is turned on. It starts when Agent Que
 // is not left thinking the command did nothing. Only the text of the existing
 // "error" field changes; the JSON shape does not.
 func (c *controller) explainManagedEnable(status map[string]any) {
-	if c.p.managedApp != "" && status["running"] == false && status["error"] == remoteNotRunning {
+	if c.p.appStartsService() && status["running"] == false && status["error"] == remoteNotRunning {
 		status["error"] = managedEnableNotice
 	}
 }
@@ -756,8 +777,8 @@ func xmlText(value string) string {
 	return buffer.String()
 }
 func (c *controller) launchAgent() error {
-	if c.p.managedApp != "" {
-		return nil // The signed app owns its service definition.
+	if c.p.appStartsService() {
+		return nil // The app owns the service: it supervises it as its child.
 	}
 	if c.p.managedCandidate != "" {
 		return errors.New("Complete Agent Queue installation before enabling phone access")
@@ -792,6 +813,10 @@ func (c *controller) serviceAction(action string) error {
 	}
 	if c.p.managedApp != "" {
 		return c.managedServiceAction(action)
+	}
+	if c.p.linuxApp {
+		// The app starts `agent-remote serve` after this command returns, and stopOwnedService ends it by its recorded process.
+		return nil
 	}
 	if c.p.testing {
 		if action != "stop" {
@@ -833,7 +858,7 @@ func (c *controller) serviceAction(action string) error {
 // this command exits, so there is nothing to wait for. An unmanaged install
 // starts its own LaunchAgent and confirms that it became ready.
 func (c *controller) waitsForServiceStart() bool {
-	return !c.p.testing && c.p.managedApp == ""
+	return !c.p.testing && !c.p.appStartsService()
 }
 
 func (c *controller) enable() error {
@@ -902,8 +927,10 @@ func (c *controller) enable() error {
 			return errors.New("Remote access was enabled but its service did not become ready")
 		}
 	}
-	if notice := c.hostFirewallNotice(settings); notice != "" && !c.p.testing {
-		fmt.Fprintln(os.Stderr, notice)
+	if !c.p.testing {
+		if advice := c.hostFirewallAdvice(settings); advice != nil {
+			fmt.Fprintln(os.Stderr, advice.text())
+		}
 	}
 	// Phone access is on, but the firewall rule does not cover this network.
 	switch c.lanCategory {

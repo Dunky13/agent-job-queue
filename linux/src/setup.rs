@@ -61,6 +61,7 @@ struct Issue {
 
 fn command(arguments: &[&str]) -> Command {
     Command {
+        controller: crate::client::Controller::Heavy,
         arguments: arguments.iter().map(|a| (*a).to_string()).collect(),
         input: None,
         timeout: DEADLINE,

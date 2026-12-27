@@ -680,3 +680,128 @@ fn the_about_copy_is_the_shared_copy() {
         format!("{}. {}", shown::AVAILABLE_TITLE, shown::NOTIFICATION_BODY)
     );
 }
+
+/// The Phone access page's Mac words are the shared copy's (`phonePage`); the first step and the button beside it are this platform's
+/// (the Mac shares the certificate with a share sheet and shows it in Finder), and the words only this platform has name no Mac,
+/// use no em dash and promise nothing the platform cannot do.
+#[test]
+fn the_phone_copy_is_the_shared_copy() {
+    use agent_queue::phone::copy as shown;
+    let page = &copy()["phonePage"];
+    let text = |value: &Value| value.as_str().unwrap().to_string();
+    for (have, key) in [
+        (shown::ACCESS, "access"),
+        (shown::ALLOW, "allow"),
+        (shown::SET_PASSWORD, "setPassword"),
+        (shown::SIGN_IN, "signIn"),
+        (shown::USERNAME, "username"),
+        (shown::NEW_PASSWORD, "newPassword"),
+        (shown::HINT, "hint"),
+        (shown::NO_SPECIAL, "noSpecial"),
+        (shown::UPDATE, "update"),
+        (shown::SAVE_ENABLE, "saveEnable"),
+        (shown::CONNECT, "connect"),
+        (shown::NO_ADDRESS, "noAddress"),
+        (shown::COPY_ADDRESS, "copyAddress"),
+        (shown::OPEN, "open"),
+        (shown::VPN, "vpn"),
+    ] {
+        assert_eq!(have, page[key].as_str().unwrap(), "{key}");
+    }
+    // The state words, in the Mac's order of precedence.
+    assert_eq!(
+        [
+            shown::ATTENTION,
+            shown::APPLYING,
+            shown::LOADING,
+            shown::UNAVAILABLE,
+            shown::RUNNING,
+            shown::WAITING,
+            shown::OFF
+        ]
+        .map(String::from),
+        std::array::from_fn::<_, 7, _>(|i| text(&page["status"][i]))
+    );
+    assert_eq!(
+        [
+            shown::ENABLED,
+            shown::DISABLED,
+            shown::SAVED_ENABLED,
+            shown::UPDATED
+        ]
+        .map(String::from),
+        std::array::from_fn::<_, 4, _>(|i| text(&page["notices"][i]))
+    );
+    for (index, (title, explanation)) in shown::STEPS.iter().enumerate() {
+        assert_eq!(*title, page["steps"][index][0].as_str().unwrap());
+        assert_eq!(*explanation, page["steps"][index][1].as_str().unwrap());
+    }
+    // The Mac's first step names its Share and Finder buttons; this platform's names the one button it has.
+    let mac_first = page["steps"][0][1].as_str().unwrap();
+    assert!(mac_first.contains(page["share"].as_str().unwrap()));
+    assert!(mac_first.contains(page["showInFinder"].as_str().unwrap()));
+    assert!(shown::FIRST_STEP.contains(shown::SHOW));
+    assert_eq!(
+        shown::SHOW,
+        "Show in Files",
+        "the spec's word for file reveal"
+    );
+    assert!(
+        shown::PASSWORD_NOTE.starts_with(&shown::HINT.to_string())
+            && shown::PASSWORD_NOTE.ends_with(shown::NO_SPECIAL),
+        "the entry takes no placeholder, so the Mac's two words are one note"
+    );
+    for own in [
+        shown::SHOW,
+        shown::FIRST_STEP,
+        shown::PASSWORD_NOTE,
+        shown::ADDRESS,
+        shown::ADDRESS_COPIED,
+        shown::COPY_COMMAND,
+        shown::COMMAND_COPIED,
+        shown::FIREWALL,
+        shown::UNEXPECTED,
+        shown::RECORDED,
+        shown::READER_STOPPED,
+        shown::CHANGE_STOPPED,
+    ] {
+        assert!(
+            !own.contains("Mac") && !own.contains("Finder") && !own.contains('\u{2014}'),
+            "{own}"
+        );
+    }
+    assert_eq!(shown::COMMAND_COPIED, agent_queue::ui::COMMAND_COPIED);
+}
+
+/// The Permissions page keeps the Mac's card title; every other word is this platform's, names no Mac, and uses no em dash.
+#[test]
+fn the_permissions_copy_names_no_mac() {
+    use agent_queue::permissions::copy as shown;
+    assert_eq!(
+        shown::TITLE,
+        copy()["permissionsPage"]["title"].as_str().unwrap()
+    );
+    for own in [
+        shown::NOTIFICATIONS,
+        shown::TRAY,
+        shown::BACKGROUND,
+        shown::NOTIFICATIONS_UP,
+        shown::NOTIFICATIONS_DOWN,
+        shown::TRAY_UP,
+        shown::TRAY_DOWN_GNOME,
+        shown::TRAY_DOWN,
+        shown::BACKGROUND_TRAY,
+        shown::BACKGROUND_NONE,
+        shown::OPEN_NOTIFICATIONS,
+        shown::OPEN_EXTENSION,
+        shown::OPEN_FAILED,
+    ] {
+        assert!(!own.contains("Mac") && !own.contains('\u{2014}'), "{own}");
+    }
+    // ADR 0016's extension, and the package that carries it.
+    assert_eq!(
+        shown::EXTENSION_URL,
+        "https://extensions.gnome.org/extension/615/appindicator-support/"
+    );
+    assert!(shown::TRAY_DOWN_GNOME.contains("gnome-shell-extension-appindicator"));
+}
