@@ -1,6 +1,8 @@
 [toolchain]
-# The one rustc and clippy the lint gate (`clippy -D warnings`) is deterministic on: Debian 13 ships it,
-# and it is the minimum (rust-version in Cargo.toml). Other distributions build and test with their own.
-channel = "1.85.1"
+# The one rustc and clippy the lint gate (`clippy -D warnings`) is deterministic on, and the minimum (rust-version in
+# Cargo.toml). zbus 6.9 (RUSTSEC-2026-0724) and ksni 0.4 need 1.89, so Debian 13's packaged rustc 1.85.1 can no longer build
+# the app from source. The .deb, .rpm and Arch packages are built in CI with this toolchain, so they are unaffected.
+# Fedora and Arch build and test with their own rustc.
+channel = "1.89.0"
 components = ["clippy", "rustfmt"]
 profile = "minimal"

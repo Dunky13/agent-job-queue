@@ -1,0 +1,25 @@
+# Linux app: zbus 6.9 for RUSTSEC-2026-0724, and Rust 1.89
+
+The `Linux app dependencies (cargo deny)` job failed on every pull request after RUSTSEC-2026-0724 ([GHSA-pw6x-mf6v-82h4](https://github.com/advisories/GHSA-pw6x-mf6v-82h4), published 2026-12-26).
+
+## Advisory
+
+- Affected: zbus 5.13.2, which the app reached only through `ksni 0.3.9` (the tray). The affected zbus stops reading its connection when a message header has an unknown field, so any peer on the session bus can cut the tray off the bus.
+- Patched: zbus 6.9.0 and later. There is no fix in the 5.x line, so no 5.x pin or patch could clear it.
+- No ignore was added to `linux/deny.toml`, and no check was weakened.
+
+## What changed
+
+- `linux/Cargo.toml`: `ksni` 0.3 to 0.4 (needs zbus 6, rust-version 1.89). `Cargo.lock` now resolves zbus 6.9.0. ksni 0.4 removed the `async-io` feature; its `zruntime` feature is the runtime-agnostic replacement (async-io through zbus), so the features are `["zruntime", "blocking"]` with default features still off. Tokio is not in the dependency tree.
+- `linux/src/tray.rs`, the ksni 0.4 API: `Tray::watcher_online` is `tray_available`, `Tray::watcher_offline(OfflineReason)` is `tray_unavailable(Error)`, and `Tray::activate` and `StandardItem::activate` take the XDG activation token as a parameter (ignored; the window opens the same way). Behavior is unchanged: the tray still waits for a late watcher, follows it away and back, and keeps the service when the watcher leaves.
+- Rust minimum 1.85 to 1.89 (`rust-version` in `linux/Cargo.toml`, `channel = "1.89.0"` in `linux/rust-toolchain.toml`). 1.89 is the lowest release the new tree builds on: ksni 0.4, zbus 6.9, zbus_macros and zbus_utils declare it, and the rest of the tree declares 1.88 or less.
+- `scripts/test-linux-app.sh`: the Debian 13 container used Debian's `rustc` and could no longer build the crate, so it installs the pinned toolchain with Debian's `rustup` package (1.27, which cannot read `rust-toolchain.toml`, so the script reads the channel itself). The toolchain lives in the cached `/cargo`. `clippy -D warnings` still gates on Debian 13 and native, now on 1.89.0.
+- Docs: `docs/specs/cross-platform-desktop.md`, `docs/handoffs/wp9-linux-app-scaffold.md`, the Dependabot comment for the gtk4 and libadwaita ignore (their 1.92 floor is still above the pin).
+
+## Consequence for Debian 13
+
+Debian 13's packaged `rustc` is 1.85.1, so building the app from source with distribution Rust no longer works; use rustup with the pinned toolchain. The `.deb`, `.rpm` and Arch packages are built in CI with the pinned toolchain, so installed packages are unaffected. Fedora and Arch use their own `rustc`, which is newer than 1.89.
+
+## Evidence
+
+Filled in from the pull request's CI; see the PR description for the per-job results.

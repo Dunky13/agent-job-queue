@@ -8,7 +8,7 @@
 use crate::model::{List, Mark, Snapshot};
 use ksni::blocking::TrayMethods;
 use ksni::menu::{MenuItem, StandardItem};
-use ksni::{Category, OfflineReason, Status, Tray};
+use ksni::{Category, Error, Status, Tray};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -132,12 +132,12 @@ impl Tray for AgentTray {
         self.icon_dir.clone()
     }
 
-    fn watcher_online(&self) {
+    fn tray_available(&self) {
         self.down.store(false, Ordering::Release);
         let _ = self.host.send_blocking(true);
     }
 
-    fn watcher_offline(&self, _reason: OfflineReason) -> bool {
+    fn tray_unavailable(&self, _reason: Error) -> bool {
         self.down.store(true, Ordering::Release);
         let _ = self.host.send_blocking(false);
         // Keep the service: the watcher may come back (a restarted shell, a late login).
@@ -145,7 +145,7 @@ impl Tray for AgentTray {
     }
 
     /// Primary click opens the window.
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         self.send(Event::OpenWindow);
     }
 
@@ -161,7 +161,7 @@ impl Tray for AgentTray {
         let action = |text: &str, event: Event| -> MenuItem<Self> {
             StandardItem {
                 label: text.into(),
-                activate: Box::new(move |tray: &mut Self| tray.send(event)),
+                activate: Box::new(move |tray: &mut Self, _xdg_token| tray.send(event)),
                 ..Default::default()
             }
             .into()

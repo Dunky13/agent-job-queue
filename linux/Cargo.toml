@@ -2,7 +2,7 @@
 name = "agent-queue"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 description = "Agent Queue for the Linux desktop (GTK 4 and libadwaita)"
 license = "MIT"
 publish = false
@@ -14,7 +14,7 @@ libc = "0.2"
 gtk = { package = "gtk4", version = "0.10", features = ["v4_14"] }
 # GLib 2.80 is the floor (Ubuntu 24.04): `ApplicationCommandLine::printerr_literal` tells a launch why the running app refused it.
 gio = { version = "0.21", features = ["v2_80"] }
-ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+ksni = { version = "0.4", default-features = false, features = ["zruntime", "blocking"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wait-timeout = "0.2"
