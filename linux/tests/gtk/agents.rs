@@ -626,7 +626,7 @@ fn live_changes(app: &adw::Application, saved: &str, retry: &str) {
         &accessible(&gamma),
         gtk::AccessibleState::Invalid
     ));
-    assert_eq!(page.announced().0, [sentence.clone()]);
+    assert_eq!(page.announced().0, std::slice::from_ref(&sentence));
     assert_eq!(
         &log()[reads_before..],
         [
@@ -653,7 +653,7 @@ fn live_changes(app: &adw::Application, saved: &str, retry: &str) {
     assert!(page.shown_text().contains(&saved.to_string()));
     assert_eq!(
         page.announced().0,
-        [sentence.clone()],
+        std::slice::from_ref(&sentence),
         "nothing more was said of the refusal"
     );
     assert_eq!(page.announced().1.len(), 3, "each save is announced");
