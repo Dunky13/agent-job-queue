@@ -17,6 +17,14 @@ public sealed record QueueCommand
     /// <summary>Decode <c>{"error": ...}</c> from a failed controller instead of showing its raw output.</summary>
     public bool DecodesStructuredErrors { get; init; }
 
+    // A record prints every member, which for a command that carries a password would be the password: what is printed of a command (a log line, a
+    // failure's text) names the controller and its arguments, never its standard input.
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Controller = ").Append(Controller).Append(", Arguments = ").Append(string.Join(' ', Arguments));
+        return true;
+    }
+
     public string ExecutableName => Controller == Controller.Heavy ? "agent-heavy.exe" : "agent-remote.exe";
 
     // A snapshot is a read; accepted changes keep the 25-second default.
@@ -38,11 +46,57 @@ public sealed record QueueCommand
     /// <summary>The operator's Stop draining: it keeps the queue paused and answers with the sentence to show.</summary>
     public static QueueCommand UndrainKeepPaused { get; } = new() { Arguments = ["undrain", "--keep-paused", "--json"] };
     public static QueueCommand Resume { get; } = new() { Arguments = ["resume", "--json"] };
+    /// <summary>The password, for a command that carries one on its standard input: what no failure, log or error text may show.</summary>
+    public string? Secret { get; init; }
+
+    /// <summary>The phone-access status, a read of Go's own files (the page's poll).</summary>
     public static QueueCommand RemoteStatus { get; } = new()
     {
         Controller = Controller.Remote,
         Arguments = ["status", "--json"],
         Timeout = TimeSpan.FromSeconds(8),
+        DecodesStructuredErrors = true,
+    };
+
+    /// <summary>
+    /// The status after Go looked at Windows Firewall again, which runs PowerShell and is why it is not the poll: the page asks when it opens and on Refresh.
+    /// Go bounds that read at a minute (<c>appservices.FirewallReadTimeout</c>); this is that and a margin.
+    /// </summary>
+    public static QueueCommand RemoteStatusChecked { get; } = new()
+    {
+        Controller = Controller.Remote,
+        Arguments = ["status", "--json", "--check-firewall"],
+        Timeout = TimeSpan.FromSeconds(RemoteCheckSeconds),
+        DecodesStructuredErrors = true,
+    };
+
+    // The Mac gives enable, disable and configure 125 seconds. On Windows Go adds the whole firewall step to its own deadline (firewallStep): a read of the
+    // rule, the administrator prompt, the elevated run and a read after it. This is Go's lifecycle (120 s) plus those (a minute for each read, two minutes for the
+    // run) plus three minutes the app lets the person take over the prompt (the app's own limit, not a Windows number), plus what comes before Go's deadline starts: the process (5 s), the password hash of `configure` (bcrypt cost 14, about 1.1 s on a fast core, allowed 15 s) and the wait for the lock (at most 5 s).
+    // internal/appservices/deadlines.go has the same sum (RemoteChangeTimeout, RemoteCheckTimeout) and a Go test fails when these two numbers drift from it.
+    public const int RemoteChangeSeconds = 565, RemoteCheckSeconds = 75;
+
+    /// <summary>Turns phone access on (Windows asks for administrator approval to allow the port, once) or off (and takes the rule back).</summary>
+    public static QueueCommand RemoteEnabled(bool enabled) => new()
+    {
+        Controller = Controller.Remote,
+        Arguments = [enabled ? "enable" : "disable"],
+        Timeout = TimeSpan.FromSeconds(RemoteChangeSeconds),
+        DecodesStructuredErrors = true,
+    };
+
+    /// <summary>
+    /// Saves the password. It is JSON on the controller's private standard input, never an argument, a variable or a file (the Mac sends it the same way),
+    /// and <see cref="Secret"/> keeps it out of anything this client shows of the controller's output.
+    /// </summary>
+    public static QueueCommand RemoteConfigure(string password) => new()
+    {
+        Controller = Controller.Remote,
+        Arguments = ["configure"],
+        Input = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string> { ["password"] = password }),
+        Timeout = TimeSpan.FromSeconds(RemoteChangeSeconds),
+        DecodesStructuredErrors = true,
+        Secret = password,
     };
 
     /// <summary>

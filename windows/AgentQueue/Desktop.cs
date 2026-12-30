@@ -15,6 +15,17 @@ internal interface IDesktop
 
     /// <summary>Opens Settings > Apps > Startup, where the user turns an app's sign-in entry on and off. The one address the app opens, so nothing from the queue picks it.</summary>
     void OpenStartupApps();
+
+    /// <summary>
+    /// Shows the phone-access certificate in File Explorer with the file selected, as the Mac's Show in Finder does. Only the certificate Go makes for this account, in its place (<see cref="AgentQueue.Core.Shell.CertificatePath"/>); any other path is refused.
+    /// </summary>
+    void Reveal(string path);
+
+    /// <summary>Opens the phone address in the browser. Only an <c>https</c> address: nothing else is handed to the shell.</summary>
+    void OpenAddress(string url);
+
+    /// <summary>Opens one of the Windows Settings pages the app links to (<see cref="AgentQueue.Core.Shell.SettingsLink"/>), which are fixed addresses.</summary>
+    void OpenSettings(AgentQueue.Core.Shell.SettingsLink link);
 }
 
 internal sealed class ShellDesktop : IDesktop
@@ -31,6 +42,32 @@ internal sealed class ShellDesktop : IDesktop
     public void OpenStartupApps()
     {
         using var _ = Process.Start(new ProcessStartInfo(AgentQueue.Core.Shell.LoginWords.StartupAppsUri) { UseShellExecute = true });
+    }
+
+    public void Reveal(string path)
+    {
+        // Only the certificate Go makes for this account, in its place, on a disk of this computer: not another file called root.crt, a network path, or a mapped network drive.
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!AgentQueue.Core.Shell.CertificatePath.IsTheCertificate(path, local) || new DriveInfo(Path.GetPathRoot(path)!).DriveType == DriveType.Network)
+            throw new InvalidOperationException($"{Path.GetFileName(path)} is not this account's phone-access certificate.");
+        // What is shown is the path the app computed, never the string it was given: it matched, but not necessarily letter for letter.
+        path = AgentQueue.Core.Shell.CertificatePath.Expected(local);
+        if (!File.Exists(path)) throw new FileNotFoundException($"{path} is not there.", path);
+        // explorer.exe from the Windows directory, never found through the search path; /select, names the file to highlight in its folder.
+        var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        using var _ = Process.Start(new ProcessStartInfo(explorer) { UseShellExecute = false, Arguments = "/select,\"" + path + "\"" });
+    }
+
+    public void OpenAddress(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var address) || address.Scheme != Uri.UriSchemeHttps || address.Host.Length == 0)
+            throw new InvalidOperationException("Only an https address is opened.");
+        using var _ = Process.Start(new ProcessStartInfo(address.AbsoluteUri) { UseShellExecute = true });
+    }
+
+    public void OpenSettings(AgentQueue.Core.Shell.SettingsLink link)
+    {
+        using var _ = Process.Start(new ProcessStartInfo(AgentQueue.Core.Shell.PermissionsWords.Uri(link)) { UseShellExecute = true });
     }
 
     public void Copy(string text)
@@ -66,6 +103,34 @@ internal sealed class RecordingDesktop : IDesktop
     }
 
     public void OpenStartupApps() => Record("startup-apps", AgentQueue.Core.Shell.LoginWords.StartupAppsUri);
+
+    /// <summary>A sentence the next request to show a file, open an address or open a Settings page is refused with, as Windows refuses one; the launch check proves the page tells it.</summary>
+    public string? RefuseNext { get; set; }
+
+    private void Refuse()
+    {
+        if (RefuseNext is not { } refusal) return;
+        RefuseNext = null;
+        throw new InvalidOperationException(refusal);
+    }
+
+    public void Reveal(string path)
+    {
+        Refuse();
+        Record("reveal", path);
+    }
+
+    public void OpenAddress(string url)
+    {
+        Refuse();
+        Record("open-address", url);
+    }
+
+    public void OpenSettings(AgentQueue.Core.Shell.SettingsLink link)
+    {
+        Refuse();
+        Record("settings", AgentQueue.Core.Shell.PermissionsWords.Uri(link));
+    }
 
     /// <summary>Completes once this many requests have been recorded, so a check waits for the request and does not time it.</summary>
     public Task WhenAsync(int count)

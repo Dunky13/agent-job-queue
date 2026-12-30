@@ -1,0 +1,22 @@
+{
+  "authAdmission": {
+    "max_concurrent": 2,
+    "requests_per_second": 4,
+    "burst": 64,
+    "max_peers": 1024,
+    "peer_ttl_seconds": 600
+  },
+  "certificatePath": "C:\\Users\\queue-account\\AppData\\Local\\agent-heavy\\state\\remote\\caddy\\pki\\authorities\\local\\root.crt",
+  "configured": true,
+  "enabled": true,
+  "error": null,
+  "firewall": null,
+  "firewallRule": {
+    "state": "blocked",
+    "message": "A Windows Firewall Block rule overrides the rule for phone access. Remove it in Windows Defender Firewall with Advanced Security (Inbound Rules)."
+  },
+  "port": 8443,
+  "running": true,
+  "url": "https://192.168.1.20:8443/",
+  "username": "agent"
+}
