@@ -97,21 +97,36 @@ var (
 	errInstallFile    = errors.New("Installer payload has unsafe ownership, permissions, or file type")
 )
 
+// installOwnerSID says who may own what the installer put in the install folder: the user, whose token a normal install
+// runs with, and Administrators or SYSTEM, which own what an elevated install creates (the elevated token's default owner
+// is the Administrators group). It is the Windows form of the Unix rule that accepts root. Well-known SIDs, never names;
+// TrustedInstaller and CREATOR OWNER are not owners of anything the installer makes.
+func installOwnerSID(owner, me *windows.SID) bool {
+	return owner != nil && (owner.Equals(me) || owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) || owner.IsWellKnown(windows.WinLocalSystemSid))
+}
+
 // installDirectorySafe is the Unix rule for one directory of the path. A directory above the install location may belong
 // to the user, SYSTEM, Administrators or TrustedInstaller and must give no one else a right to replace what exists (strict,
-// below the profile, no right to write at all). Inside it, where the installer put its files with the user's own token,
-// every directory is the user's and nobody else's to change.
+// below the profile, no right to write at all). Inside it, every directory belongs to the user, Administrators or SYSTEM
+// (installOwnerSID) and, below the profile, nobody else may write it: that is the rule for the last directory of the
+// agent integration with the owner widened as above.
 func installDirectorySafe(directory integrationIdentity, strict, inside bool) error {
-	if integrationDirectorySafe(directory, strict, inside) != nil {
+	if !inside {
+		if integrationDirectorySafe(directory, strict, false) != nil {
+			return errInstallParent
+		}
+		return nil
+	}
+	if !directory.directory || !strict || !directory.installOwner || directory.writable || directory.foreignWrite {
 		return errInstallParent
 	}
 	return nil
 }
 
-// installFileSafe is the Unix rule for one file: regular, owned by the user, unlinked elsewhere, and not changeable by
-// anyone else (winsec reads SYSTEM and Administrators as readers only).
+// installFileSafe is the Unix rule for one file: regular, owned by the user, Administrators or SYSTEM (installOwnerSID),
+// unlinked elsewhere, and not changeable by anyone else (winsec reads SYSTEM and Administrators as readers only).
 func installFileSafe(file integrationIdentity) error {
-	if !file.regular || !file.owned || file.links != 1 || file.writable {
+	if !file.regular || !file.installOwner || file.links != 1 || file.writable {
 		return errInstallFile
 	}
 	return nil

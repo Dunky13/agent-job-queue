@@ -541,17 +541,18 @@ func TestWindowsInstallRefusesAccessOthersHold(t *testing.T) {
 		})
 	}
 
-	file := integrationIdentity{regular: true, owned: true, links: 1}
+	file := integrationIdentity{regular: true, owned: true, installOwner: true, links: 1}
 	for name, test := range map[string]struct {
 		change func(*integrationIdentity)
 		ok     bool
 	}{
-		"yours":         {func(*integrationIdentity) {}, true},
-		"another owner": {func(i *integrationIdentity) { i.owned = false }, false},
-		"SYSTEM owns":   {func(i *integrationIdentity) { i.owned, i.trustedOwner = false, true }, false},
-		"two links":     {func(i *integrationIdentity) { i.links = 2 }, false},
-		"not regular":   {func(i *integrationIdentity) { i.regular = false }, false},
-		"others write":  {func(i *integrationIdentity) { i.writable = true }, false},
+		"yours":                        {func(*integrationIdentity) {}, true},
+		"Administrators or SYSTEM own": {func(i *integrationIdentity) { i.owned = false }, true},
+		"another owner":                {func(i *integrationIdentity) { i.owned, i.installOwner = false, false }, false},
+		"another trusted owner":        {func(i *integrationIdentity) { i.owned, i.installOwner, i.trustedOwner = false, false, true }, false},
+		"two links":                    {func(i *integrationIdentity) { i.links = 2 }, false},
+		"not regular":                  {func(i *integrationIdentity) { i.regular = false }, false},
+		"others write":                 {func(i *integrationIdentity) { i.writable = true }, false},
 	} {
 		changed := file
 		test.change(&changed)
@@ -559,22 +560,26 @@ func TestWindowsInstallRefusesAccessOthersHold(t *testing.T) {
 			t.Errorf("file, %s: %v", name, err)
 		}
 	}
-	directory := integrationIdentity{directory: true, owned: true, trustedOwner: true}
+	directory := integrationIdentity{directory: true, owned: true, installOwner: true, trustedOwner: true}
 	for name, test := range map[string]struct {
 		change         func(*integrationIdentity)
 		strict, inside bool
 		ok             bool
 	}{
-		"inside, yours":                    {func(*integrationIdentity) {}, true, true, true},
-		"inside, SYSTEM owns":              {func(i *integrationIdentity) { i.owned = false }, true, true, false},
-		"inside, another owner":            {func(i *integrationIdentity) { i.owned, i.trustedOwner = false, false }, true, true, false},
-		"inside, others write":             {func(i *integrationIdentity) { i.foreignWrite = true }, true, true, false},
-		"inside, a file":                   {func(i *integrationIdentity) { i.directory = false }, true, true, false},
-		"above, SYSTEM owns":               {func(i *integrationIdentity) { i.owned = false }, true, false, true},
-		"above, another owner":             {func(i *integrationIdentity) { i.owned, i.trustedOwner = false, false }, true, false, false},
-		"above, others write":              {func(i *integrationIdentity) { i.foreignWrite = true }, true, false, false},
-		"above the profile, others add":    {func(i *integrationIdentity) { i.foreignWrite = true }, false, false, true},
-		"above the profile, others delete": {func(i *integrationIdentity) { i.foreignWrite, i.foreignReplace = true, true }, false, false, false},
+		"inside, yours":                        {func(*integrationIdentity) {}, true, true, true},
+		"inside, Administrators or SYSTEM":     {func(i *integrationIdentity) { i.owned = false }, true, true, true},
+		"inside, another owner":                {func(i *integrationIdentity) { i.owned, i.installOwner, i.trustedOwner = false, false, false }, true, true, false},
+		"inside, another trusted owner":        {func(i *integrationIdentity) { i.owned, i.installOwner = false, false }, true, true, false},
+		"inside, Administrators, others write": {func(i *integrationIdentity) { i.owned, i.foreignWrite = false, true }, true, true, false},
+		"inside, Administrators, coarse mode":  {func(i *integrationIdentity) { i.owned, i.writable = false, true }, true, true, false},
+		"inside, above the anchor":             {func(*integrationIdentity) {}, false, true, false},
+		"inside, others write":                 {func(i *integrationIdentity) { i.foreignWrite = true }, true, true, false},
+		"inside, a file":                       {func(i *integrationIdentity) { i.directory = false }, true, true, false},
+		"above, SYSTEM owns":                   {func(i *integrationIdentity) { i.owned = false }, true, false, true},
+		"above, another owner":                 {func(i *integrationIdentity) { i.owned, i.trustedOwner = false, false }, true, false, false},
+		"above, others write":                  {func(i *integrationIdentity) { i.foreignWrite = true }, true, false, false},
+		"above the profile, others add":        {func(i *integrationIdentity) { i.foreignWrite = true }, false, false, true},
+		"above the profile, others delete":     {func(i *integrationIdentity) { i.foreignWrite, i.foreignReplace = true, true }, false, false, false},
 	} {
 		changed := directory
 		test.change(&changed)
@@ -648,6 +653,73 @@ func TestWindowsInstallRuleChangesAtTheInstallDirectory(t *testing.T) {
 				t.Fatalf("read = %q, %v, want accepted = %v", raw, err, ok)
 			}
 		})
+	}
+}
+
+// Who may own what the installer made, by well-known SID: the user, Administrators and SYSTEM; not another user, another group,
+// TrustedInstaller or CREATOR OWNER. A name never decides.
+func TestWindowsInstallOwnerSIDs(t *testing.T) {
+	me, err := winsec.CurrentSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := func(text string) *windows.SID {
+		t.Helper()
+		value, err := windows.StringToSid(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	for name, test := range map[string]struct {
+		owner *windows.SID
+		ok    bool
+	}{
+		"the user":            {me, true},
+		"Administrators":      {sid("S-1-5-32-544"), true},
+		"SYSTEM":              {sid("S-1-5-18"), true},
+		"another user":        {sid("S-1-5-21-1-2-3-1001"), false},
+		"Users":               {sid("S-1-5-32-545"), false},
+		"Authenticated Users": {sid("S-1-5-11"), false},
+		"Everyone":            {sid("S-1-1-0"), false},
+		"TrustedInstaller":    {sid("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"), false},
+		"CREATOR OWNER":       {sid("S-1-3-0"), false},
+		"LOCAL SERVICE":       {sid("S-1-5-19"), false},
+		"no owner":            {nil, false},
+	} {
+		if installOwnerSID(test.owner, me) != test.ok {
+			t.Errorf("%s: %v, want %v", name, !test.ok, test.ok)
+		}
+	}
+}
+
+// What the installed files look like to the check when an elevated install made them: the install directory is owned by
+// Administrators. Setting that owner needs the right to give it, which an elevated administrator has; another account does
+// not, and the case is covered above on plain values.
+func TestWindowsInstallAdministratorsOwnedInstallation(t *testing.T) {
+	f := windowsInstallSetup(t)
+	windowsInstallPrograms(t, f.app)
+	administrators, err := windows.StringToSid("S-1-5-32-544")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(f.app, "agent-heavy.exe"), f.app} {
+		if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, administrators, nil, nil, nil); err != nil {
+			t.Skipf("this account cannot give Administrators the ownership: %v", err)
+		}
+	}
+	if raw, err := installReadPayload(f.app, filepath.Join(f.app, "agent-heavy.exe"), 100); err != nil || string(raw) != "MZ agent-heavy.exe" {
+		t.Fatalf("read = %q, %v", raw, err)
+	}
+	if report := installPreflight(f.app); len(report.Issues) != 0 {
+		t.Fatalf("an installation Administrators own reports %+v", report.Issues)
+	}
+	// Owning it is not enough: a right for anyone else to write what Administrators own is still refused.
+	if err := wintest.SetMode(filepath.Join(f.app, "agent-heavy.exe"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installReadPayload(f.app, filepath.Join(f.app, "agent-heavy.exe"), 100); !errors.Is(err, errInstallFile) {
+		t.Fatalf("a writable file Administrators own: %v", err)
 	}
 }
 

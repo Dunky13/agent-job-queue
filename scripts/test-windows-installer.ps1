@@ -55,6 +55,18 @@ function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [int]$S
   return $process.ExitCode
 }
 
+# The installation check Go makes (`agent-heavy install --preflight`) on the real installed files must find nothing wrong.
+function Assert-PreflightClean([string]$Directory) {
+  $raw = & (Join-Path $Directory 'agent-heavy.exe') install --app-dir $Directory --preflight --json
+  Assert-That ($LASTEXITCODE -eq 0) "The installation check exited with $LASTEXITCODE."
+  $report = $raw | ConvertFrom-Json
+  if (-not ($report.schemaVersion -eq 1 -and @($report.issues).Count -eq 0)) {
+    Write-Host "--- whoami /user"; whoami /user
+    foreach ($path in @((Split-Path $Directory), $Directory, (Join-Path $Directory 'agent-heavy.exe'))) { Write-Host "--- $path owner: $((Get-Acl $path).Owner)"; icacls $path }
+    throw "The installation check reported: $raw"
+  }
+}
+
 function Show-Log([string]$Log) { if (Test-Path $Log) { Write-Host "--- $Log"; Get-Content $Log | Select-Object -Last 40 | ForEach-Object { Write-Host $_ } } }
 
 function Uninstall([string]$Directory, [string]$Log) {
@@ -135,6 +147,28 @@ try {
   Remove-Item Env:AGENT_QUEUE_INSTALLER_1, Env:AGENT_QUEUE_INSTALLER_2, Env:AGENT_QUEUE_INSTALLER_LOGS
 }
 Write-Host 'A process without administrator rights installed, updated and uninstalled.'
+
+# --- 1b. The runner's own (elevated) install passes Go's check, and a standard user can update and remove it. ---------------
+# An elevated install leaves folders and files owned by Administrators (ADR 0015, owner decision of 2026-12-30). The check accepts
+# that owner, and what the elevated process created (access lists, integrity label) must not stop a normal user's update.
+Write-Host '=== standard user over an elevated install'
+Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'elevated-1.log')) -eq 0) 'The elevated install failed.'
+Assert-That ((Build-Of $installDir) -eq '1') 'The elevated install is not build 1.'
+Assert-PreflightClean $installDir
+$env:AGENT_QUEUE_INSTALLER_1 = $installers[1]
+$env:AGENT_QUEUE_INSTALLER_2 = $installers[2]
+$env:AGENT_QUEUE_INSTALLER_LOGS = $logs
+$env:AGENT_QUEUE_ELEVATED_INSTALL = '1'
+Push-Location (Join-Path $here '..')
+try {
+  go test -p 2 -count=1 -v -run '^TestInstallerAsAStandardUserOverAnElevatedInstall$' ./internal/wintest
+  if ($LASTEXITCODE -ne 0) { throw "The standard-user update over an elevated install failed (go test exited with $LASTEXITCODE)." }
+} finally {
+  Pop-Location
+  Remove-Item Env:AGENT_QUEUE_INSTALLER_1, Env:AGENT_QUEUE_INSTALLER_2, Env:AGENT_QUEUE_INSTALLER_LOGS, Env:AGENT_QUEUE_ELEVATED_INSTALL
+}
+Assert-That (-not (Test-Path (Join-Path $installDir 'unins000.exe'))) 'The standard user did not remove the elevated install.'
+Write-Host 'The elevated install passed the check; a process without administrator rights updated and removed it.'
 
 # --- 2. An update over a running `agent-heavy run`. ------------------------------------------------------------------
 Write-Host '=== running job'

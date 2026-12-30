@@ -18,9 +18,16 @@ import (
 // administrator rights: the child's token is the runner's own with the Administrators group deny-only and the privileges
 // removed (Start), which is what a standard user's process holds. scripts/test-windows-installer.ps1 builds the two
 // installers and names them; an ordinary test run skips.
-func TestInstallerAsAStandardUser(t *testing.T) {
+func TestInstallerAsAStandardUser(t *testing.T) { standardUserInstaller(t, false) }
+
+// TestInstallerAsAStandardUserOverAnElevatedInstall is the same update and uninstall over the build-1 install that the
+// script's own elevated process made first: what an elevated run creates (its owner, its access lists, its integrity label)
+// must not stop a normal user's update, and Go's installation check must accept it.
+func TestInstallerAsAStandardUserOverAnElevatedInstall(t *testing.T) { standardUserInstaller(t, true) }
+
+func standardUserInstaller(t *testing.T, elevatedFirst bool) {
 	older, newer, logs := os.Getenv("AGENT_QUEUE_INSTALLER_1"), os.Getenv("AGENT_QUEUE_INSTALLER_2"), os.Getenv("AGENT_QUEUE_INSTALLER_LOGS")
-	if older == "" || newer == "" || logs == "" {
+	if older == "" || newer == "" || logs == "" || elevatedFirst && os.Getenv("AGENT_QUEUE_ELEVATED_INSTALL") != "1" {
 		t.Skip("set by scripts/test-windows-installer.ps1")
 	}
 	directory := filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "Agent Queue")
@@ -63,9 +70,7 @@ func TestInstallerAsAStandardUser(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	// Go's installation check on the real installed files must find nothing wrong. It runs here, where the installer holds what
-	// a standard user's process holds: an elevated install can leave its folders owned by Administrators, which the check
-	// refuses for now (ADR 0015).
+	// Go's installation check on the real installed files must find nothing wrong, whoever installed them.
 	preflight := func(when string) {
 		t.Helper()
 		out, err := exec.Command(heavy, "install", "--app-dir", directory, "--preflight", "--json").Output()
@@ -83,8 +88,10 @@ func TestInstallerAsAStandardUser(t *testing.T) {
 		return matches
 	}
 
-	if code := run("standard-install", older); code != 0 {
-		t.Fatalf("the install as a standard user exited with %d", code)
+	if !elevatedFirst {
+		if code := run("standard-install", older); code != 0 {
+			t.Fatalf("the install as a standard user exited with %d", code)
+		}
 	}
 	if got := build(); got != "1" {
 		t.Fatalf("installed build %s, want 1", got)
