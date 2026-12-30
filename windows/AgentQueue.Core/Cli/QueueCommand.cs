@@ -72,9 +72,9 @@ public sealed record QueueCommand
 
     // The Mac gives enable, disable and configure 125 seconds. On Windows Go adds the whole firewall step to its own deadline (firewallStep): a read of the
     // rule, the administrator prompt, the elevated run and a read after it. This is Go's lifecycle (120 s) plus those (a minute for each read, two minutes for the
-    // run) plus three minutes the app lets the person take over the prompt (the app's own limit, not a Windows number) and a margin for starting the process.
+    // run) plus three minutes the app lets the person take over the prompt (the app's own limit, not a Windows number), plus what comes before Go's deadline starts: the process (5 s), the password hash of `configure` (bcrypt cost 14, about 1.1 s on a fast core, allowed 15 s) and the wait for the lock (at most 5 s).
     // internal/appservices/deadlines.go has the same sum (RemoteChangeTimeout, RemoteCheckTimeout) and a Go test fails when these two numbers drift from it.
-    public const int RemoteChangeSeconds = 550, RemoteCheckSeconds = 75;
+    public const int RemoteChangeSeconds = 565, RemoteCheckSeconds = 75;
 
     /// <summary>Turns phone access on (Windows asks for administrator approval to allow the port, once) or off (and takes the rule back).</summary>
     public static QueueCommand RemoteEnabled(bool enabled) => new()

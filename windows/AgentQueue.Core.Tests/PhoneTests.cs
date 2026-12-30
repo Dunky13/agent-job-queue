@@ -297,6 +297,21 @@ public sealed class PhoneTests : IDisposable
     }
 
     [Fact]
+    public void TheWayAControllerIsStartedHandsNoTestModeToAgentRemote()
+    {
+        // The start path itself, over an environment handed in: the same call RunAsync starts every controller with.
+        var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) { ["PATH"] = "x", ["AGENT_REMOTE_TEST_MODE"] = "1", ["AGENT_QUEUE_INSTALL_TEST_MODE"] = "1", ["AGENT_HEAVY_STATE"] = "y" };
+        var remote = ProcessRunner.StartInfo(@"C:\Program Files\Agent Queue\agent-remote.exe", ["status", "--json"], environment);
+        Assert.Equal(["AGENT_HEAVY_STATE", "PATH"], remote.Environment.Keys.Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(["status", "--json"], remote.ArgumentList.ToArray());
+        Assert.True(remote.RedirectStandardInput && !remote.UseShellExecute && remote.CreateNoWindow);
+        // Another program keeps what it was given, and the caller's dictionary is only read.
+        var heavy = ProcessRunner.StartInfo(@"C:\x\agent-heavy.exe", [], environment);
+        Assert.Equal(4, heavy.Environment.Count);
+        Assert.Equal(4, environment.Count);
+    }
+
+    [Fact]
     public void OnlyTheCertificateGoMakesForThisAccountIsShown()
     {
         if (!OperatingSystem.IsWindows()) return;

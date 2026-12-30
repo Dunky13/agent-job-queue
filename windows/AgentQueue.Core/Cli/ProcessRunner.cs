@@ -38,27 +38,39 @@ public sealed class ProcessRunner : IProcessRunner
             environment.Remove(name);
     }
 
-    public async Task<ProcessResult> RunAsync(string executable, IReadOnlyList<string> arguments, string? input, TimeSpan timeout, CancellationToken cancellation)
+    /// <summary>
+    /// How a controller is started, which is the only way <see cref="RunAsync"/> starts one: no shell, its standard streams redirected, no window, and no test mode in the
+    /// environment of <c>agent-remote.exe</c>. <paramref name="environment"/> stands in for the process's own environment, so a test needs no process-wide variable.
+    /// </summary>
+    public static ProcessStartInfo StartInfo(string executable, IReadOnlyList<string> arguments, IDictionary<string, string?>? environment = null)
     {
-        using var process = new Process
+        var info = new ProcessStartInfo(executable)
         {
-            StartInfo = new ProcessStartInfo(executable)
-            {
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = Path.GetDirectoryName(executable) ?? "",
-            },
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = Path.GetDirectoryName(executable) ?? "",
         };
-        foreach (var argument in arguments) process.StartInfo.ArgumentList.Add(argument);
+        foreach (var argument in arguments) info.ArgumentList.Add(argument);
+        if (environment is not null)
+        {
+            info.Environment.Clear();
+            foreach (var (name, value) in environment) info.Environment[name] = value;
+        }
         // The phone-access controller has test modes that move its state and settings, and are for the release checks run from a shell. This app never
         // asks for one, so whatever its own environment carries for them is not handed on (the Linux app does the same).
-        WithoutTestMode(process.StartInfo.Environment, executable);
+        WithoutTestMode(info.Environment, executable);
+        return info;
+    }
+
+    public async Task<ProcessResult> RunAsync(string executable, IReadOnlyList<string> arguments, string? input, TimeSpan timeout, CancellationToken cancellation)
+    {
+        using var process = new Process { StartInfo = StartInfo(executable, arguments) };
         try
         {
             process.Start();

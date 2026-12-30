@@ -50,6 +50,8 @@ internal sealed class ShellDesktop : IDesktop
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (!AgentQueue.Core.Shell.CertificatePath.IsTheCertificate(path, local) || new DriveInfo(Path.GetPathRoot(path)!).DriveType == DriveType.Network)
             throw new InvalidOperationException($"{Path.GetFileName(path)} is not this account's phone-access certificate.");
+        // What is shown is the path the app computed, never the string it was given: it matched, but not necessarily letter for letter.
+        path = AgentQueue.Core.Shell.CertificatePath.Expected(local);
         if (!File.Exists(path)) throw new FileNotFoundException($"{path} is not there.", path);
         // explorer.exe from the Windows directory, never found through the search path; /select, names the file to highlight in its folder.
         var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
