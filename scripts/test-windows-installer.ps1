@@ -60,7 +60,12 @@ function Assert-PreflightClean([string]$Directory) {
   $raw = & (Join-Path $Directory 'agent-heavy.exe') install --app-dir $Directory --preflight --json
   Assert-That ($LASTEXITCODE -eq 0) "The installation check exited with $LASTEXITCODE."
   $report = $raw | ConvertFrom-Json
-  Assert-That ($report.schemaVersion -eq 1 -and @($report.issues).Count -eq 0) "The installation check reported: $raw"
+  if (-not ($report.schemaVersion -eq 1 -and @($report.issues).Count -eq 0)) {
+    # Who owns what the installer made, and who may write it, is what the check reads.
+    Write-Host "--- whoami /user"; whoami /user
+    foreach ($path in @((Split-Path $Directory), $Directory, (Join-Path $Directory 'agent-heavy.exe'))) { Write-Host "--- $path owner: $((Get-Acl $path).Owner)"; icacls $path }
+    throw "The installation check reported: $raw"
+  }
 }
 
 function Show-Log([string]$Log) { if (Test-Path $Log) { Write-Host "--- $Log"; Get-Content $Log | Select-Object -Last 40 | ForEach-Object { Write-Host $_ } } }
