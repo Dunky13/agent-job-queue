@@ -63,7 +63,7 @@ func TestAssistCommandsWindows(t *testing.T) {
 			t.Fatalf("%s was refused: %v", accepted, e)
 		}
 	}
-	entry, e := json.Marshal([]map[string]any{{"id": "gemini", "name": "Gemini CLI", "instructionFile": ".gemini/GEMINI.md", "assistCommand": []string{harness, "--prompt", "$(rm -rf ~); echo pwned"}}})
+	entry, e := json.Marshal([]map[string]any{{"id": "gemini", "name": "Gemini CLI", "instructionFile": filepath.Join(".gemini", "GEMINI.md"), "assistCommand": []string{harness, "--prompt", "$(rm -rf ~); echo pwned"}}})
 	if e != nil {
 		t.Fatal(e)
 	}

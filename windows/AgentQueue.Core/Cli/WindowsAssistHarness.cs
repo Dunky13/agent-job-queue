@@ -84,9 +84,10 @@ public sealed class WindowsAssistHarness(TimeSpan? timeout = null, int outputLim
             try
             {
                 (job, port) = CreateJob();
+                // The harness's end first, then this app's.
                 Pipe(out inRead, out inWrite, childReads: true);
-                Pipe(out outRead, out outWrite, childReads: false);
-                Pipe(out errRead, out errWrite, childReads: false);
+                Pipe(out outWrite, out outRead, childReads: false);
+                Pipe(out errWrite, out errRead, childReads: false);
 
                 // The harness inherits these three and no other handle of this process.
                 var size = IntPtr.Zero;

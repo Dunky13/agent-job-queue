@@ -141,7 +141,8 @@ internal sealed partial class AssistDialog
     public async Task ShowAsync()
     {
         Render();
-        Fault.Run(session.OpenAsync);
+        // Go is asked once the dialog is on screen, so what it answers lands in a dialog whose buttons exist.
+        dialog.Opened += (_, _) => Fault.Run(session.OpenAsync);
         await dialog.ShowAsync();
     }
 
