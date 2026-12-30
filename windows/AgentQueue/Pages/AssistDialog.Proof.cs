@@ -55,9 +55,9 @@ internal sealed partial class AssistDialog
     }
 
     /// <summary>Waits for a state that no event announces (a flyout opening, a dialog closing), bounded so that one that never comes fails the proof.</summary>
-    internal static async Task Eventually(Func<bool> condition, string step)
+    internal static async Task Eventually(Func<bool> condition, string step, TimeSpan? bound = null)
     {
-        using var give = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var give = new CancellationTokenSource(bound ?? TimeSpan.FromSeconds(10));
         while (!condition())
         {
             try
@@ -72,11 +72,11 @@ internal sealed partial class AssistDialog
     }
 
     /// <summary>Whether a state comes within a few seconds: for a check that may be false, so that its failure is a result and not the end of the proof.</summary>
-    internal static async Task<bool> Settles(Func<bool> condition)
+    internal static async Task<bool> Settles(Func<bool> condition, TimeSpan? bound = null)
     {
         try
         {
-            await Eventually(condition, "a state a check reads");
+            await Eventually(condition, "a state a check reads", bound);
             return true;
         }
         catch (TimeoutException)

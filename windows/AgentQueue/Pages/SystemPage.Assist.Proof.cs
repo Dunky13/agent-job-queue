@@ -13,6 +13,17 @@ namespace AgentQueue.Pages;
 
 internal sealed partial class SystemPage
 {
+    // A flyout that was closed a moment ago may still be closing and take no click: the press is made again until the question is drawn.
+    private static async Task PressUntilAsync(Button button, Func<bool> opened, string step)
+    {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            AssistDialog.Press(button);
+            if (await AssistDialog.Settles(opened, TimeSpan.FromSeconds(3))) return;
+        }
+        throw new TimeoutException($"the proof gave up waiting for: {step}");
+    }
+
     private static string Joined(QueueCommand command) => string.Join(' ', command.Arguments) + (command.Input is null ? "" : " " + command.Input);
 
     /// <summary>
@@ -124,8 +135,7 @@ internal sealed partial class SystemPage
 
         // Merge and split ask Learning's question first.
         var merge = answer.Suggestions[0];
-        AssistDialog.Press(d.ApplyOf(0));
-        await AssistDialog.Eventually(() => d.Flyouts().Count == 1 && d.FlyoutButton(AssistWords.Cancel) is not null, "Learning's question for the merge");
+        await PressUntilAsync(d.ApplyOf(0), () => d.Flyouts().Count == 1 && d.FlyoutButton(AssistWords.Cancel) is not null, "Learning's question for the merge");
         var question = AssistWords.ShareLearning(report.Group("g1")!.Label, report.Group("g2")!.Label);
         seen["merge question"] = string.Join(" | ", d.FlyoutText());
         Check("a merge asks Learning's question in Learning's words before anything is sent", d.FlyoutText().Contains(question.Title) && d.FlyoutText().Contains(question.Message) && stand.Commands.Count == count + 1);
@@ -135,16 +145,14 @@ internal sealed partial class SystemPage
         AssistDialog.Press(d.FlyoutButton(AssistWords.Cancel)!);
         await AssistDialog.Eventually(() => d.Flyouts().Count == 0, "the question to close");
         Check("Cancel sends nothing and leaves the suggestion to apply", stand.Commands.Count == count + 1 && !assist.IsApplied(0) && d.ApplyOf(0).IsEnabled);
-        AssistDialog.Press(d.ApplyOf(0));
-        await AssistDialog.Eventually(() => d.Flyouts().Count == 1 && d.FlyoutButton(question.Action) is not null, "the question again");
+        await PressUntilAsync(d.ApplyOf(0), () => d.Flyouts().Count == 1 && d.FlyoutButton(question.Action) is not null, "the question again");
         AssistDialog.Press(d.FlyoutButton(question.Action)!);
         await d.Until(() => assist.IsApplied(0), "the merge to be applied");
         Check("accepting sends the merge with the report's revision, the real ids and nothing else",
             stand.Commands.Count == count + 2 && Joined(stand.Commands[^1]) == $$"""profiles merge {{report.Group("g1")!.Id}} --json {"revision":1,"targetId":"{{report.Group("g2")!.Id}}"}""" && merge.Kind == AssistKind.Merge);
         Check("Go answered with the revision after the sheet's own change, so the sheet's revision is now 2", assist.Revision == 2);
 
-        AssistDialog.Press(d.ApplyOf(1));
-        await AssistDialog.Eventually(() => d.Flyouts().Count == 1 && d.FlyoutButton(AssistWords.Ungroup(report.Workload("w1")!.Label).Action) is not null, "Learning's question for the split");
+        await PressUntilAsync(d.ApplyOf(1), () => d.Flyouts().Count == 1 && d.FlyoutButton(AssistWords.Ungroup(report.Workload("w1")!.Label).Action) is not null, "Learning's question for the split");
         var ungroup = AssistWords.Ungroup(report.Workload("w1")!.Label);
         Check("a split asks Learning's question first, in its words", d.FlyoutText().Contains(ungroup.Title) && d.FlyoutText().Contains(ungroup.Message) && stand.Commands.Count == count + 2);
         AssistDialog.Press(d.FlyoutButton(ungroup.Action)!);
@@ -167,8 +175,7 @@ internal sealed partial class SystemPage
         AssistDialog.Press(d.ButtonNamed(AssistWords.Send)!);
         await d.Until(() => assist.Result is not null && !ReferenceEquals(assist.Result, answer), "the answer again");
         Check("asking again clears what the first answer did", d.OutcomeOf(0).Length == 0 && d.ApplyOf(0).IsEnabled && d.FocusIsTheRegion);
-        AssistDialog.Press(d.ApplyOf(0));
-        await AssistDialog.Eventually(() => d.Flyouts().Count == 1 && d.FlyoutButton(question.Action) is not null, "Learning's question once more");
+        await PressUntilAsync(d.ApplyOf(0), () => d.Flyouts().Count == 1 && d.FlyoutButton(question.Action) is not null, "Learning's question once more");
         AssistDialog.Press(d.FlyoutButton(question.Action)!);
         await AssistDialog.Eventually(() => d.OutcomeOf(0).Length > 0, "Go's refusal");
         Check("a revision that is no longer Go's is refused in Go's words, and the suggestion can be tried again",
