@@ -326,4 +326,7 @@ public sealed class ActionResult
 public sealed class ControllerFailure
 {
     public required string Error { get; init; }
+
+    /// <summary>Only <c>agent-remote configure</c> sets it, and only to <c>password</c>, for its refusal of the password itself: no lock, no failed enable and no bad port is about that field.</summary>
+    public string? Kind { get; init; }
 }

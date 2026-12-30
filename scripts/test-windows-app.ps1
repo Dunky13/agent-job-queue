@@ -572,6 +572,80 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         Assert-That (@($after | Where-Object { $_.name -eq 'Codex' })[0].toggle -eq 'On') 'the Codex switch is not as Go has it.'
       }
     }
+    if ($Prove -in 'phone-state', 'phone') {
+      # Settings > Phone access over the answers Go writes: what it shows in the process, and the controls a screen reader meets, read from outside it. 'phone-state' is a
+      # recorded status, whose expected words are in $Login; 'phone' is the walkthrough, which leaves access available with nothing to say but good news.
+      $phone = $result.phone
+      Assert-That ($null -ne $phone) 'the Phone access page reported nothing.'
+      Assert-That ($phone.fits -eq 'yes' -and $phone.horizontalScroll -eq 'no') "a control is outside the page's width (fits: $($phone.fits)) or the page scrolls sideways ($($phone.horizontalScroll))."
+      if ($Prove -eq 'phone') {
+        $proof = $result.phoneProof
+        Assert-That ($null -ne $proof) 'the Phone access walkthrough did not run.'
+        $checks = if ($proof.PSObject.Properties['Checks']) { @($proof.Checks.PSObject.Properties) } else { @() }
+        if ($proof.PSObject.Properties['Error'] -and $proof.Error) {
+          $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
+          $seenText = if ($proof.PSObject.Properties['Seen']) { $proof.Seen | ConvertTo-Json -Compress } else { '' }
+          throw "${Name}: the Phone access walkthrough stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
+        }
+        # A walkthrough that quietly checks nothing proves nothing: the page has this many named checks.
+        Assert-That ($checks.Count -ge 55) "the Phone access walkthrough ran $($checks.Count) checks, expected at least 55."
+        $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
+        if ($failed.Count -gt 0) { throw "${Name}: the Phone access page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.phone | ConvertTo-Json -Compress)" }
+        $Login = @{ word = 'Available over HTTPS on your home LAN'; switch = 'on'; switchEnabled = 'yes'; failure = ''; firewall = ''; button = 'Update password'; address = 'https://192.168.1.20:8443/'; openEnabled = 'yes'; reveal = 'yes' }
+      }
+      foreach ($key in $Login.Keys) { Assert-That ($phone.$key -eq $Login[$key]) "the Phone access page's $key is '$($phone.$key)', expected '$($Login[$key])'." }
+      $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Controls) | ConvertFrom-Json
+      if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read of the Phone access page failed." }
+      Write-Host "$Name UIA: $($uia | ConvertTo-Json -Depth 5 -Compress)"
+      $byName = @{}; foreach ($control in @($uia)) { if (-not $byName.ContainsKey($control.name)) { $byName[$control.name] = $control } }
+      $switch = $byName['Allow phone access']
+      Assert-That ($null -ne $switch) "UI Automation has no switch named 'Allow phone access': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
+      Assert-That ($switch.toggle -eq $(if ($phone.switch -eq 'on') { 'On' } else { 'Off' }) -and [bool]$switch.enabled -eq ($phone.switchEnabled -eq 'yes')) "the switch reads toggle '$($switch.toggle)', enabled '$($switch.enabled)' to UI Automation, the page shows $($phone.switch), enabled $($phone.switchEnabled)."
+      Assert-That ($switch.help -eq $phone.word) "the switch is helped by '$($switch.help)', expected the state word '$($phone.word)'."
+      Assert-That ($byName.ContainsKey('Refresh')) 'UI Automation has no Refresh button.'
+      Assert-That ($byName.ContainsKey('New password') -and $byName['New password'].type -eq 'ControlType.Edit') "UI Automation has no edit named 'New password': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
+      Assert-That ($byName.ContainsKey($phone.button)) "UI Automation has no button named '$($phone.button)'."
+      # The walkthrough copied the address, so its button says Copied (the Mac's word) to a screen reader as well.
+      $copyName = if ($Prove -eq 'phone') { 'Copied' } else { 'Copy address' }
+      Assert-That ($byName.ContainsKey($copyName) -eq ($phone.address -ne '')) "UI Automation's $copyName button is $($byName.ContainsKey($copyName)), the page shows the address '$($phone.address)'."
+      Assert-That ($byName.ContainsKey('Show in Explorer') -eq ($phone.reveal -eq 'yes')) "UI Automation's Show in Explorer button is $($byName.ContainsKey('Show in Explorer')), the page shows it: $($phone.reveal)."
+      Assert-That (-not $byName.ContainsKey('Show in Finder') -and -not $byName.ContainsKey('Share certificate')) 'the page offers the Mac''s Finder or share sheet.'
+    }
+    if ($Prove -in 'permissions-state', 'permissions') {
+      # Settings > Permissions: the two rows in the process (Go's firewall sentence as written, Windows' notifications answer) and the controls from outside it.
+      $permissions = $result.permissions
+      Assert-That ($null -ne $permissions) 'the Permissions page reported nothing.'
+      Assert-That ($permissions.title -eq 'Agent Queue asks for no permissions itself') "the card says '$($permissions.title)'."
+      Assert-That ($permissions.fits -eq 'yes' -and $permissions.horizontalScroll -eq 'no') "a control is outside the page's width (fits: $($permissions.fits)) or the page scrolls sideways ($($permissions.horizontalScroll))."
+      Assert-That ($permissions.local -eq '') "the Permissions page shows the failure '$($permissions.local)'."
+      if ($Prove -eq 'permissions') {
+        $proof = $result.permissionsProof
+        Assert-That ($null -ne $proof) 'the Permissions page proof did not run.'
+        $checks = if ($proof.PSObject.Properties['Checks']) { @($proof.Checks.PSObject.Properties) } else { @() }
+        if ($proof.PSObject.Properties['Error'] -and $proof.Error) {
+          $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
+          $seenText = if ($proof.PSObject.Properties['Seen']) { $proof.Seen | ConvertTo-Json -Compress } else { '' }
+          throw "${Name}: the Permissions page proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
+        }
+        Assert-That ($checks.Count -ge 14) "the Permissions page proof ran $($checks.Count) checks, expected at least 14."
+        $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
+        if ($failed.Count -gt 0) { throw "${Name}: the Permissions page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.permissions | ConvertTo-Json -Compress)" }
+        $Login = @{ firewallWord = 'Allowed'; notificationsWord = 'Available' }
+      }
+      foreach ($key in $Login.Keys) { Assert-That ($permissions.$key -eq $Login[$key]) "the Permissions page's $key is '$($permissions.$key)', expected '$($Login[$key])'." }
+      Assert-That ($permissions.firewallName -eq "Windows Firewall. $($permissions.firewallWord)$(if ($permissions.firewallSentence) { '. ' + $permissions.firewallSentence })") "the firewall row is named '$($permissions.firewallName)' to UI Automation."
+      $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Controls) | ConvertFrom-Json
+      if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read of the Permissions page failed." }
+      $byName = @{}; foreach ($control in @($uia)) { if (-not $byName.ContainsKey($control.name)) { $byName[$control.name] = $control } }
+      foreach ($expected in 'Refresh', 'Open Windows Security', 'Open Notification Settings') { Assert-That ($byName.ContainsKey($expected) -and [bool]$byName[$expected].enabled) "UI Automation has no usable button named '$expected': $(@($uia | ForEach-Object { $_.name }) -join ', ')." }
+    }
+    if ($Prove -eq 'permissions-live') {
+      # Windows' own answer, read by the app on this machine: whatever it says, the row is not left at Checking… and claims one of the words Windows can give.
+      $permissions = $result.permissions
+      Assert-That ($null -ne $permissions) 'the Permissions page reported nothing.'
+      Assert-That ($permissions.notificationsWord -in 'Available', 'Turned off', 'Turned off by policy', 'Not available', 'Unknown') "the notifications row says '$($permissions.notificationsWord)' about Windows' own answer."
+      Write-Host "$Name notifications on this machine: $($permissions.notificationsWord): $($permissions.notificationsSentence)"
+    }
     if ($Prove -eq 'login') {
       # A recorded registry state, read from outside the process: the switch with its toggle state and whether it can be used, and Startup apps.
       $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Controls) | ConvertFrom-Json
@@ -982,6 +1056,37 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "agents-refused-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agents, '--prove-agents') $false $false '' $false $false 'agents' $windowsShifted $windowsNow 4 0
   Invoke-Case "agents-input-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agents, '--agents-journal', '--agents-hold') $false $false '' $false $false 'agents-input' $windowsShifted $windowsNow 4 0 @{} $agents
   Invoke-Case "agents-input-refused-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agents, '--agents-journal', '--agents-refuse', '"The controller refused the change."') $false $false '' $false $false 'agents-input-refused' $windowsShifted $windowsNow 4 0 @{} $agents
+  # Settings > Phone access over the answers Go writes on Windows (remote-status-*-windows.json, pinned by TestStatusContractGoldenWindows): the placeholder it replaced,
+  # each state (no password yet, saved and off, available, the service not up, a firewall that defeats the rule), narrow, and the walkthrough in the Mac's order
+  # (which ends with access available). Settings > Permissions: Windows Firewall as Go found it and Windows' own answer about notifications, in each state.
+  $phoneFixtures = Join-Path $root 'native/tests/fixtures'
+  $off = Join-Path $phoneFixtures 'remote-status-off-windows.json'
+  $saved = Join-Path $phoneFixtures 'remote-status-saved-windows.json'
+  $ready = Join-Path $phoneFixtures 'remote-status-ready-windows.json'
+  $attention = Join-Path $phoneFixtures 'remote-status-attention-windows.json'
+  $blocked = Join-Path $phoneFixtures 'remote-status-blocked-windows.json'
+  $public = Join-Path $phoneFixtures 'remote-status-public-windows.json'
+  $unchecked = Join-Path $phoneFixtures 'remote-status-unchecked-windows.json'
+  $changed = Join-Path $phoneFixtures 'remote-status-changed-windows.json'
+  Invoke-Case "phone-before-$theme" @('--theme', $theme, '--page', '"Phone access"', '--debug-placeholder') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "phone-off-$theme" @('--theme', $theme, '--page', '"Phone access"', '--phone-fixture', $off) $false $false '' $false $false 'phone-state' $windowsShifted $windowsNow 4 0 @{ word = 'Off'; switch = 'off'; switchEnabled = 'no'; failure = ''; firewall = ''; good = ''; button = 'Save password and enable'; address = ''; setPassword = 'yes'; adminNote = 'yes'; reveal = 'no' }
+  Invoke-Case "phone-saved-$theme" @('--theme', $theme, '--page', '"Phone access"', '--phone-fixture', $saved) $false $false '' $false $false 'phone-state' $windowsShifted $windowsNow 4 0 @{ word = 'Off'; switch = 'off'; switchEnabled = 'yes'; failure = ''; firewall = ''; button = 'Save password and enable'; address = 'https://192.168.1.20:8443/'; openEnabled = 'no'; setPassword = 'no'; adminNote = 'yes'; reveal = 'yes' }
+  Invoke-Case "phone-ready-$theme" @('--theme', $theme, '--page', '"Phone access"', '--phone-fixture', $ready) $false $false '' $false $false 'phone-state' $windowsShifted $windowsNow 4 0 @{ word = 'Available over HTTPS on your home LAN'; switch = 'on'; switchEnabled = 'yes'; failure = ''; firewall = ''; button = 'Update password'; address = 'https://192.168.1.20:8443/'; openEnabled = 'yes'; adminNote = 'no'; reveal = 'yes' }
+  Invoke-Case "phone-attention-$theme" @('--theme', $theme, '--page', '"Phone access"', '--phone-fixture', $attention) $false $false '' $false $false 'phone-state' $windowsShifted $windowsNow 4 0 @{ word = 'Needs attention'; switch = 'on'; switchEnabled = 'yes'; failure = 'Remote service is not running'; firewall = ''; button = 'Update password'; openEnabled = 'no' }
+  Invoke-Case "phone-public-network-$theme" @('--theme', $theme, '--page', '"Phone access"', '--phone-fixture', $public) $false $false '' $false $false 'phone-state' $windowsShifted $windowsNow 4 0 @{ word = 'Needs attention'; switch = 'on'; switchEnabled = 'yes'; firewall = ''; button = 'Update password'; openEnabled = 'yes' }
+  Invoke-Case "phone-firewall-blocked-$theme" @('--theme', $theme, '--page', '"Phone access"', '--phone-fixture', $blocked) $false $false '' $false $false 'phone-state' $windowsShifted $windowsNow 4 0 @{ word = 'Available over HTTPS on your home LAN'; switch = 'on'; failure = ''; firewall = 'A Windows Firewall Block rule overrides the rule for phone access. Remove it in Windows Defender Firewall with Advanced Security (Inbound Rules).'; button = 'Update password' }
+  Invoke-Case "phone-firewall-changed-$theme" @('--theme', $theme, '--page', '"Phone access"', '--phone-fixture', $changed) $false $false '' $false $false 'phone-state' $windowsShifted $windowsNow 4 0 @{ word = 'Available over HTTPS on your home LAN'; switch = 'on'; failure = ''; firewall = 'Windows Firewall has a rule for phone access that is not as Agent Queue made it, so phones may be let in from more places than intended, or not at all. Turn phone access off and on again to put it right.'; button = 'Update password' }
+  Invoke-Case "phone-narrow-$theme" @('--theme', $theme, '--page', '"Phone access"', '--phone-fixture', $ready, '--window-width', '700') $false $false '' $false $false 'phone-state' $windowsShifted $windowsNow 4 0 @{ word = 'Available over HTTPS on your home LAN'; switch = 'on'; button = 'Update password' }
+  Invoke-Case "phone-walkthrough-$theme" @('--theme', $theme, '--page', '"Phone access"', '--phone-fixture', $off, '--prove-phone') $false $false '' $false $false 'phone' $windowsShifted $windowsNow 4 0
+  Invoke-Case "permissions-before-$theme" @('--theme', $theme, '--page', 'Permissions', '--debug-placeholder') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "permissions-allowed-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $ready, '--notifications-fixture', 'available') $false $false '' $false $false 'permissions-state' $windowsShifted $windowsNow 4 0 @{ firewallWord = 'Allowed'; notificationsWord = 'Available' }
+  Invoke-Case "permissions-blocked-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $blocked, '--notifications-fixture', 'offForApp') $false $false '' $false $false 'permissions-state' $windowsShifted $windowsNow 4 0 @{ firewallWord = 'Blocked'; notificationsWord = 'Turned off' }
+  Invoke-Case "permissions-changed-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $changed, '--notifications-fixture', 'available') $false $false '' $false $false 'permissions-state' $windowsShifted $windowsNow 4 0 @{ firewallWord = 'Changed'; notificationsWord = 'Available' }
+  Invoke-Case "permissions-not-needed-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $saved, '--notifications-fixture', 'offByPolicy') $false $false '' $false $false 'permissions-state' $windowsShifted $windowsNow 4 0 @{ firewallWord = 'Not needed'; notificationsWord = 'Turned off by policy' }
+  Invoke-Case "permissions-unknown-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $unchecked, '--notifications-fixture', 'unknown') $false $false '' $false $false 'permissions-state' $windowsShifted $windowsNow 4 0 @{ firewallWord = 'Not checked'; notificationsWord = 'Unknown' }
+  Invoke-Case "permissions-narrow-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $ready, '--notifications-fixture', 'available', '--window-width', '700') $false $false '' $false $false 'permissions-state' $windowsShifted $windowsNow 4 0 @{ firewallWord = 'Allowed'; notificationsWord = 'Available' }
+  Invoke-Case "permissions-proof-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $ready, '--notifications-fixture', 'available', '--prove-permissions') $false $false '' $false $false 'permissions' $windowsShifted $windowsNow 4 0
+  Invoke-Case "permissions-live-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $ready, '--notifications-fixture', 'live') $false $false '' $false $false 'permissions-live' $windowsShifted $windowsNow 4 0
   # The Queue page with Go's advice hint beside the limit (the advice is about a limit of 2, so the recorded queue has that limit here).
   Invoke-Case "queue-hint-$theme" @('--theme', $theme, '--advice-fixture', $advice) $false $false '' $false $false 'hint' $windowsLimit2 $windowsNow 4 4
   # The helpers' startup, as the window shows it while they come up and when they cannot start.

@@ -1,0 +1,22 @@
+{
+  "authAdmission": {
+    "max_concurrent": 2,
+    "requests_per_second": 4,
+    "burst": 64,
+    "max_peers": 1024,
+    "peer_ttl_seconds": 600
+  },
+  "certificatePath": "C:\\Users\\queue-account\\AppData\\Local\\agent-heavy\\state\\remote\\caddy\\pki\\authorities\\local\\root.crt",
+  "configured": true,
+  "enabled": true,
+  "error": null,
+  "firewall": null,
+  "firewallRule": {
+    "state": "changed",
+    "message": "Windows Firewall has a rule for phone access that is not as Agent Queue made it, so phones may be let in from more places than intended, or not at all. Turn phone access off and on again to put it right."
+  },
+  "port": 8443,
+  "running": true,
+  "url": "https://192.168.1.20:8443/",
+  "username": "agent"
+}

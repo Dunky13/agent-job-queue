@@ -1,5 +1,6 @@
 using AgentQueue.Core.Cli;
 using AgentQueue.Core.Contract;
+using AgentQueue.Core.Shell;
 
 namespace AgentQueue.Status;
 
@@ -21,6 +22,15 @@ internal interface IQueueBackend
     /// <summary>Installs or removes the queue's instructions for one agent (<c>install</c> or <c>remove</c>) and answers with the status after the change.</summary>
     Task<AgentIntegration> ChangeAgentAsync(string action, string runner, CancellationToken cancellation);
 
+    /// <summary>
+    /// <c>agent-remote status|enable|disable|configure</c>: Go's phone-access status after the command. The Phone access page reads it when it opens and on Refresh (with
+    /// Windows Firewall looked at again) and while it is on screen; the Permissions page reads it when it opens.
+    /// </summary>
+    Task<RemoteStatus> RunRemoteAsync(QueueCommand command, CancellationToken cancellation);
+
+    /// <summary>What Windows says about this app's notifications, which the Permissions page asks when it opens. It reads a setting and never raises one.</summary>
+    NotificationAnswer ReadNotifications();
+
     /// <summary>The latest 64 KB of a job's output, for the inspector.</summary>
     Task<string> ReadLogAsync(string path, CancellationToken cancellation);
 
@@ -36,6 +46,8 @@ internal sealed class CliBackend(QueueClient client) : IQueueBackend
     public Task<ResourceSettings> ReadSettingsAsync(CancellationToken cancellation) => client.SettingsAsync(cancellation);
     public Task<AgentIntegration> ReadAgentsAsync(CancellationToken cancellation) => client.AgentsAsync(QueueCommand.AgentsStatus, cancellation);
     public Task<AgentIntegration> ChangeAgentAsync(string action, string runner, CancellationToken cancellation) => client.AgentsAsync(QueueCommand.Agents(action, runner), cancellation);
+    public Task<RemoteStatus> RunRemoteAsync(QueueCommand command, CancellationToken cancellation) => client.RemoteAsync(command, cancellation);
+    public NotificationAnswer ReadNotifications() => WindowsNotifications.Read();
     public Task<string> ReadLogAsync(string path, CancellationToken cancellation) => LogTail.ReadAsync(path, cancellation);
     public IDesktop Desktop { get; } = new ShellDesktop();
 }
@@ -44,7 +56,7 @@ internal sealed class CliBackend(QueueClient client) : IQueueBackend
 /// A recorded status for the screenshots and the launch check. A change it accepts is applied to the recorded status, as
 /// the daemon would: Run next moves the job to the front of its lane, so the real change path can be exercised end to end.
 /// </summary>
-internal sealed class FixtureBackend(string path, string? advicePath = null, string? settingsPath = null, string? agentsPath = null, string? agentsRefusal = null) : IQueueBackend
+internal sealed class FixtureBackend(string path, string? advicePath = null, string? settingsPath = null, string? agentsPath = null, string? agentsRefusal = null, string? phonePath = null, Func<NotificationAnswer>? notificationReader = null) : IQueueBackend
 {
     private System.Text.Json.Nodes.JsonObject? state, settings, agents;
 
@@ -96,6 +108,102 @@ internal sealed class FixtureBackend(string path, string? advicePath = null, str
         row["configured"] = action == "install";
         return AgentIntegration.Parse(recorded.ToJsonString());
     }
+
+    // Phone access: the recorded answers are Go's own (remote-status-*-windows.json and remote-failure-*.json, written by TestStatusContractGoldenWindows). The recorded
+    // controller answers as Go does: configure saves a password (access stays as it was), enable turns it on, disable turns it off, and each answer is the
+    // recorded status for that state, read from beside the one the run started from.
+    private string? phoneState;
+
+    /// <summary>The commands the page sent to <c>agent-remote</c>, exactly as the controller would have received them (arguments and standard input).</summary>
+    public List<QueueCommand> Remote { get; } = [];
+
+    /// <summary>How many times the status was read, which the launch check uses to prove when the Phone access and Permissions pages read it.</summary>
+    public int RemoteReads { get; private set; }
+
+    /// <summary>How many of those reads asked Go to look at Windows Firewall again.</summary>
+    public int RemoteChecks { get; private set; }
+
+    /// <summary>Whether the next status read fails, which the launch check uses to prove the page says so.</summary>
+    public bool FailNextRemote { get; set; }
+
+    /// <summary>Whether the next enable is refused as a declined administrator prompt, and whether the next configure is refused as a password Go will not take.</summary>
+    public bool DeclineNextEnable { get; set; }
+    public bool RefuseNextPassword { get; set; }
+
+    /// <summary>A change to <c>agent-remote</c> that has not answered yet, which the launch check holds open to prove what the page does meanwhile.</summary>
+    public TaskCompletionSource? HoldRemoteChange { get; set; }
+
+    /// <summary>The recorded status the next read answers with (off, saved, ready, attention, public, blocked or unchecked); a run starts from the file it was given.</summary>
+    public string? PhoneState => phoneState;
+
+    public void ShowPhoneState(string state) => phoneState = state;
+
+    private RemoteStatus RecordedRemote()
+    {
+        if (phonePath is null) throw new ClientException("The recorded queue has no phone access.");
+        const string prefix = "remote-status-", suffix = "-windows.json";
+        var name = Path.GetFileName(phonePath);
+        phoneState ??= name.StartsWith(prefix, StringComparison.Ordinal) && name.EndsWith(suffix, StringComparison.Ordinal) && name.Length > prefix.Length + suffix.Length
+            ? name[prefix.Length..^suffix.Length]
+            : throw new ClientException($"{name} is not a recorded phone access status.");
+        return RemoteStatus.Parse(File.ReadAllText(Path.Combine(Path.GetDirectoryName(phonePath)!, $"remote-status-{phoneState}-windows.json")));
+    }
+
+    private ClientException Recorded(string failure)
+    {
+        var document = StrictJson.Parse<ControllerFailure>(File.ReadAllText(Path.Combine(Path.GetDirectoryName(phonePath!)!, $"remote-failure-{failure}.json")), "failure fixture");
+        return new ClientException(document.Error) { AboutPassword = document.Kind == "password" };
+    }
+
+    public async Task<RemoteStatus> RunRemoteAsync(QueueCommand command, CancellationToken cancellation)
+    {
+        var current = RecordedRemote();
+        Remote.Add(command);
+#if TEST_HOOKS
+        TestJournal.Write("sent " + string.Join(' ', command.Arguments) + (command.Input is null ? "" : " <stdin>"));
+#endif
+        if (command.Arguments[0] == "status")
+        {
+            RemoteReads++;
+            if (command.Arguments.Contains("--check-firewall")) RemoteChecks++;
+            if (FailNextRemote)
+            {
+                FailNextRemote = false;
+                throw new ClientException("The recorded queue did not answer the phone access.");
+            }
+            return current;
+        }
+        if (HoldRemoteChange is { } held) await held.Task.ConfigureAwait(false);
+        switch (command.Arguments[0])
+        {
+            case "configure":
+                if (RefuseNextPassword)
+                {
+                    RefuseNextPassword = false;
+                    throw Recorded("password");
+                }
+                // A password saved while access is off leaves it off, as Go does; while it is on, it stays on.
+                if (phoneState == "off") phoneState = "saved";
+                break;
+            case "enable":
+                if (!current.Configured) throw new ClientException("Configure a password before enabling remote access");
+                if (DeclineNextEnable)
+                {
+                    DeclineNextEnable = false;
+                    throw Recorded("declined");
+                }
+                phoneState = "ready";
+                break;
+            case "disable":
+                phoneState = phoneState == "off" ? "off" : "saved";
+                break;
+            default:
+                throw new ClientException($"The recorded queue does not know agent-remote {command.Arguments[0]}.");
+        }
+        return RecordedRemote();
+    }
+
+    public NotificationAnswer ReadNotifications() => notificationReader?.Invoke() ?? NotificationAnswer.Unknown;
 
     /// <summary>How many times the headroom was read, which the launch check uses to prove when the Scheduling page reads it.</summary>
     public int SettingsReads { get; private set; }
@@ -248,6 +356,10 @@ internal sealed class PendingBackend : IQueueBackend
     public Task<AgentIntegration> ReadAgentsAsync(CancellationToken cancellation) => throw new ClientException("The queue has not answered yet.");
 
     public Task<AgentIntegration> ChangeAgentAsync(string action, string runner, CancellationToken cancellation) => throw new ClientException("The queue has not answered yet.");
+
+    public Task<RemoteStatus> RunRemoteAsync(QueueCommand command, CancellationToken cancellation) => throw new ClientException("The queue has not answered yet.");
+
+    public NotificationAnswer ReadNotifications() => NotificationAnswer.Unknown;
 
     public Task<string> ReadLogAsync(string path, CancellationToken cancellation) => Task.FromResult("");
 
