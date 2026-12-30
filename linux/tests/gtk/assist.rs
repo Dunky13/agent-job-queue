@@ -303,6 +303,18 @@ fn recorded(app: &adw::Application) {
     assert!(!assist.names.is_active());
     assert!(assist.send.has_css_class("suggested-action"));
 
+    // A Stop handled while the answer is on its way wins: the recorded harness answers at once, and the click comes before the
+    // main loop can deliver the answer, so the answer must be dropped.
+    assist.send.emit_clicked();
+    assist.stop.emit_clicked();
+    wait(&shell);
+    assert_eq!(assist.phase(), Phase::Idle);
+    assert!(
+        !has(&texts(&assist), copy::SUGGESTIONS),
+        "an answer that came after Stop was shown"
+    );
+    assert!(assist.send.is_sensitive());
+
     // Send: the suggestions, their effect in the report's real names, the harness's own words as plain text.
     assist.send.emit_clicked();
     assert_eq!(assist.phase(), Phase::Running);

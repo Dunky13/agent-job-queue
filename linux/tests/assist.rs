@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-
 use std::time::{Duration, Instant};
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -429,7 +428,7 @@ fn scripts() -> &'static Scripts {
             (
                 "started",
                 format!(
-                    "echo $$ > '{d}/stop-leader'\nsleep 3600 &\necho $! > '{d}/stop-grandchild'\ntouch '{d}/running'\nwait"
+                    "echo $$ > '{d}/stop-leader'\npwd > '{d}/stop-cwd'\nsleep 3600 &\necho $! > '{d}/stop-grandchild'\ntouch '{d}/running'\nwait"
                 ),
             ),
             (
@@ -663,8 +662,15 @@ fn more_than_a_mebibyte_stops_the_harness() {
 #[test]
 fn a_timeout_kills_the_whole_process_group() {
     let path = scripts().path("orphan");
-    // The deadline is the one thing a timeout test cannot do without; the stand-in writes its pids as its first commands.
-    let result = run_command(&[path.as_str()], "", Duration::from_secs(2));
+    // The deadline is the one thing a timeout test cannot do without; the stand-in writes its pids as its first commands. The run
+    // is on its own thread so that a deadline that never fires fails the test, instead of waiting out the stand-in's hour.
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(run_command(&[path.as_str()], "", Duration::from_secs(2)));
+    });
+    let result = result
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the deadline never ended the run");
     let Err(Failure::Message(message)) = result else {
         panic!("expected a timeout");
     };
@@ -696,7 +702,14 @@ fn stop_kills_a_running_harness_and_its_group_and_refuses_one_not_yet_started() 
     };
     // It is running once it has written its pids; waiting on the file, not on the clock.
     await_file(&marker);
-    stopper.stop();
+    // The app's Quit stops a run this way: it returns once the run has cleaned up, so the working directory is gone already.
+    let cwd = std::fs::read_to_string(scripts().dir.join("stop-cwd")).unwrap();
+    assert!(Path::new(cwd.trim()).exists(), "the harness runs in {cwd}");
+    stopper.stop_and_wait(Duration::from_secs(60));
+    assert!(
+        !Path::new(cwd.trim()).exists(),
+        "Stop left the harness's working directory"
+    );
     assert_eq!(runner.join().unwrap().unwrap_err(), Failure::Stopped);
     // The flag alone would say Stopped: the processes must really be gone.
     assert!(is_gone(pid_in("stop-leader")), "the harness lives");
