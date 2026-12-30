@@ -64,6 +64,10 @@ impl App {
             background.withdraw_all();
         }
         if let Some(shell) = self.shell.borrow().as_ref() {
+            // An Ask agent run is not a supervised helper: nothing else would enforce its limits once the app is gone.
+            if let Some(assist) = shell.assist_dialog() {
+                assist.stop();
+            }
             shell.window.set_visible(false);
         }
         // Without a supervisor, or with one whose thread is gone, no `Stopped` will come: end the app now.

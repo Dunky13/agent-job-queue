@@ -9,11 +9,10 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-use wait_timeout::ChildExt;
 
 /// 5 minutes, then the harness and everything it started are killed.
 pub const TIMEOUT: Duration = Duration::from_secs(300);
@@ -66,13 +65,15 @@ impl Stopper {
         }
     }
 
-    fn stopped(&self) -> bool {
+    /// Whether the operator has pressed Stop (or closed the sheet) for this run.
+    pub fn stopped(&self) -> bool {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).stopped
     }
 }
 
 fn kill_group(group: i32) {
-    // SAFETY: a negative pid names the process group, which is the one this run created and has not yet reaped.
+    // SAFETY: a negative pid names a process group. Callers signal the harness's own group only while its leader is still
+    // unreaped (its pid and group id cannot be reused until it is), and never with 0, which would name the caller's own group.
     unsafe {
         libc::kill(-group, libc::SIGKILL);
     }
@@ -212,13 +213,14 @@ pub fn run(
     };
     let directory = Private::new().map_err(Failure::Message)?;
     let overflow = Arc::new(Mutex::new(false));
-    let mut child = {
+    let (mut child, group) = {
         // Held across the spawn, so a Stop that comes now either refuses the run or finds its group.
         let mut inner = stopper.0.lock().unwrap_or_else(|e| e.into_inner());
         if inner.stopped {
             return Err(Failure::Stopped);
         }
-        let child = Process::new(executable)
+        let mut process = Process::new(executable);
+        process
             .args(&run.command[1..])
             .current_dir(directory.path())
             .env_clear()
@@ -227,13 +229,19 @@ pub fn run(
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        die_with_the_app(&mut process);
+        let mut child = process
             .spawn()
             .map_err(|e| Failure::Message(format!("Could not start the harness: {e}")))?;
-        inner.group = i32::try_from(child.id()).ok();
-        child
+        let Ok(group) = i32::try_from(child.id()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(message("The harness could not be started safely."));
+        };
+        inner.group = Some(group);
+        (child, group)
     };
-    let group = i32::try_from(child.id()).unwrap_or(0);
     let (done, finished) = mpsc::channel();
     let output = Arc::new(Mutex::new(Vec::new()));
     let errors = Arc::new(Mutex::new(Vec::new()));
@@ -273,21 +281,26 @@ pub fn run(
             let _ = stdin.write_all(&prompt);
         });
     }
-    let waited = child.wait_timeout(timeout);
-    let timed_out = matches!(waited, Ok(None));
+    // The leader is waited for without being reaped: until the group is dealt with its pid, and so its group id, cannot be reused.
+    let (exited_tx, exited) = mpsc::channel();
+    let pid = child.id();
+    thread::spawn(move || {
+        wait_exited(pid);
+        let _ = exited_tx.send(());
+    });
+    let timed_out = exited.recv_timeout(timeout) == Err(RecvTimeoutError::Timeout);
     if timed_out {
         stopper.stop_group_of(group);
+        let _ = exited.recv();
     }
-    let status = match waited {
-        Ok(Some(status)) => Some(status),
-        _ => child.wait().ok(),
-    };
     {
-        // Whatever the harness started in its group goes with it, and after this a late Stop has no group to signal.
+        // Whatever the harness started in its group goes with it. After this a late Stop has no group to signal, so nothing is
+        // signalled once the leader is reaped.
         let mut inner = stopper.0.lock().unwrap_or_else(|e| e.into_inner());
         kill_group(group);
         inner.group = None;
     }
+    let status = child.wait().ok();
     // Both pipes end once nothing holds them; a process that left the group may, so the wait is bounded.
     for _ in 0..2 {
         if finished.recv_timeout(PIPES_GRACE).is_err() {
@@ -295,14 +308,15 @@ pub fn run(
         }
     }
     let overflowed = *overflow.lock().unwrap_or_else(|e| e.into_inner());
-    if stopper.stopped() {
-        return Err(Failure::Stopped);
-    }
+    // A run that hit its deadline says so even if Stop came as well: a Stop that worked ends the run before the deadline.
     if timed_out {
         return Err(Failure::Message(format!(
             "The harness did not answer within {} and was stopped.",
             spoken(timeout)
         )));
+    }
+    if stopper.stopped() {
+        return Err(Failure::Stopped);
     }
     if overflowed {
         return Err(message(
@@ -327,6 +341,45 @@ pub fn run(
     let out = output.lock().unwrap_or_else(|e| e.into_inner()).clone();
     Ok(out)
 }
+
+/// Blocks until the process has exited, leaving it for `Child::wait` to reap.
+fn wait_exited(pid: u32) {
+    loop {
+        // SAFETY: `siginfo_t` is plain data that `waitid` fills in, and WNOWAIT leaves the child unreaped.
+        let (result, interrupted) = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let result = libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            );
+            (
+                result,
+                std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted,
+            )
+        };
+        if result == 0 || !interrupted {
+            return;
+        }
+    }
+}
+
+/// A harness must not outlive the app that started it, however the app ends: the kernel kills it when this thread, which waits
+/// for it for as long as it runs, is gone. (Elsewhere than Linux the app's own Quit stops it.)
+#[cfg(target_os = "linux")]
+fn die_with_the_app(process: &mut Process) {
+    // SAFETY: `prctl` is async-signal-safe and the closure touches nothing of the parent's memory.
+    unsafe {
+        process.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn die_with_the_app(_process: &mut Process) {}
 
 impl Stopper {
     /// Kills the group of a run that is past its deadline, without marking the run as stopped by the operator.
