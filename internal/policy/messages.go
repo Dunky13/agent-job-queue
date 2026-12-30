@@ -15,6 +15,16 @@ func MovedFirst(id int) string { return fmt.Sprintf("Job #%d moved to the front 
 // MovedLast is the result of Move to end.
 func MovedLast(id int) string { return fmt.Sprintf("Job #%d moved to the end of its lane.", id) }
 
+// MovedAllFirst is the result of moving count jobs to the front at once.
+func MovedAllFirst(count int) string {
+	return fmt.Sprintf("%d jobs moved to the front of their lanes.", count)
+}
+
+// MovedAllLast is the result of moving count jobs to the end at once.
+func MovedAllLast(count int) string {
+	return fmt.Sprintf("%d jobs moved to the end of their lanes.", count)
+}
+
 // Started is the result of Start now.
 func Started(id int) string {
 	return fmt.Sprintf("Job #%d requested to start outside the parallel limit.", id)

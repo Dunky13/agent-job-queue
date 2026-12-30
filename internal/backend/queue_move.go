@@ -3,6 +3,7 @@ package backend
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 
@@ -57,9 +58,9 @@ func (d *queueDaemon) laneWaiting(lane string) ([]queueJob, map[int]int64, error
 	return waiting, priority, nil
 }
 
-// applyPlan commits the planned priority changes of the lane's waiting items in
-// one transaction and returns job id's resulting priority.
-func (d *queueDaemon) applyPlan(waiting []queueJob, changes, priority map[int]int64, id int) (Object, error) {
+// planned sets the planned priorities on the lane's waiting items and returns
+// the items that changed, unsaved.
+func planned(waiting []queueJob, changes, priority map[int]int64) ([]queueJob, error) {
 	changed := []queueJob{}
 	for _, candidate := range waiting {
 		if value, ok := changes[candidate.id]; ok && value != priority[candidate.id] {
@@ -69,6 +70,16 @@ func (d *queueDaemon) applyPlan(waiting []queueJob, changes, priority map[int]in
 			candidate.task["priority"] = int(value)
 			changed = append(changed, candidate)
 		}
+	}
+	return changed, nil
+}
+
+// applyPlan commits the planned priority changes of the lane's waiting items in
+// one transaction and returns job id's resulting priority.
+func (d *queueDaemon) applyPlan(waiting []queueJob, changes, priority map[int]int64, id int) (Object, error) {
+	changed, e := planned(waiting, changes, priority)
+	if e != nil {
+		return nil, e
 	}
 	if len(changed) > 0 {
 		if e := d.store.saveTasks(changed); e != nil {
@@ -94,6 +105,59 @@ func (d *queueDaemon) reorderEnd(j queueJob, front bool) (Object, error) {
 		return nil, e
 	}
 	return d.applyPlan(waiting, changes, priority, j.id)
+}
+
+// reorderEnds is reorderEnd for several jobs: each lane's jobs move to its front
+// or end as a block, in the order they already had. All writes are one
+// transaction, and one job that no longer waits refuses the whole move.
+func (d *queueDaemon) reorderEnds(raw any, front bool) (Object, error) {
+	values, ok := raw.([]any)
+	if !ok || len(values) == 0 {
+		return nil, errors.New("Invalid queue job IDs")
+	}
+	lanes := map[string][]int{}
+	for _, value := range values {
+		id, ok := integer(value)
+		if !ok || id < 0 {
+			return nil, errors.New("Invalid queue job IDs")
+		}
+		j, e := d.store.job(id)
+		if errors.Is(e, sql.ErrNoRows) {
+			return nil, fmt.Errorf("Queue job %d does not exist; no job was moved", id)
+		}
+		if e != nil {
+			return nil, e
+		}
+		state, _, e := TaskStatus(j.task)
+		if e != nil {
+			return nil, e
+		}
+		if state != "Queued" && state != "Stashed" {
+			return nil, fmt.Errorf("Job %d is no longer waiting; no job was moved", id)
+		}
+		lanes[taskLane(j.task)] = append(lanes[taskLane(j.task)], id)
+	}
+	changed := []queueJob{}
+	for lane, ids := range lanes {
+		waiting, priority, e := d.laneWaiting(lane)
+		if e != nil {
+			return nil, e
+		}
+		order := make([]int, len(waiting))
+		for index, candidate := range waiting {
+			order[index] = candidate.id
+		}
+		changes, e := queueorder.PlanEnds(order, ids, front, priority)
+		if e != nil {
+			return nil, e
+		}
+		moved, e := planned(waiting, changes, priority)
+		if e != nil {
+			return nil, e
+		}
+		changed = append(changed, moved...)
+	}
+	return Object{}, d.store.saveTasks(changed)
 }
 
 // moveWaiting places job j directly before or after target in their shared

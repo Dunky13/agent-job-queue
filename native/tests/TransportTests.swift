@@ -327,6 +327,7 @@ struct TransportTests {
         for action in ["next", "last", "cancel", "start", "pause-job", "resume-job"] {
             table.append(("job \(action)", .jobAction(action, id: 9), queue([action, "9", "--json"])))
         }
+        table.append(("several jobs next", .jobsAction("next", ids: [9, 4]), queue(["next", "9", "4", "--json"])))
         for operation in ["edit", "merge", "split", "combine", "reset"] {
             table.append(("profiles \(operation)", .profilesChange(operation, "id", payload: payload),
                           profiles([operation, "id"], input: payload, cancellation: .retain)))

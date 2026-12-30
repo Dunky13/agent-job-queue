@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -32,6 +33,31 @@ func TestRealDaemonReorderingPreservesTiesAndHandlesLimits(t *testing.T) {
 	b, bID := launch("B")
 	c, cID := launch("C")
 	d, _ := launch("D")
+	priorityOf := func(id int) int {
+		t.Helper()
+		task, err := f.gate.Task(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mustInteger(task["priority"])
+	}
+	// Several jobs travel over the socket as one move; the moves below start from the original order again.
+	if code, err := dispatchCommand(f.gate, []string{"next", strconv.Itoa(cID), strconv.Itoa(bID)}); code != 0 || err != nil {
+		t.Fatal("next refused two waiting jobs", code, err)
+	}
+	if jobB, jobC := priorityOf(bID), priorityOf(cID); jobB < jobC || jobC <= 0 {
+		t.Fatal("next did not move B and C ahead in their order", jobB, jobC)
+	}
+	for _, args := range [][]string{{"next", "1", "1"}, {"last", "1", "x"}, {"next", "1", "-2"}} {
+		if _, err := dispatchCommand(f.gate, args); err == nil {
+			t.Fatal("accepted", args)
+		}
+	}
+	for _, id := range []int{bID, cID} {
+		if _, err := Reorder(f.gate, id, "priority", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if priority, err := Reorder(f.gate, cID, "next", 0); err != nil || priority != 1 {
 		t.Fatal("next did not move C ahead", priority, err)
 	}

@@ -788,6 +788,13 @@ func Reorder(g *Gate, id int, action string, priority int) (int, error) {
 	return n, nil
 }
 
+// ReorderAll moves several waiting jobs or leases to the front (next) or end
+// (last) of their lanes in one daemon operation, keeping their relative order.
+func ReorderAll(g *Gate, ids []int, action string) error {
+	_, e := g.QueueControl(action, Object{"ids": ids})
+	return e
+}
+
 // Move places a waiting job or lease directly before or after another waiting
 // item of its lane, in one daemon operation, and returns its new priority.
 func Move(g *Gate, id, target int, after bool) (int, error) {

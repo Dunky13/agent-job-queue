@@ -64,9 +64,36 @@ struct QueueJobList: View {
     @ObservedObject var navigation: QueueNavigation
     let app: QueueAppRoutes
     @State private var showsAllWaiting = false
+    @State private var picked: Set<Int> = []
     static let waitingPreview = 5
 
+    /// The waiting jobs with a checkbox. One waiting job has nowhere to move.
+    private var pickable: [QueueJob] { store.waiting.count > 1 ? store.waiting.filter(\.actions.next.enabled) : [] }
+    /// The picked jobs that still wait: a job that started or was cancelled leaves the selection.
+    private var selection: [QueueJob] { pickable.filter { picked.contains($0.id) } }
+
     var body: some View {
+        VStack(spacing: 0) {
+            list
+            // Below the list, so the first pick does not shift the rows under the pointer.
+            if !selection.isEmpty {
+                Divider()
+                QueueSelectionBar(count: selection.count, disabled: store.actionsDisabled, clear: { picked = [] }, move: move)
+            }
+        }
+    }
+
+    /// Moves the selection in one change and keeps it when that fails.
+    private func move(toFront: Bool) {
+        let jobs = selection
+        guard let task = store.dispatch(.move(jobs, toFront: toFront)) else { return }
+        Task {
+            await task.value
+            if store.error == nil { picked.subtract(jobs.map(\.id)) }
+        }
+    }
+
+    private var list: some View {
         ScrollViewReader { proxy in
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
@@ -90,7 +117,7 @@ struct QueueJobList: View {
                     empty(symbol: "clock", title: "Nothing waiting", message: "Jobs wait here while the queue is full or paused.")
                 }
                 let waiting = store.waiting
-                ForEach(showsAllWaiting ? waiting : Array(waiting.prefix(Self.waitingPreview))) { row($0).id("waiting-\($0.id)") }
+                ForEach(showsAllWaiting ? waiting : Array(waiting.prefix(Self.waitingPreview))) { waitingRow($0).id("waiting-\($0.id)") }
                 if waiting.count > Self.waitingPreview {
                     Button(showsAllWaiting ? "Show fewer" : moreWaitingText(waiting.count - Self.waitingPreview)) { showsAllWaiting.toggle() }
                         .linkStyle().font(.caption).padding(.horizontal, Theme.space2).padding(.vertical, Theme.space1)
@@ -127,9 +154,47 @@ struct QueueJobList: View {
             .padding(.horizontal, Theme.space2)
     }
 
+    private func waitingRow(_ job: QueueJob) -> some View {
+        HStack(spacing: 0) {
+            if store.waiting.count > 1, job.actions.next.enabled {
+                Toggle("Select job \(String(job.id))", isOn: Binding(get: { picked.contains(job.id) },
+                    set: { if $0 { picked.insert(job.id) } else { picked.remove(job.id) } }))
+                    .toggleStyle(.checkbox).labelsHidden().help("Select to move together with other waiting jobs")
+                    .padding(.leading, Theme.space2)
+            }
+            row(job)
+        }
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
     private func row(_ job: QueueJob) -> some View {
         QueueJobRow(job: job, selected: navigation.selected?.id == job.id, store: store, navigation: navigation, app: app)
             .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+}
+
+/// What the picked waiting jobs can do together.
+struct QueueSelectionBar: View {
+    let count: Int
+    let disabled: Bool
+    let clear: () -> Void
+    let move: (_ toFront: Bool) -> Void
+
+    var body: some View {
+        HStack(spacing: Theme.space2) {
+            Text("\(count) selected").font(.callout.monospacedDigit()).lineLimit(1)
+            Spacer(minLength: Theme.space2)
+            Button("Clear", action: clear)
+            Group {
+                Button("Move to top", systemImage: "arrow.up.to.line") { move(true) }
+                    .help("Run the selected jobs next, in the order they have")
+                Button("Move to end", systemImage: "arrow.down.to.line") { move(false) }
+                    .help("Run the selected jobs last, in the order they have")
+            }.disabled(disabled)
+        }
+        .controlSize(.small)
+        .padding(.horizontal, Theme.space5).padding(.vertical, Theme.space2)
+        .background(Color.accentColor.opacity(0.08))
     }
 }
 
