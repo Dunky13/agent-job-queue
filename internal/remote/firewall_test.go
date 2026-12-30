@@ -338,3 +338,59 @@ func TestWindowsFirewallChecksTheOutcome(t *testing.T) {
 		t.Fatal("an absent rule was accepted")
 	}
 }
+
+// The elevated script takes nothing the person could have steered: a port the service may bind and a drive path, or no script.
+func TestWindowsFirewallInstallScriptValidatesItsArguments(t *testing.T) {
+	for name, program := range map[string]string{"relative": `agent-remote.exe`, "no drive": `\\server\share\agent-remote.exe`, "rooted without a drive": `\Users\x\agent-remote.exe`, "empty": ``, "a control character": "C:\\x\\a\nb.exe"} {
+		if _, err := installScript(firewallRuleID, program, 8743); err == nil {
+			t.Errorf("%s: a script was made for %q", name, program)
+		}
+	}
+	for _, port := range []int{0, 80, 1023, 65536, -1} {
+		if _, err := installScript(firewallRuleID, testProgram, port); err == nil {
+			t.Errorf("a script was made for port %d", port)
+		}
+	}
+	if _, err := installScript(firewallRuleID, testProgram, 8743); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// check never writes, never asks for administrator rights, and says what it found as a fact.
+func TestWindowsFirewallCheckSaysWhatItFound(t *testing.T) {
+	f := newFakeFirewall()
+	if got := f.rules.check(testProgram, 8743); got != ruleMissing {
+		t.Errorf("no rule: %s", got)
+	}
+	f.found = []firewallRule{goodRule()}
+	if got := f.rules.check(testProgram, 8743); got != ruleAllowed {
+		t.Errorf("our rule: %s", got)
+	}
+	drifted := goodRule()
+	drifted.RemoteAddress = "Any"
+	f.found = []firewallRule{drifted}
+	if got := f.rules.check(testProgram, 8743); got != ruleMissing {
+		t.Errorf("a drifted rule is not the rule: %s", got)
+	}
+	f.found = []firewallRule{goodRule(), {Name: "{GUID}", Enabled: "True", Direction: "Inbound", Action: "Block", Profile: "Private", Program: testProgram}}
+	if got := f.rules.check(testProgram, 8743); got != ruleBlockRule {
+		t.Errorf("a Block rule: %s", got)
+	}
+	f.found = []firewallRule{goodRule()}
+	f.profile.AllowInboundRules = "False"
+	if got := f.rules.check(testProgram, 8743); got != ruleShieldsUp {
+		t.Errorf("shields up: %s", got)
+	}
+	f.profile.AllowInboundRules, f.profile.AllowLocalFirewallRules = "NotConfigured", "False"
+	if got := f.rules.check(testProgram, 8743); got != rulePolicy {
+		t.Errorf("group policy: %s", got)
+	}
+	f.profile.AllowLocalFirewallRules = "NotConfigured"
+	f.readFailed = errors.New("PowerShell is restricted")
+	if got := f.rules.check(testProgram, 8743); got != ruleUnreadable {
+		t.Errorf("an unreadable firewall is a fact, not an absent rule: %s", got)
+	}
+	if len(f.writes) != 0 {
+		t.Errorf("a check wrote: %d", len(f.writes))
+	}
+}

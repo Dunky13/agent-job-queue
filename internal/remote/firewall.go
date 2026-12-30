@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -32,6 +33,9 @@ var (
 type firewallControl interface {
 	ensure(program string, port int, prompt bool) error
 	remove(prompt bool) error
+	// check reads the rule and what could defeat it, never asks for administrator rights, and says what it found as a fact: what it
+	// could not read is ruleUnreadable, not a failure.
+	check(program string, port int) ruleState
 }
 
 // firewallRule is one rule as the reader reports it. Every value is the text PowerShell prints
@@ -219,9 +223,19 @@ ConvertTo-Json -Compress -Depth 4 -InputObject ([pscustomobject]@{
 })`), nil
 }
 
+// drivePath is a full path that starts at a drive letter, which is what the firewall takes for a program (the long path of this process).
+var drivePath = regexp.MustCompile(`^[A-Za-z]:\\[^\x00-\x1f]+$`)
+
 // installScript replaces the rule in one elevated run. The fixed Name means a second run
 // rewrites it rather than adding another.
 func installScript(id, program string, port int) (string, error) {
+	// Nothing user-controlled reaches an elevated script unchecked: the port is one the service may bind and the program a drive path.
+	if port < 1024 || port > 65535 {
+		return "", errors.New("The phone-access port for the firewall rule is not from 1024 to 65535")
+	}
+	if !drivePath.MatchString(program) {
+		return "", errors.New("The program for the firewall rule is not a full path on a drive")
+	}
 	quotedID, err := psQuote(id)
 	if err != nil {
 		return "", err
@@ -278,20 +292,50 @@ func (r *rules) state(program string, port int) (ok bool, err error) {
 		return false, err
 	}
 	if strings.EqualFold(report.Private.AllowInboundRules, "False") {
-		return false, errors.New("Windows Firewall blocks all incoming connections on private networks (shields up). Turn off \"Block all incoming connections\" for the Private profile in Windows Security, then enable phone access again")
+		return false, &firewallBlocked{ruleShieldsUp, "Windows Firewall blocks all incoming connections on private networks (shields up). Turn off \"Block all incoming connections\" for the Private profile in Windows Security, then enable phone access again"}
 	}
 	if strings.EqualFold(report.Private.AllowLocalFirewallRules, "False") {
-		return false, errors.New("Group Policy makes Windows Firewall ignore locally created rules on private networks, so a phone cannot be allowed in. Ask the administrator of this computer to allow it")
+		return false, &firewallBlocked{rulePolicy, "Group Policy makes Windows Firewall ignore locally created rules on private networks, so a phone cannot be allowed in. Ask the administrator of this computer to allow it"}
 	}
 	var ours []firewallRule
 	for _, rule := range report.Rules {
 		if rule.Name == r.id {
 			ours = append(ours, rule)
 		} else if rule.blocks(program, port) {
-			return false, fmt.Errorf("Windows Firewall has a Block rule named %q for %s, which overrides any allow rule. Remove it in Windows Defender Firewall with Advanced Security (Inbound Rules), or run Remove-NetFirewallRule -Name %s as an administrator, then enable phone access again", rule.Name, program, rule.Name)
+			return false, &firewallBlocked{ruleBlockRule, fmt.Sprintf("Windows Firewall has a Block rule named %q for %s, which overrides any allow rule. Remove it in Windows Defender Firewall with Advanced Security (Inbound Rules), or run Remove-NetFirewallRule -Name %s as an administrator, then enable phone access again", rule.Name, program, rule.Name)}
 		}
 	}
 	return len(ours) == 1 && ours[0].matches(program, port), nil
+}
+
+// firewallBlocked is a state in which no rule of ours could let a phone in. It reads as the sentence that says why, and carries which
+// of the three it is, so the answer can be kept as a fact.
+type firewallBlocked struct {
+	reason  ruleState
+	message string
+}
+
+func (e *firewallBlocked) Error() string { return e.message }
+
+func (r *rules) check(program string, port int) ruleState {
+	if r.longPath != nil {
+		long, err := r.longPath(program)
+		if err != nil {
+			return ruleUnreadable
+		}
+		program = long
+	}
+	ok, err := r.state(program, port)
+	var blocked *firewallBlocked
+	switch {
+	case errors.As(err, &blocked):
+		return blocked.reason
+	case err != nil:
+		return ruleUnreadable
+	case ok:
+		return ruleAllowed
+	}
+	return ruleMissing
 }
 
 func (r *rules) ensure(program string, port int, prompt bool) error {

@@ -62,13 +62,14 @@ type remotePaths struct {
 	home, managedApp, managedCandidate                                                      string
 	// firewallFile keeps what the host firewall's advice was when access was enabled or last checked, so a status read runs no tool.
 	firewallFile string
-	// linuxApp is a packaged Linux install: the app supervises `agent-remote serve` as its child (ADR 0016 allows no user unit),
+	// appOwned is a Linux or Windows install: the app supervises `agent-remote serve` as its child (ADR 0016 allows no user unit; on
+	// Windows ADR 0015 and 0017 give the app the process groups and no service registration),
 	// so there is no launch registration to make or to take back. Never set in test mode.
-	linuxApp bool
+	appOwned bool
 }
 
 // appStartsService is true where the app, not a launch registration, starts the service once enable has recorded the choice.
-func (p remotePaths) appStartsService() bool { return p.managedApp != "" || p.linuxApp }
+func (p remotePaths) appStartsService() bool { return p.managedApp != "" || p.appOwned }
 
 // refuseTestMode fails closed: a published Linux build never moves its state, settings and tools to a test mode's, whoever set the
 // variables that ask for it. Only the Linux build links `published` (scripts/build-linux.sh): the Mac's and Windows' release
@@ -125,10 +126,10 @@ func newPaths() (remotePaths, error) {
 	p.firewallFile = filepath.Join(p.state, "firewall.json")
 	p.children = filepath.Join(p.state, "children")
 	if !p.testing {
-		if runtime.GOOS == "linux" {
-			// The app owns the service. A Linux install has no managed app to complete and no installation record to read, so
-			// whatever file lies in the data directory is not consulted.
-			p.linuxApp = true
+		if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
+			// The app owns the service. These installs have no managed app to complete and no installation record to read (the record
+			// is the Mac's, and Windows has no reader for it), so whatever file lies in the data directory is not consulted.
+			p.appOwned = true
 			return p, nil
 		}
 		installed, err := appservices.Load(home)
@@ -648,10 +649,15 @@ func (c *controller) status() (map[string]any, error) {
 		admission = *settings.AuthAdmission
 	}
 	var firewall *firewallAdvice
-	if enabled {
+	if enabled && c.firewall == nil {
 		firewall = c.storedFirewallAdvice(settings)
 	}
-	return statusDocument(admission, enabled, settings != nil, running, url, port, cert, errorValue, firewall), nil
+	document := statusDocument(admission, enabled, settings != nil, running, url, port, cert, errorValue, firewall)
+	if c.firewall != nil {
+		// Where Go manages the firewall's rule (Windows) the status says what it was found to be, which a read of it does not run again.
+		document = withFirewallRule(document, c.storedRule(settings))
+	}
+	return document, nil
 }
 
 // statusDocument is `agent-remote status --json`: the one place its shape is written, so a golden test pins what the shells read.
@@ -821,7 +827,7 @@ func (c *controller) serviceAction(action string) error {
 	if c.p.installTesting {
 		return errors.New("Installer test mode cannot control phone access services")
 	}
-	if c.p.linuxApp {
+	if c.p.appOwned {
 		// The app starts `agent-remote serve` after this command returns, and stopOwnedService ends it by its recorded process.
 		return nil
 	}
@@ -915,6 +921,8 @@ func (c *controller) enable() error {
 		if err := c.firewallStep(func() error { return c.firewall.ensure(program, settings.Port, !c.installMigration) }); err != nil {
 			return c.firewallFailure(settings, err)
 		}
+		// ensure verified the rule after writing it, so what is kept is what was seen.
+		c.recordRule(settings.Port, ruleAllowed)
 	}
 	settings.Enabled = true
 	settings.Hosts = hosts
@@ -939,8 +947,10 @@ func (c *controller) enable() error {
 			return errors.New("Remote access was enabled but its service did not become ready")
 		}
 	}
-	if advice := c.recordFirewallAdvice(settings); advice != nil && !c.p.testing {
-		fmt.Fprintln(os.Stderr, advice.text())
+	if c.firewall == nil {
+		if advice := c.recordFirewallAdvice(settings); advice != nil && !c.p.testing {
+			fmt.Fprintln(os.Stderr, advice.text())
+		}
 	}
 	// Phone access is on, but the firewall rule does not cover this network.
 	switch c.lanCategory {
@@ -1956,12 +1966,17 @@ type passwordRefusal string
 
 func (e passwordRefusal) Error() string { return string(e) }
 
-func printFailure(err error) int {
+// failureDocument is what a failed command prints: its sentence, and the kind only where a shell must know which field it is about.
+func failureDocument(err error) map[string]any {
 	failure := map[string]any{"error": err.Error()}
 	var refusal passwordRefusal
 	if errors.As(err, &refusal) {
 		failure["kind"] = "password"
 	}
-	_ = json.NewEncoder(os.Stdout).Encode(failure)
+	return failure
+}
+
+func printFailure(err error) int {
+	_ = json.NewEncoder(os.Stdout).Encode(failureDocument(err))
 	return 125
 }

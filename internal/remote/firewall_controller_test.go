@@ -3,6 +3,8 @@ package remote
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -11,8 +13,18 @@ type recordingFirewall struct {
 	ensureErr, removeErr error
 	ensures              []bool // the prompt argument of each call
 	ports                []int
-	removes              []bool // the prompt argument of each call
-	during               func() // runs inside each call, as the prompt would
+	removes              []bool    // the prompt argument of each call
+	during               func()    // runs inside each call, as the prompt would
+	found                ruleState // what check finds; empty is allowed
+	checks               int
+}
+
+func (f *recordingFirewall) check(string, int) ruleState {
+	f.checks++
+	if f.found == "" {
+		return ruleAllowed
+	}
+	return f.found
 }
 
 func (f *recordingFirewall) ensure(_ string, port int, prompt bool) error {
@@ -220,5 +232,96 @@ func TestPublicNetworkIsReportedAsThePhoneAccessError(t *testing.T) {
 	status, err := c.status()
 	if err != nil || status["error"] != publicNetworkNotice {
 		t.Fatalf("status: %v %v", status["error"], err)
+	}
+}
+
+// The status says what the rule was found to be, for the port in use, and only after it was looked at.
+func TestStatusSaysWhatTheFirewallRuleWasFoundToBe(t *testing.T) {
+	c, f := firewallController(t, false)
+	rule := func() map[string]any {
+		t.Helper()
+		status, err := c.status()
+		if err != nil {
+			t.Fatal(err)
+		}
+		value, present := status["firewallRule"]
+		if !present {
+			t.Fatal("a firewall Go manages has no firewallRule in its status")
+		}
+		if value == nil || value.(*firewallRuleStatus) == nil {
+			return nil
+		}
+		shown := value.(*firewallRuleStatus)
+		return map[string]any{"state": shown.State, "message": shown.Message}
+	}
+	if rule() != nil {
+		t.Fatal("a rule nobody looked at has a state")
+	}
+	if err := c.enable(); err != nil {
+		t.Fatal(err)
+	}
+	if got := rule(); got["state"] != "allowed" || !strings.Contains(got["message"].(string), "8743") {
+		t.Fatalf("after enable: %v", got)
+	}
+	if f.checks != 0 {
+		t.Fatal("enable and status read the firewall again after ensure had verified it")
+	}
+	// A status read never looks; --check-firewall does, and what it finds is kept.
+	f.found = ruleBlockRule
+	if got := rule(); got["state"] != "allowed" || f.checks != 0 {
+		t.Fatalf("a plain status looked: %v %d", got, f.checks)
+	}
+	c.checkFirewall()
+	if got := rule(); got["state"] != "blocked" || !strings.Contains(got["message"].(string), "Block rule") || f.checks != 1 {
+		t.Fatalf("after a check: %v %d", got, f.checks)
+	}
+	f.found = ruleUnreadable
+	c.checkFirewall()
+	if got := rule(); got["state"] != "unreadable" {
+		t.Fatalf("an unreadable firewall: %v", got)
+	}
+	// Facts kept for another port are nothing, and so is a file that is not exactly the facts.
+	other := testSettings()
+	other.Port, other.Enabled = 9000, true
+	if err := writePrivate(c.p.config, other); err != nil {
+		t.Fatal(err)
+	}
+	if rule() != nil {
+		t.Error("a state kept for another port")
+	}
+	for _, text := range []string{`{"port":8743,"state":"allowed","message":"run this"}`, `{"port":8743,"state":"fine"}`, `not json`} {
+		on := testSettings()
+		on.Enabled = true
+		if err := writePrivate(c.p.config, on); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(c.p.firewallFile, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if rule() != nil {
+			t.Errorf("%s was believed", text)
+		}
+	}
+	// Turning access off forgets it; looking again says no rule is needed.
+	if err := c.disable(); err != nil {
+		t.Fatal(err)
+	}
+	if rule() != nil {
+		t.Error("disable kept the state")
+	}
+	f.found = ruleMissing
+	c.checkFirewall()
+	if got := rule(); got["state"] != "missing" || got["message"] != "Phone access is off, so Windows Firewall needs no rule." {
+		t.Fatalf("off and no rule: %v", got)
+	}
+}
+
+// A declined prompt leaves no state that says the rule is there.
+func TestADeclinedPromptRecordsNoRule(t *testing.T) {
+	c, f := firewallController(t, false)
+	f.ensureErr = errFirewallDeclined
+	_ = c.enable()
+	if _, err := os.Lstat(c.p.firewallFile); !os.IsNotExist(err) {
+		t.Fatalf("a rule was recorded after a declined prompt: %v", err)
 	}
 }

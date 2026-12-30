@@ -45,7 +45,7 @@ func TestLinuxFirewallAdvice(t *testing.T) {
 }
 
 // The Linux shell parses `agent-remote status --json` strictly (an unknown or missing field is an error), against these files. They
-// are written from Go's own output; regenerate with `go test -p 2 ./internal/remote -run '^TestStatusContractGolden$' -update`.
+// are written from Go's own output; regenerate with `go test -p 2 ./internal/remote -run '^TestStatusContractGolden' -update`.
 func TestStatusContractGolden(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the Linux shell's fixtures hold slash-separated paths")
@@ -76,6 +76,36 @@ func TestStatusContractGolden(t *testing.T) {
 	}
 }
 
+// The Windows shell parses the same status strictly, and `firewallRule`, against these files and the two failures a command prints. Its
+// cases are Go's own: the rule as found, the declined prompt, the refused password. Regenerate with the same command (-update).
+func TestStatusContractGoldenWindows(t *testing.T) {
+	certificate := `C:\Users\queue-account\AppData\Local\agent-heavy\state\remote\caddy\pki\authorities\local\root.crt`
+	url := "https://192.168.1.20:8443/"
+	admission := defaultAuthAdmission()
+	off := statusDocument(admission, false, false, false, "", defaultPort, "", nil, nil)
+	for name, document := range map[string]map[string]any{
+		// Never set up: no password, so nothing to look at.
+		"remote-status-off-windows.json": withFirewallRule(off, nil),
+		// A password is saved and access is off; the rule was looked at and none is needed.
+		"remote-status-saved-windows.json": withFirewallRule(statusDocument(admission, false, true, false, url, 8443, certificate, nil, nil), ruleStatusFor(false, 8443, ruleMissing)),
+		// On, serving, and the rule in place.
+		"remote-status-ready-windows.json": withFirewallRule(statusDocument(admission, true, true, true, url, 8443, certificate, nil, nil), ruleStatusFor(true, 8443, ruleAllowed)),
+		// On, and the service did not come up.
+		"remote-status-attention-windows.json": withFirewallRule(statusDocument(admission, true, true, false, url, 8443, certificate, remoteNotRunning, nil), ruleStatusFor(true, 8443, ruleAllowed)),
+		// On and serving on a network the rule does not cover: Go's own notice is the error.
+		"remote-status-public-windows.json": withFirewallRule(statusDocument(admission, true, true, true, url, 8443, certificate, publicNetworkNotice, nil), ruleStatusFor(true, 8443, ruleAllowed)),
+		// On, and something in Windows Firewall defeats the rule.
+		"remote-status-blocked-windows.json": withFirewallRule(statusDocument(admission, true, true, true, url, 8443, certificate, nil, nil), ruleStatusFor(true, 8443, ruleBlockRule)),
+		// Configured, but not yet looked at again.
+		"remote-status-unchecked-windows.json": withFirewallRule(statusDocument(admission, true, true, true, url, 8443, certificate, nil, nil), nil),
+		// What a failed command prints: the declined prompt, and the one refusal that is about the password.
+		"remote-failure-declined.json": failureDocument(errFirewallDeclined),
+		"remote-failure-password.json": failureDocument(passwordRefusal("Use at least 4 characters. No special characters required.")),
+	} {
+		golden(t, name, document)
+	}
+}
+
 func golden(t *testing.T, name string, document map[string]any) {
 	t.Helper()
 	body, err := json.Marshal(document)
@@ -95,7 +125,7 @@ func golden(t *testing.T, name string, document map[string]any) {
 		return
 	}
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, indented.Bytes()) {
-		t.Errorf("%s is stale (%v): go test -p 2 ./internal/remote -run '^TestStatusContractGolden$' -update", path, err)
+		t.Errorf("%s is stale (%v): go test -p 2 ./internal/remote -run '^TestStatusContractGolden' -update", path, err)
 	}
 }
 
@@ -105,7 +135,7 @@ func TestLinuxAppEnableRecordsTheChoiceAndStartsNothing(t *testing.T) {
 		t.Skip("a Linux install: the service tools it stops are Unix's")
 	}
 	c := fixtureController(t)
-	c.p.linuxApp = true
+	c.p.appOwned = true
 	if err := writePrivate(c.p.config, testSettings()); err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +156,7 @@ func TestLinuxAppEnableRecordsTheChoiceAndStartsNothing(t *testing.T) {
 }
 
 func TestLinuxAppStartsItsOwnService(t *testing.T) {
-	c := newController(remotePaths{linuxApp: true}, nil)
+	c := newController(remotePaths{appOwned: true}, nil)
 	// Neither action reaches a launch tool, and enable does not wait for a service the app starts after it returns.
 	for _, action := range []string{"start", "stop"} {
 		if err := c.serviceAction(action); err != nil {
@@ -155,7 +185,7 @@ func TestFirewallAdviceIsKeptAndRecomputedOnRequest(t *testing.T) {
 		t.Skip("a Linux install: the service tools it stops are Unix's")
 	}
 	c := fixtureController(t)
-	c.p.linuxApp = true
+	c.p.appOwned = true
 	if err := writePrivate(c.p.config, testSettings()); err != nil {
 		t.Fatal(err)
 	}

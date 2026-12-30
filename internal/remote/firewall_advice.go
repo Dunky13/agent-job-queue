@@ -90,6 +90,10 @@ func (c *controller) checkFirewall() {
 	if c.p.installTesting {
 		return
 	}
+	if c.firewall != nil {
+		c.checkRule()
+		return
+	}
 	if settings, err := loadSettings(c.p); err == nil && settings != nil && settings.Enabled {
 		c.recordFirewallAdvice(settings)
 	}
