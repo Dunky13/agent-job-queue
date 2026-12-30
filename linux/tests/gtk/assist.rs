@@ -136,7 +136,7 @@ case "$1 $2" in
   echo "$input" > "$d/stdin-$2"
   want=$(cat "$d/revision")
   case "$input" in
-  *"\"revision\":$want,"*|*"\"revision\":$want}"*) next=$((want + 1)); echo "$next" > "$d/revision"; echo "{{\"revision\":$next}}" ;;
+  *"\"revision\":$want,"*) next=$((want + 1)); echo "$next" > "$d/revision"; echo "{{\"revision\":$next}}" ;;
   *) echo '{{"error":"The learning data changed since it was loaded. Reload and try again."}}'; exit 1 ;;
   esac ;;
 "limit "*) echo '{{"message":"Parallel job limit changed."}}' ;;
