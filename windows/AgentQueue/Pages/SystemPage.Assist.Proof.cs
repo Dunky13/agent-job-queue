@@ -198,10 +198,12 @@ internal sealed partial class SystemPage
         AssistDialog.Press(reopened.ButtonNamed(AssistWords.Send)!);
         await reopened.Until(() => assist.Result is not null, "the final answer");
         Check("the answer is on screen again, with the keyboard on its region", reopened.RowCount == 7 && reopened.FocusIsTheRegion);
-        // The state the capture shows differs from the answer capture's by what the person did last: one suggestion applied.
-        AssistDialog.Press(reopened.ApplyOf(3));
-        await reopened.Until(() => assist.IsApplied(3), "the limit to be applied in the reopened dialog");
-        Check("the reopened dialog applies a suggestion as the first did", reopened.OutcomeOf(3) == AssistWords.Applied && Joined(stand.Commands[^1]) == "limit 2 --json");
+        // The state the capture shows differs from the answer capture's by what the person did last, in view: a merge Go refuses as stale (the report's revision is
+        // behind the recorded queue's by now), whose sentence shows under the first suggestion.
+        await PressUntilAsync(reopened.ApplyOf(0), () => reopened.Flyouts().Count == 1 && reopened.FlyoutButton(question.Action) is not null, "Learning's question in the reopened dialog");
+        AssistDialog.Press(reopened.FlyoutButton(question.Action)!);
+        await AssistDialog.Eventually(() => reopened.OutcomeOf(0).Length > 0, "Go's refusal in the reopened dialog");
+        Check("the reopened dialog applies as the first did, and Go's refusal shows under the suggestion", reopened.OutcomeOf(0) == "Learning changed since you opened it; refresh before saving" && !assist.IsApplied(0));
         seen["final apply names"] = string.Join(" | ", reopened.ApplyNames);
     }
 

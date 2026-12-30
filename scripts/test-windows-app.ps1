@@ -659,12 +659,9 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         Assert-That ($applies.Count -eq 6) "UI Automation found $($applies.Count) Apply buttons, expected 6 (the seventh suggestion is a note): $(@($uia | ForEach-Object { $_.name }) -join ', ')."
         Assert-That ((($applies | ForEach-Object { [regex]::Match($_.name, '^Apply suggestion (\d+): ').Groups[1].Value }) -join ',') -eq '1,2,3,4,5,7') "the Apply buttons are numbered '$((($applies | ForEach-Object { $_.name }) -join ' | '))'."
         Assert-That (@($applies | Where-Object { $_.name -match '^Apply suggestion 4: Limit 3 \S{1,4} 2$' }).Count -eq 1 -and @($applies | Where-Object { $_.name -match '^Apply suggestion 1: Merge \S{1,4}label-LABELSECRET\S{1,4} \(other-private-repo\) into \S{1,4}go test' }).Count -eq 1) "the Apply names are '$((($applies | ForEach-Object { $_.name }) -join ' | '))'."
-        # The walkthrough's last act applies the limit, whose Apply is then spent; no other Apply is.
-        $spent = if ($Prove -eq 'assist') { 1 } else { 0 }
-        Assert-That (@($applies | Where-Object { -not [bool]$_.enabled }).Count -eq $spent) "$(@($applies | Where-Object { -not [bool]$_.enabled }).Count) Apply buttons are disabled, expected $spent."
-        if ($Prove -eq 'assist') { Assert-That (@($applies | Where-Object { -not [bool]$_.enabled })[0].name -match '^Apply suggestion 4: ') 'the spent Apply is not the limit''s.' }
-        # From outside the process: no Apply has the keyboard.
-        Assert-That (@($applies | Where-Object { [bool]$_.focused }).Count -eq 0) "UI Automation says $(@($applies | Where-Object { [bool]$_.focused } | ForEach-Object { $_.name }) -join ', ') has the keyboard."
+        Assert-That (@($applies | Where-Object { -not [bool]$_.enabled }).Count -eq 0) 'an Apply is disabled (the walkthrough ends on a change Go refused, which can be tried again).'
+        # From outside the process: no Apply has the keyboard. (The walkthrough ends after a click on one, which keeps the keyboard where the person's click was.)
+        if ($Prove -ne 'assist') { Assert-That (@($applies | Where-Object { [bool]$_.focused }).Count -eq 0) "UI Automation says $(@($applies | Where-Object { [bool]$_.focused } | ForEach-Object { $_.name }) -join ', ') has the keyboard." }
       } else {
         Assert-That ($applies.Count -eq 0) "UI Automation found Apply buttons before Send: $(($applies | ForEach-Object { $_.name }) -join ' | ')."
       }
