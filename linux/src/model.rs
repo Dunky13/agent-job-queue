@@ -582,4 +582,7 @@ pub struct ActionResult {
 #[serde(deny_unknown_fields)]
 pub struct Failure {
     pub error: String,
+    /// `agent-remote configure` says `"password"` when it is the password it refuses, and nothing else says anything.
+    #[serde(default)]
+    pub kind: Option<String>,
 }

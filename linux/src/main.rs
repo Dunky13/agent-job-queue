@@ -165,6 +165,24 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            if let (Some(path), Source::Fixture(..)) = (&options.phone, &source) {
+                match std::fs::read(path) {
+                    Ok(bytes) => window.set_phone_recording(bytes),
+                    Err(error) => {
+                        eprintln!("agent-queue: cannot read {path}: {error}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            if let (Some(name), Source::Fixture(..)) = (&options.permissions, &source) {
+                match agent_queue::permissions::Environment::recorded(name) {
+                    Some(env) => window.set_permissions_recording(env),
+                    None => {
+                        eprintln!("agent-queue: {name:?} is not a recorded session");
+                        std::process::exit(1);
+                    }
+                }
+            }
             if let (Some(path), Source::Fixture(..)) = (&options.updates, &source) {
                 match std::fs::read(path) {
                     Ok(bytes) => window.set_updates_recording(bytes),
@@ -232,6 +250,15 @@ fn main() -> ExitCode {
                     updates.clone(),
                 );
                 *ctx.supervisor.borrow_mut() = Some(supervisor);
+                // Go has recorded the choice on the Phone access page: the helper supervisor starts or stops the service, as the
+                // Mac's store does with `supervisor?.start(.remote)` and `stop`.
+                let phone_ctx = ctx.clone();
+                *window.on_phone_access.borrow_mut() = Some(Box::new(move |enabled| {
+                    if let Some(supervisor) = phone_ctx.supervisor.borrow().as_ref() {
+                        supervisor.phone_access(enabled);
+                    }
+                }));
+                window.start_phone_poll();
             }
             // The notification for a new build: one per build, sent whether or not a window or a tray shows, because the daily check
             // may be the only thing that tells the person (background mode).
@@ -327,6 +354,9 @@ fn main() -> ExitCode {
                     .set(if up { TrayState::Up } else { TrayState::Absent });
                 if let Some(background) = ctx.background.borrow().as_ref() {
                     background.tray(up);
+                }
+                if let Some(shell) = ctx.shell() {
+                    shell.set_tray_host(up);
                 }
                 // A login launch with no tray host shows nothing at all: say once that the app runs, and take it back
                 // when a host appears (ADR 0016).

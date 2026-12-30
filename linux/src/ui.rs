@@ -16,6 +16,8 @@ use crate::detail::{Detail, Hooks};
 use crate::general::{self, General};
 use crate::model::{Advice, Job, List, Settings, Snapshot, Tone};
 use crate::pages::{Page, SETTINGS_HEADING};
+use crate::permissions::{self, Permissions};
+use crate::phone::{self, Phone};
 use crate::rows::{Confirmation, JobRow, PAUSE_MENU, RESUME_MENU, ROW_BUTTONS};
 use crate::scheduling::{self, Pickers, Scheduling};
 use crate::style;
@@ -69,6 +71,19 @@ impl Source {
         match (self, recorded) {
             (_, Some(bytes)) => agents::parse(bytes).map(Some),
             (Source::Live(client), None) => client.agents_status().map(Some),
+            (Source::Fixture(..), None) => Ok(None),
+        }
+    }
+
+    /// What Go says of phone access: Go's, or the recording a capture was given. A recorded window with no recording has none.
+    pub fn read_phone(
+        &self,
+        recorded: Option<&[u8]>,
+        check_firewall: bool,
+    ) -> Result<Option<phone::Status>, ClientError> {
+        match (self, recorded) {
+            (_, Some(bytes)) => phone::parse(bytes).map(Some),
+            (Source::Live(client), None) => client.phone_status(check_firewall).map(Some),
             (Source::Fixture(..), None) => Ok(None),
         }
     }
@@ -130,6 +145,26 @@ fn headroom_index(key: Headroom) -> usize {
 
 /// Told what a scheduled update check decided about the notification.
 pub type UpdateHook = Box<dyn Fn(updates::Outcome)>;
+
+/// Told when Go has recorded a choice about phone access, so the helper supervisor starts or stops the service.
+pub type PhoneHook = Box<dyn Fn(bool)>;
+
+/// Opens the desktop's notification settings; the words of a failure come back.
+pub type SettingsOpener = Box<dyn Fn(permissions::Desktop) -> Result<(), String>>;
+
+/// Seconds between the reads of the Phone access page while it is shown (the Mac's five).
+const PHONE_POLL_SECONDS: u32 = 5;
+
+/// One tick of a timer that holds its subject weakly: it runs `tick` while the subject lives and ends the timer when it does not.
+pub fn poll_step<T>(subject: &std::rc::Weak<T>, tick: impl FnOnce(&Rc<T>)) -> glib::ControlFlow {
+    match subject.upgrade() {
+        Some(subject) => {
+            tick(&subject);
+            glib::ControlFlow::Continue
+        }
+        None => glib::ControlFlow::Break,
+    }
+}
 
 /// Told of each reading.
 pub type ReadingHook = Box<dyn Fn(&Snapshot)>;
@@ -262,6 +297,31 @@ pub struct Shell {
     toasts_shown: RefCell<Vec<String>>,
     copy_announced: RefCell<Vec<String>>,
     agents_sent: RefCell<Vec<(String, String)>>,
+    /// Settings > Phone access: what Go said of phone access, and the change that is on its way.
+    phone: Rc<Phone>,
+    phone_state: RefCell<phone::State>,
+    phone_recording: RefCell<Option<Vec<u8>>>,
+    phone_reads: Cell<u32>,
+    /// A read is on its way, and the number of changes begun: an answer that was read before a change began is stale.
+    phone_reading: Cell<bool>,
+    /// A read with a firewall check was asked for while another was on its way.
+    phone_check_pending: Cell<bool>,
+    /// The read on its way asks the firewall again.
+    phone_reading_checks: Cell<bool>,
+    phone_epoch: Cell<u64>,
+    /// The controller commands this window sent (`enable`, `disable`, `configure`), for the tests.
+    phone_sent: RefCell<Vec<String>>,
+    /// Told after Go has recorded the choice, so the helper supervisor starts or stops the phone service.
+    pub on_phone_access: RefCell<Option<PhoneHook>>,
+    /// Settings > Permissions: what this session offers (the notification service, the tray host) and how it is told.
+    permissions: Rc<Permissions>,
+    permissions_env: RefCell<permissions::Environment>,
+    permissions_recorded: Cell<bool>,
+    permissions_reads: Cell<u32>,
+    /// The bus the notification service is looked for on: the session's, unless a test names another.
+    notifications_bus: RefCell<Option<gio::DBusConnection>>,
+    /// How the desktop's notification settings are opened: the real launcher, or a test's.
+    settings_opener: RefCell<SettingsOpener>,
     /// Settings > About and updates: what Go said of this build and of the newest one, and the choice about automatic checks.
     updates: Rc<Updates>,
     updates_state: RefCell<updates::State>,
@@ -543,6 +603,58 @@ impl Shell {
                 }
             }),
         });
+        let phone = Phone::new(phone::Hooks {
+            enable: Rc::new({
+                let me = me.clone();
+                move |on| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.set_phone_enabled(on);
+                    }
+                }
+            }),
+            save: Rc::new({
+                let me = me.clone();
+                move |password| {
+                    me.borrow()
+                        .upgrade()
+                        .is_some_and(|shell| shell.save_phone_password(password))
+                }
+            }),
+            copy: Rc::new({
+                let me = me.clone();
+                move |text, done| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.copy(text, done);
+                    }
+                }
+            }),
+            open: Rc::new({
+                let me = me.clone();
+                move |url| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.desktop(Request::OpenUri(url));
+                    }
+                }
+            }),
+            reveal: Rc::new({
+                let me = me.clone();
+                move |path| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.desktop(Request::Reveal(path.into()));
+                    }
+                }
+            }),
+        });
+        let permissions = Permissions::new(permissions::Hooks {
+            act: Rc::new({
+                let me = me.clone();
+                move |action| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.permissions_act(action);
+                    }
+                }
+            }),
+        });
         let agents = Agents::new(
             Rc::new({
                 let me = me.clone();
@@ -713,7 +825,9 @@ impl Shell {
         stack.add_named(&general.page, Some(Page::General.title()));
         stack.add_named(&scheduling.page, Some(Page::Scheduling.title()));
         stack.add_named(&agents.page, Some(Page::Agents.title()));
+        stack.add_named(&phone.page, Some(Page::PhoneAccess.title()));
         stack.add_named(&updates.page, Some(Page::Updates.title()));
+        stack.add_named(&permissions.page, Some(Page::Permissions.title()));
         for page in Page::all().filter(|page| {
             !matches!(
                 page,
@@ -722,7 +836,9 @@ impl Shell {
                     | Page::General
                     | Page::Scheduling
                     | Page::Agents
+                    | Page::PhoneAccess
                     | Page::Updates
+                    | Page::Permissions
             )
         }) {
             stack.add_named(&placeholder(page), Some(page.title()));
@@ -895,6 +1011,22 @@ impl Shell {
                 preference: source.update_store().load(),
                 ..updates::State::default()
             }),
+            phone,
+            phone_state: RefCell::default(),
+            phone_recording: RefCell::default(),
+            phone_reads: Cell::new(0),
+            phone_reading: Cell::new(false),
+            phone_check_pending: Cell::new(false),
+            phone_reading_checks: Cell::new(false),
+            phone_epoch: Cell::new(0),
+            phone_sent: RefCell::default(),
+            on_phone_access: RefCell::new(None),
+            permissions,
+            permissions_env: RefCell::new(permissions::this_session()),
+            permissions_recorded: Cell::new(false),
+            permissions_reads: Cell::new(0),
+            notifications_bus: RefCell::new(None),
+            settings_opener: RefCell::new(Box::new(permissions::open_notification_settings)),
             updates,
             updates_recording: RefCell::default(),
             updates_reads: Cell::new(0),
@@ -1112,7 +1244,9 @@ impl Shell {
                 match page {
                     Some(Page::General) => shell.read_login(),
                     Some(Page::Agents) => shell.read_agents(),
+                    Some(Page::PhoneAccess) => shell.read_phone(),
                     Some(Page::Updates) => shell.read_updates(),
+                    Some(Page::Permissions) => shell.read_permissions(),
                     Some(Page::Queue | Page::System | Page::Scheduling) => {
                         *shell.save_error.borrow_mut() = None;
                         shell.read_advice();
@@ -1195,7 +1329,9 @@ impl Shell {
             }
             Page::General => self.read_login(),
             Page::Agents => self.read_agents(),
+            Page::PhoneAccess => self.read_phone(),
             Page::Updates => self.read_updates(),
+            Page::Permissions => self.read_permissions(),
             _ => {}
         }
         self.content.set_title(page.title());
@@ -1213,7 +1349,9 @@ impl Shell {
 
     pub fn toast(&self, text: &str) {
         self.toasts_shown.borrow_mut().push(text.to_string());
-        self.toasts.add_toast(adw::Toast::new(text));
+        // A sentence, not markup: a desktop's error text can hold `&` and `<`.
+        self.toasts
+            .add_toast(adw::Toast::builder().title(text).use_markup(false).build());
     }
 
     pub fn snapshot_ref(&self) -> std::cell::Ref<'_, Option<Snapshot>> {
@@ -2660,6 +2798,322 @@ impl Shell {
         self.agents.update(&self.agents_state.borrow().view());
     }
 
+    /// Reads what Go says of phone access off the main thread, as the Mac's `refresh()` does. Only the first read, with nothing
+    /// to show yet, holds the page ("Loading status…"); a poll or a Refresh changes nothing on the page until it answers. One
+    /// read at a time, and none while a change is on its way: that change's own answer is the newer reading.
+    /// The page opening or Refresh also has Go ask the host firewall again (the owner may have opened the port since); a poll does not.
+    pub fn read_phone(self: &Rc<Self>) {
+        self.read_phone_with(true);
+    }
+
+    fn read_phone_with(self: &Rc<Self>, check_firewall: bool) {
+        if self.phone_state.borrow().busy == phone::Busy::Changing {
+            return;
+        }
+        if self.phone_reading.replace(true) {
+            // A read is on its way. A firewall check asked for meanwhile (Refresh during a poll) is not lost: one follows it, unless the
+            // read on its way is a check itself (the page opening selects its row, which opens it twice).
+            if check_firewall && !self.phone_reading_checks.get() {
+                self.phone_check_pending.set(true);
+            }
+            return;
+        }
+        self.phone_reading_checks.set(check_firewall);
+        let first = self.phone_state.borrow().status.is_none();
+        if first {
+            self.phone_state.borrow_mut().busy = phone::Busy::Reading;
+        }
+        self.phone_reads.set(self.phone_reads.get() + 1);
+        self.update_phone();
+        let (shell, source, recorded, epoch) = (
+            Rc::clone(self),
+            self.source.clone(),
+            self.phone_recording.borrow().clone(),
+            self.phone_epoch.get(),
+        );
+        glib::spawn_future_local(async move {
+            let result = gtk::gio::spawn_blocking(move || {
+                source.read_phone(recorded.as_deref(), check_firewall)
+            })
+            .await;
+            {
+                let mut state = shell.phone_state.borrow_mut();
+                // A change that began after this read was asked for has the newer answer.
+                if shell.phone_epoch.get() == epoch {
+                    match result {
+                        Ok(Ok(status)) => {
+                            if status.is_some() {
+                                state.status = status;
+                            }
+                            state.error = None;
+                        }
+                        failure => {
+                            state.error = Some(match failure {
+                                Ok(Err(error)) => phone::words(&error),
+                                _ => phone::copy::READER_STOPPED.into(),
+                            });
+                        }
+                    }
+                }
+                if state.busy == phone::Busy::Reading {
+                    state.busy = phone::Busy::No;
+                }
+            }
+            shell.phone_reading.set(false);
+            shell.update_phone();
+            if shell.phone_check_pending.replace(false) {
+                shell.read_phone_with(true);
+            }
+        });
+    }
+
+    /// One tick of the poll: read, but only while the window is shown on this page (a read already on its way is not repeated).
+    pub fn poll_phone(self: &Rc<Self>) {
+        if self.window.is_visible() && self.current_page() == Page::PhoneAccess.title() {
+            self.read_phone_with(false);
+        }
+    }
+
+    /// Reads phone access every five seconds while its page is on screen, as the Mac's store does. The app starts this; a capture
+    /// or a test reads when it asks to.
+    pub fn start_phone_poll(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_seconds_local(PHONE_POLL_SECONDS, move || {
+            poll_step(&weak, Shell::poll_phone)
+        });
+    }
+
+    /// What a change of phone access does, once Go answers: its answer replaces what the page shows and the helper supervisor is
+    /// told (the Mac's `supervisor?.start(.remote)` and `stop`); a failure is told in Go's words.
+    fn begin_phone_change(self: &Rc<Self>, command: &str) {
+        {
+            let mut state = self.phone_state.borrow_mut();
+            state.busy = phone::Busy::Changing;
+            state.notice = None;
+            state.error_about_password = false;
+        }
+        self.phone_epoch.set(self.phone_epoch.get() + 1);
+        self.phone_sent.borrow_mut().push(command.to_string());
+        self.update_phone();
+    }
+
+    fn end_phone_change(self: &Rc<Self>, apply: impl FnOnce(&mut phone::State)) {
+        {
+            let mut state = self.phone_state.borrow_mut();
+            apply(&mut state);
+            state.busy = phone::Busy::No;
+            state.pending = None;
+        }
+        self.phone_epoch.set(self.phone_epoch.get() + 1);
+        self.update_phone();
+    }
+
+    fn phone_told(&self, enabled: bool) {
+        if let Some(hook) = self.on_phone_access.borrow().as_ref() {
+            hook(enabled);
+        }
+    }
+
+    /// Turns phone access on or off, as the Mac's switch does: with a password saved, and one change at a time.
+    pub fn set_phone_enabled(self: &Rc<Self>, enabled: bool) {
+        let (busy, shown, allowed) = {
+            let state = self.phone_state.borrow();
+            let status = state.status.as_ref();
+            (
+                state.busy == phone::Busy::Changing,
+                state.pending.or(status.map(|s| s.enabled)),
+                status.is_some_and(|s| !enabled || s.configured),
+            )
+        };
+        if busy {
+            // The switch is off while Go works, so a different position arriving now is a programmatic or assistive-technology
+            // activation: it is told, not dropped, and the switch goes back to what the page shows.
+            if shown != Some(enabled) {
+                self.phone.refuse_while_busy();
+                self.update_phone();
+            }
+            return;
+        }
+        if !allowed || shown == Some(enabled) {
+            self.update_phone();
+            return;
+        }
+        self.phone_state.borrow_mut().pending = Some(enabled);
+        self.begin_phone_change(if enabled { "enable" } else { "disable" });
+        let (shell, source) = (Rc::clone(self), self.source.clone());
+        glib::spawn_future_local(async move {
+            let result = gtk::gio::spawn_blocking(move || match &source {
+                Source::Live(client) => client.phone_enabled(enabled),
+                Source::Fixture(..) => Err(ClientError::Unavailable(phone::copy::RECORDED.into())),
+            })
+            .await;
+            match result {
+                Ok(Ok(status)) => {
+                    shell.phone_told(enabled);
+                    shell.end_phone_change(|state| {
+                        state.status = Some(status);
+                        state.error = None;
+                        state.notice = Some(
+                            if enabled {
+                                phone::copy::ENABLED
+                            } else {
+                                phone::copy::DISABLED
+                            }
+                            .to_string(),
+                        );
+                    });
+                }
+                failure => {
+                    let why = match failure {
+                        Ok(Err(error)) => phone::words(&error),
+                        _ => phone::copy::CHANGE_STOPPED.into(),
+                    };
+                    shell.end_phone_change(|state| state.error = Some(why));
+                }
+            }
+        });
+    }
+
+    /// Saves the password, and enables phone access with it unless access is on already (the Mac's `configure`). Go decides what a
+    /// password may be and says why when it refuses one. True when the window took it; the page then empties its field.
+    pub fn save_phone_password(self: &Rc<Self>, password: String) -> bool {
+        let enable = {
+            let state = self.phone_state.borrow();
+            if state.busy == phone::Busy::Changing || password.is_empty() {
+                return false;
+            }
+            !state.status.as_ref().is_some_and(|s| s.enabled)
+        };
+        self.phone_state.borrow_mut().error = None;
+        self.begin_phone_change("configure");
+        let (shell, source) = (Rc::clone(self), self.source.clone());
+        glib::spawn_future_local(async move {
+            // An error carries what was saved, if anything was: a refused password saved nothing, and a failed enable did not undo
+            // the password.
+            type Saved = (Option<phone::Status>, ClientError);
+            let result =
+                gtk::gio::spawn_blocking(move || -> Result<(phone::Status, bool), Saved> {
+                    match &source {
+                        Source::Live(client) => {
+                            let saved = client.phone_configure(&password).map_err(|e| (None, e))?;
+                            if enable {
+                                client
+                                    .phone_enabled(true)
+                                    .map(|status| (status, true))
+                                    .map_err(|e| (Some(saved), e))
+                            } else {
+                                Ok((saved, false))
+                            }
+                        }
+                        Source::Fixture(..) => {
+                            Err((None, ClientError::Unavailable(phone::copy::RECORDED.into())))
+                        }
+                    }
+                })
+                .await;
+            match result {
+                Ok(Ok((status, enabled))) => {
+                    if enabled {
+                        shell.phone_told(true);
+                    }
+                    shell.end_phone_change(|state| {
+                        state.status = Some(status);
+                        state.error = None;
+                        state.notice = Some(
+                            if enabled {
+                                phone::copy::SAVED_ENABLED
+                            } else {
+                                phone::copy::UPDATED
+                            }
+                            .to_string(),
+                        );
+                    });
+                }
+                failure => {
+                    // Never reflect an accidentally echoed password into the page.
+                    let (saved, why, about) = match failure {
+                        Ok(Err((saved, error))) => {
+                            // What the controller printed was scrubbed once, off this thread, before it got here.
+                            let about = matches!(error, ClientError::PasswordRefused(_));
+                            (saved, phone::words(&error), about)
+                        }
+                        _ => (None, phone::copy::CHANGE_STOPPED.into(), false),
+                    };
+                    shell.end_phone_change(|state| {
+                        // Only a password Go refused is about the password field: not a deadline, a missing controller or a
+                        // worker that stopped.
+                        state.error_about_password = about;
+                        if saved.is_some() {
+                            state.status = saved;
+                        }
+                        state.error = Some(why);
+                    });
+                }
+            }
+        });
+        true
+    }
+
+    fn update_phone(&self) {
+        let mut state = self.phone_state.borrow_mut();
+        state.settle_events();
+        self.phone.update(&state.view());
+    }
+
+    /// Reads what this session offers for the Permissions page: the desktop and its settings program now, the notification service
+    /// as the bus answers. A recorded session stays as recorded. The tray host is told by `set_tray_host`.
+    pub fn read_permissions(self: &Rc<Self>) {
+        self.permissions_reads.set(self.permissions_reads.get() + 1);
+        if self.permissions_recorded.get() || matches!(self.source, Source::Fixture(..)) {
+            self.update_permissions();
+            return;
+        }
+        {
+            let fresh = permissions::this_session();
+            let mut env = self.permissions_env.borrow_mut();
+            env.desktop = fresh.desktop;
+            env.settings = fresh.settings;
+        }
+        self.update_permissions();
+        let shell = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            let bus = shell.notifications_bus.borrow().clone();
+            let up = match bus {
+                Some(connection) => permissions::notifications_on(&connection).await,
+                None => permissions::notifications_available().await,
+            };
+            shell.permissions_env.borrow_mut().notifications = Some(up);
+            shell.update_permissions();
+        });
+    }
+
+    /// The tray host is there or gone: the Permissions page says what that means for closing the window.
+    pub fn set_tray_host(&self, up: bool) {
+        if !self.permissions_recorded.get() {
+            self.permissions_env.borrow_mut().tray = Some(up);
+            self.update_permissions();
+        }
+    }
+
+    fn update_permissions(&self) {
+        self.permissions.update(&self.permissions_env.borrow());
+    }
+
+    fn permissions_act(self: &Rc<Self>, action: permissions::Action) {
+        match action {
+            permissions::Action::OpenNotificationSettings => {
+                let desktop = self.permissions_env.borrow().desktop;
+                let opened = (*self.settings_opener.borrow())(desktop);
+                if let Err(why) = opened {
+                    self.toast(&words::fill(permissions::copy::OPEN_FAILED, &[why]));
+                }
+            }
+            permissions::Action::OpenExtensionPage => {
+                self.desktop(Request::OpenUri(permissions::copy::EXTENSION_URL.into()))
+            }
+        }
+    }
+
     /// Reads this build's version and number, as the page opens: Go's `update-check --installed`, no network. One operation at a
     /// time, as the Mac's `refreshInstalled` is.
     pub fn read_updates(self: &Rc<Self>) {
@@ -2868,6 +3322,67 @@ impl Shell {
     #[doc(hidden)]
     pub fn copy_announced(&self) -> Vec<String> {
         self.copy_announced.borrow().clone()
+    }
+
+    /// Shows a recorded answer of `agent-remote status` instead of asking Go (a capture, a test).
+    pub fn set_phone_recording(&self, bytes: Vec<u8>) {
+        *self.phone_recording.borrow_mut() = Some(bytes);
+    }
+
+    /// Shows a recorded session instead of asking this one (a capture, a test).
+    pub fn set_permissions_recording(&self, env: permissions::Environment) {
+        *self.permissions_env.borrow_mut() = env;
+        self.permissions_recorded.set(true);
+        self.update_permissions();
+    }
+
+    /// Looks for the notification service on this bus instead of the session's, for the tests.
+    #[doc(hidden)]
+    pub fn set_notifications_bus(&self, connection: gio::DBusConnection) {
+        *self.notifications_bus.borrow_mut() = Some(connection);
+    }
+
+    /// Another way to open the desktop's notification settings, for the tests.
+    #[doc(hidden)]
+    pub fn set_settings_opener(
+        &self,
+        opener: Box<dyn Fn(permissions::Desktop) -> Result<(), String>>,
+    ) {
+        *self.settings_opener.borrow_mut() = opener;
+    }
+
+    #[doc(hidden)]
+    pub fn phone_page(&self) -> &Rc<Phone> {
+        &self.phone
+    }
+
+    /// The controller commands sent for phone access (`enable`, `disable`, `configure`), for the tests.
+    #[doc(hidden)]
+    pub fn phone_sent(&self) -> Vec<String> {
+        self.phone_sent.borrow().clone()
+    }
+
+    /// How many reads of phone access this window has started, for the tests.
+    #[doc(hidden)]
+    pub fn phone_reads(&self) -> u32 {
+        self.phone_reads.get()
+    }
+
+    /// Whether a read or a change of phone access is on its way, for the tests.
+    #[doc(hidden)]
+    pub fn phone_in_flight(&self) -> bool {
+        self.phone_reading.get() || self.phone_state.borrow().busy != phone::Busy::No
+    }
+
+    #[doc(hidden)]
+    pub fn permissions_page(&self) -> &Rc<Permissions> {
+        &self.permissions
+    }
+
+    /// How many times the Permissions page has been read, for the tests.
+    #[doc(hidden)]
+    pub fn permissions_reads(&self) -> u32 {
+        self.permissions_reads.get()
     }
 
     /// Shows a recorded answer instead of asking Go (a capture, a test).
@@ -3690,5 +4205,26 @@ fn failure_text(
     match result {
         Ok(Err(error)) => error.to_string(),
         _ => "The update checker stopped unexpectedly.".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The timers that hold their subject weakly run while it lives and end with it, so a closed window is not read for ever.
+    #[test]
+    fn a_poll_ticks_while_its_subject_lives_and_ends_with_it() {
+        let subject = Rc::new(std::cell::Cell::new(0_u32));
+        let weak = Rc::downgrade(&subject);
+        let tick = |s: &Rc<std::cell::Cell<u32>>| s.set(s.get() + 1);
+        assert_eq!(poll_step(&weak, tick), glib::ControlFlow::Continue);
+        assert_eq!(poll_step(&weak, tick), glib::ControlFlow::Continue);
+        assert_eq!(subject.get(), 2);
+        drop(subject);
+        assert_eq!(
+            poll_step(&weak, |_| panic!("a dead subject is not ticked")),
+            glib::ControlFlow::Break
+        );
     }
 }

@@ -59,7 +59,7 @@ cd "$root/internal/backend"
 xvfb dbus-run-session -- "$AGENT_QUEUE_TEST_BIN/backend.test" -test.v -test.timeout 5m \
   -test.run '^(TestLinuxAppExecutableIsTheCrateName|TestLinuxAppOwnsHolderRefusesAProcessOutsideThePackagedChain|TestLinuxAppOwnsHolderAcceptsTheRealChain|TestLinuxChainAcceptsTheRealApp|TestLinuxChainSurvivesAnUpgradeThatReplacedTheApp|TestKillingTheRealAppEndsEveryHelperWhileJobsKeepRunning)$'
 
-# Parity evidence (WP10): the Queue page and a job's detail, the System, Scheduling, General and Agents pages, light and dark, from the Mac's capture fixture shifted to
+# Parity evidence (WP10): the Queue page and a job's detail, the System, Scheduling, General, Agents, About and updates, Phone access and Permissions pages, light and dark, from the Mac's capture fixture shifted to
 # now. The wide size (the inspector beside the page) is the layout the Mac shows; the narrow one is the Linux overlay.
 # Only when a destination is named; CI uploads the PNGs.
 if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
@@ -123,6 +123,27 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     capture updates-untracked-build-wide 1400x800 "$appearance" --fixture "$linux_status" --updates "$fixtures/update-check-untracked-build-linux.json" --page "About and updates"
     capture updates-before-wide 1400x800 "$appearance" --fixture "$linux_status" --page "About and updates" --debug-placeholder yes
     capture updates-before-narrow 500x700 "$appearance" --fixture "$linux_status" --page "About and updates" --debug-placeholder yes
+  done
+  # The Phone access and Permissions row groups (WP10): Settings > Phone access from Go's own `agent-remote status` answers (recorded as
+  # `--phone`: the capture never touches the service, the firewall or a certificate), access on and serving with a host firewall to
+  # open, a password saved with access off, nothing set up, and the service not running; and Settings > Permissions for the sessions the
+  # page tells apart (`--permissions`: the capture never asks this machine's bus), stock GNOME with no tray, GNOME with the extension,
+  # no notification service, and KDE; light and dark, wide and narrow. The "before" is the placeholder the scaffold showed for each page.
+  for appearance in light dark; do
+    capture phone-ready-wide 1400x1200 "$appearance" --fixture "$linux_status" --phone "$fixtures/remote-status-ready-linux.json" --page "Phone access"
+    capture phone-ready-narrow 500x1200 "$appearance" --fixture "$linux_status" --phone "$fixtures/remote-status-ready-linux.json" --page "Phone access"
+    capture phone-saved-wide 1400x1200 "$appearance" --fixture "$linux_status" --phone "$fixtures/remote-status-saved-linux.json" --page "Phone access"
+    capture phone-off-wide 1400x1200 "$appearance" --fixture "$linux_status" --phone "$fixtures/remote-status-off-linux.json" --page "Phone access"
+    capture phone-attention-wide 1400x1200 "$appearance" --fixture "$linux_status" --phone "$fixtures/remote-status-attention-linux.json" --page "Phone access"
+    capture phone-before-wide 1400x800 "$appearance" --fixture "$linux_status" --page "Phone access" --debug-placeholder yes
+    capture phone-before-narrow 500x700 "$appearance" --fixture "$linux_status" --page "Phone access" --debug-placeholder yes
+    capture permissions-gnome-wide 1400x900 "$appearance" --fixture "$linux_status" --permissions gnome-no-tray --page Permissions
+    capture permissions-gnome-narrow 500x1100 "$appearance" --fixture "$linux_status" --permissions gnome-no-tray --page Permissions
+    capture permissions-gnome-tray-wide 1400x900 "$appearance" --fixture "$linux_status" --permissions gnome-tray --page Permissions
+    capture permissions-no-notifications-wide 1400x900 "$appearance" --fixture "$linux_status" --permissions gnome-no-notifications --page Permissions
+    capture permissions-kde-wide 1400x900 "$appearance" --fixture "$linux_status" --permissions kde --page Permissions
+    capture permissions-before-wide 1400x800 "$appearance" --fixture "$linux_status" --page Permissions --debug-placeholder yes
+    capture permissions-before-narrow 500x700 "$appearance" --fixture "$linux_status" --page Permissions --debug-placeholder yes
   done
   # The states the happy captures do not show: the advice hint beside the Parallel picker (the limit at 2, as the advice is
   # about), a refused headroom (text typed past Go's range, with Go's sentence), and a login item that is turned off elsewhere,

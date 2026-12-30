@@ -16,6 +16,8 @@ pub mod instance;
 pub mod model;
 pub mod notify;
 pub mod pages;
+pub mod permissions;
+pub mod phone;
 pub mod rows;
 pub mod scheduling;
 pub mod setup;

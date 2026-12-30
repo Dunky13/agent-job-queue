@@ -5,6 +5,7 @@
 
 use crate::agents::{self, Status};
 use crate::model::{ActionResult, Advice, Failure, Settings, Snapshot};
+use crate::phone;
 use crate::updates::{self, Report};
 use std::fmt;
 use std::io::{Read, Write};
@@ -30,6 +31,8 @@ pub enum ClientError {
     Failed(String),
     /// The controller answered with JSON this app does not understand.
     Contract(String),
+    /// Go refused the password itself (`"kind": "password"`), in its own words; the one failure that is about the password field.
+    PasswordRefused(String),
 }
 
 impl fmt::Display for ClientError {
@@ -42,7 +45,7 @@ impl fmt::Display for ClientError {
                 d.as_secs()
             ),
             Self::Overflow => f.write_str("The queue response exceeds the 2 MB display limit."),
-            Self::Failed(text) => f.write_str(text),
+            Self::Failed(text) | Self::PasswordRefused(text) => f.write_str(text),
             Self::Contract(why) => write!(
                 f,
                 "The queue answered with a response this app does not understand: {why}"
@@ -53,9 +56,17 @@ impl fmt::Display for ClientError {
 
 impl std::error::Error for ClientError {}
 
+/// The two controllers the app talks to (the Mac's `QueueClient.Controller`): both are installed side by side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Controller {
+    Heavy,
+    Remote,
+}
+
 /// One controller invocation and its policy.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Command {
+    pub controller: Controller,
     pub arguments: Vec<String>,
     pub input: Option<Vec<u8>>,
     pub timeout: Duration,
@@ -63,14 +74,62 @@ pub struct Command {
     pub structured_errors: bool,
 }
 
+/// What `{:?}` shows of a command: never its input, which can be a password.
+impl fmt::Debug for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Command")
+            .field("controller", &self.controller)
+            .field("arguments", &self.arguments)
+            .field(
+                "input",
+                &self.input.as_ref().map(|i| format!("<{} bytes>", i.len())),
+            )
+            .field("timeout", &self.timeout)
+            .field("structured_errors", &self.structured_errors)
+            .finish()
+    }
+}
+
 impl Command {
     fn new(arguments: &[&str], timeout_seconds: u64) -> Self {
         Self {
+            controller: Controller::Heavy,
             arguments: arguments.iter().map(|a| (*a).to_string()).collect(),
             input: None,
             timeout: Duration::from_secs(timeout_seconds),
             structured_errors: false,
         }
+    }
+
+    fn remote(arguments: &[&str], input: Option<Vec<u8>>, timeout_seconds: u64) -> Self {
+        Self {
+            controller: Controller::Remote,
+            input,
+            // `agent-remote` refuses as `{"error": ...}`; the person reads the sentence.
+            structured_errors: true,
+            ..Self::new(arguments, timeout_seconds)
+        }
+    }
+
+    /// Phone access as the service reports it: `agent-remote status --json`, a read of 8 seconds like the Mac's. With `check_firewall`
+    /// Go asks the host firewall again first (the page opening, Refresh); a poll never does, so it runs no firewall tool.
+    pub fn remote_status(check_firewall: bool) -> Self {
+        if check_firewall {
+            Self::remote(&["status", "--json", "--check-firewall"], None, 15)
+        } else {
+            Self::remote(&["status", "--json"], None, 8)
+        }
+    }
+
+    /// `agent-remote enable|disable`, answering with the status after the change. 125 seconds, as the Mac's: the controller's own
+    /// deadline is 120.
+    pub fn remote_enabled(enabled: bool) -> Self {
+        Self::remote(&[if enabled { "enable" } else { "disable" }], None, 125)
+    }
+
+    /// `agent-remote configure`, with the password as JSON on a private pipe: never an argument, a variable or a file.
+    pub fn remote_configure(input: Vec<u8>) -> Self {
+        Self::remote(&["configure"], Some(input), 125)
     }
 
     /// A snapshot read: 8 seconds.
@@ -230,9 +289,27 @@ impl Client {
                 "Controller input exceeds the private-pipe limit.".into(),
             ));
         }
-        let mut child = Process::new(&self.executable)
+        let executable = match command.controller {
+            Controller::Heavy => self.executable.clone(),
+            // `agent-remote` is installed beside `agent-heavy`, and a test stand-in sits beside the stand-in it replaces.
+            Controller::Remote => self.executable.with_file_name("agent-remote"),
+        };
+        let mut process = Process::new(&executable);
+        process
             .args(&command.arguments)
-            .envs(env.iter().map(|(k, v)| (k, v)))
+            .envs(env.iter().map(|(k, v)| (k, v)));
+        if command.controller == Controller::Remote && !cfg!(debug_assertions) {
+            // A release build never lets a variable of the session send phone access to a test mode's directories: every
+            // `AGENT_REMOTE_` variable and the installer's test signal go, by prefix, so no list here can drift from Go's. (Go also
+            // refuses test mode in a published build.)
+            for (name, _) in std::env::vars_os() {
+                let name = name.to_string_lossy();
+                if name.starts_with("AGENT_REMOTE_") || name == "AGENT_QUEUE_INSTALL_TEST_MODE" {
+                    process.env_remove(&*name);
+                }
+            }
+        }
+        let mut child = process
             .stdin(if command.input.is_some() {
                 Stdio::piped()
             } else {
@@ -242,10 +319,7 @@ impl Client {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| {
-                ClientError::Unavailable(format!(
-                    "Could not start {}: {e}",
-                    self.executable.display()
-                ))
+                ClientError::Unavailable(format!("Could not start {}: {e}", executable.display()))
             })?;
         if let (Some(input), Some(mut pipe)) = (command.input.clone(), child.stdin.take()) {
             // A writer thread keeps a child that never reads from blocking the deadline.
@@ -271,15 +345,26 @@ impl Client {
         if status.success() {
             return Ok(out);
         }
+        // Go's own sentence is shown as Go wrote it: Go never echoes what it was given (a Go test pins that), and replacing letters in
+        // it would garble the only feedback on a refused password. Raw output is not Go's: what a controller printed that is not its
+        // JSON never carries the password it was given, whole or in part, and is scrubbed before it is cut.
         if command.structured_errors
             && let Ok(failure) = serde_json::from_slice::<Failure>(&out)
         {
-            return Err(ClientError::Failed(failure.error));
+            return Err(if failure.kind.as_deref() == Some("password") {
+                ClientError::PasswordRefused(failure.error)
+            } else {
+                ClientError::Failed(failure.error)
+            });
         }
+        let secret = command
+            .input
+            .as_deref()
+            .and_then(phone::password_in)
+            .unwrap_or_default();
         let text = [out, err].concat();
-        let text = String::from_utf8_lossy(&text[..text.len().min(1_000)])
-            .trim()
-            .to_string();
+        let text = phone::redact(&String::from_utf8_lossy(&text), &secret);
+        let text: String = text.trim().chars().take(1_000).collect();
         Err(ClientError::Failed(if text.is_empty() {
             format!("Queue command failed ({status}).")
         } else {
@@ -333,6 +418,22 @@ impl Client {
     /// Installs or removes the queue's instructions for one agent, answering with the status after the change.
     pub fn agents_change(&self, action: &str, runner: &str) -> Result<Status, ClientError> {
         agents::parse(&self.run(&Command::agents_change(action, runner))?)
+    }
+
+    /// What Go says of phone access: whether it is on and serving, the address, the certificate and the host firewall.
+    pub fn phone_status(&self, check_firewall: bool) -> Result<phone::Status, ClientError> {
+        phone::parse(&self.run(&Command::remote_status(check_firewall))?)
+    }
+
+    /// Turns phone access on or off, answering with the status after the change.
+    pub fn phone_enabled(&self, enabled: bool) -> Result<phone::Status, ClientError> {
+        phone::parse(&self.run(&Command::remote_enabled(enabled))?)
+    }
+
+    /// Saves the password (and with it the address and the certificate, which Go makes), answering with the status after.
+    pub fn phone_configure(&self, password: &str) -> Result<phone::Status, ClientError> {
+        let input = phone::configuration(password);
+        phone::parse(&self.run(&Command::remote_configure(input))?)
     }
 
     /// What Go says of the installed build and, unless `installed_only`, of the newest one the signed feed names.

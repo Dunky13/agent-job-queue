@@ -535,12 +535,12 @@ impl Agents {
 }
 
 /// Text for a label that libadwaita reads as markup.
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     gtk::glib::markup_escape_text(text).into()
 }
 
 /// The switch a `AdwSwitchRow` draws (libadwaita has no accessor for it).
-fn find_switch(widget: &gtk::Widget) -> Option<gtk::Switch> {
+pub(crate) fn find_switch(widget: &gtk::Widget) -> Option<gtk::Switch> {
     if let Some(toggle) = widget.downcast_ref::<gtk::Switch>() {
         return Some(toggle.clone());
     }

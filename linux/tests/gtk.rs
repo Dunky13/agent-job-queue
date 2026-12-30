@@ -21,6 +21,10 @@ mod agents;
 mod background;
 #[path = "gtk/commands.rs"]
 mod commands;
+#[path = "gtk/permissions.rs"]
+mod permissions;
+#[path = "gtk/phone.rs"]
+mod phone;
 #[path = "gtk/scheduling.rs"]
 mod scheduling;
 #[path = "gtk/system.rs"]
@@ -370,6 +374,14 @@ fn main() {
     // each, and are taken back when a window or a tray host shows them; in window or tray mode nothing is sent.
     background::background_notifications(&app);
 
+    // 21. The Phone access row: Settings > Phone access, the Mac's flow of setting a password, turning access on, finding the address and
+    // the certificate, and turning it off, with Go's own answers and the host firewall's advice.
+    phone::phone_access(&app);
+
+    // 22. The Permissions row: Settings > Permissions, what this session offers (notifications, the tray host) and what closing the
+    // window then means.
+    permissions::permissions_page(&app);
+
     // Steps that count before and after assert their own span; this one is the whole run, so a warning in a step that does not
     // count (or between steps) fails too.
     assert_eq!(
@@ -379,7 +391,7 @@ fn main() {
         WARNED.lock().unwrap()
     );
 
-    println!("ok: 20 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    println!("ok: 22 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
 /// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,

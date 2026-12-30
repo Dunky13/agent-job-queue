@@ -42,7 +42,7 @@ const fixtureToolPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 const label = "io.went.agent-remote"
 const username = "agent"
 const defaultPort = 8743
-const remoteUsage = "Usage: agent-remote status [--json] | configure | enable | disable | serve | version --build"
+const remoteUsage = "Usage: agent-remote status [--json] [--check-firewall] | configure | enable | disable | serve | version --build"
 
 // Settings is the durable, backwards-compatible remote configuration. Passwords
 // use bcrypt hashes and are never accepted through command line arguments.
@@ -60,6 +60,24 @@ type remotePaths struct {
 	testing, installTesting                                                                 bool
 	state, config, plist, socket, pid, gatewayConfig, certificate, log, errorFile, children string
 	home, managedApp, managedCandidate                                                      string
+	// firewallFile keeps what the host firewall's advice was when access was enabled or last checked, so a status read runs no tool.
+	firewallFile string
+	// linuxApp is a packaged Linux install: the app supervises `agent-remote serve` as its child (ADR 0016 allows no user unit),
+	// so there is no launch registration to make or to take back. Never set in test mode.
+	linuxApp bool
+}
+
+// appStartsService is true where the app, not a launch registration, starts the service once enable has recorded the choice.
+func (p remotePaths) appStartsService() bool { return p.managedApp != "" || p.linuxApp }
+
+// refuseTestMode fails closed: a published Linux build never moves its state, settings and tools to a test mode's, whoever set the
+// variables that ask for it. Only the Linux build links `published` (scripts/build-linux.sh): the Mac's and Windows' release
+// `agent-remote` is still run in test mode by the release smoke tests, so they are not refused here.
+func refuseTestMode(p remotePaths, published bool) error {
+	if published && (p.testing || p.installTesting) {
+		return errors.New("Test mode is not available in a published Linux build")
+	}
+	return nil
 }
 
 func newPaths() (remotePaths, error) {
@@ -68,6 +86,9 @@ func newPaths() (remotePaths, error) {
 		return remotePaths{}, err
 	}
 	p := remotePaths{testing: os.Getenv("AGENT_REMOTE_TEST_MODE") == "1", installTesting: os.Getenv("AGENT_QUEUE_INSTALL_TEST_MODE") == "1", home: home}
+	if err := refuseTestMode(p, buildinfo.Published()); err != nil {
+		return remotePaths{}, err
+	}
 	stateDirectory, err := defaultStateDirectory(home)
 	if err != nil && !p.testing {
 		return remotePaths{}, err
@@ -101,8 +122,15 @@ func newPaths() (remotePaths, error) {
 	p.certificate = filepath.Join(p.state, "caddy/pki/authorities/local/root.crt")
 	p.log = filepath.Join(p.state, "service.log")
 	p.errorFile = filepath.Join(p.state, "error.json")
+	p.firewallFile = filepath.Join(p.state, "firewall.json")
 	p.children = filepath.Join(p.state, "children")
 	if !p.testing {
+		if runtime.GOOS == "linux" {
+			// The app owns the service. A Linux install has no managed app to complete and no installation record to read, so
+			// whatever file lies in the data directory is not consulted.
+			p.linuxApp = true
+			return p, nil
+		}
 		installed, err := appservices.Load(home)
 		if err != nil {
 			return remotePaths{}, fmt.Errorf("Cannot read managed phone service ownership: %w", err)
@@ -279,7 +307,8 @@ type controller struct {
 	newCommand       func(context.Context, string, ...string) *exec.Cmd
 	installMigration bool
 	firewall         firewallControl
-	release          context.CancelFunc // ends a deadline extended for a prompt
+	firewallProbe    func(*Settings) firewallFacts // what the host firewall is; tests replace it
+	release          context.CancelFunc            // ends a deadline extended for a prompt
 	lanCategory      networkCategory
 	now              func() time.Time // nil is the clock; tests set it
 }
@@ -291,6 +320,7 @@ func newController(p remotePaths, ctx context.Context) *controller {
 	c.serviceFn = c.serviceAction
 	c.reconcileFn = c.reconcileChildren
 	c.firewall = platformFirewall(ctx, p)
+	c.firewallProbe = c.hostFirewallFacts
 	return c
 }
 
@@ -617,7 +647,17 @@ func (c *controller) status() (map[string]any, error) {
 	if settings != nil && settings.AuthAdmission != nil {
 		admission = *settings.AuthAdmission
 	}
-	return map[string]any{"authAdmission": admission, "enabled": enabled, "configured": settings != nil, "running": running, "url": url, "port": port, "username": username, "certificatePath": cert, "error": errorValue}, nil
+	var firewall *firewallAdvice
+	if enabled {
+		firewall = c.storedFirewallAdvice(settings)
+	}
+	return statusDocument(admission, enabled, settings != nil, running, url, port, cert, errorValue, firewall), nil
+}
+
+// statusDocument is `agent-remote status --json`: the one place its shape is written, so a golden test pins what the shells read.
+// `firewall` is the host firewall's advice on Linux, where Go only says what the owner of that firewall can do; null elsewhere.
+func statusDocument(admission AuthAdmissionSettings, enabled, configured, running bool, url string, port int, certificate string, failure any, firewall *firewallAdvice) map[string]any {
+	return map[string]any{"authAdmission": admission, "enabled": enabled, "configured": configured, "running": running, "url": url, "port": port, "username": username, "certificatePath": certificate, "error": failure, "firewall": firewall}
 }
 
 const remoteNotRunning = "Remote service is not running"
@@ -629,7 +669,7 @@ const managedEnableNotice = "Phone access is turned on. It starts when Agent Que
 // is not left thinking the command did nothing. Only the text of the existing
 // "error" field changes; the JSON shape does not.
 func (c *controller) explainManagedEnable(status map[string]any) {
-	if c.p.managedApp != "" && status["running"] == false && status["error"] == remoteNotRunning {
+	if c.p.appStartsService() && status["running"] == false && status["error"] == remoteNotRunning {
 		status["error"] = managedEnableNotice
 	}
 }
@@ -671,10 +711,10 @@ type preparedConfiguration struct {
 func prepareConfiguration(value map[string]json.RawMessage) (*preparedConfiguration, error) {
 	password, ok := text(value["password"])
 	if !ok || utf8.RuneCountInString(password) < 4 || !printable(password) {
-		return nil, errors.New("Use at least 4 characters. No special characters required.")
+		return nil, passwordRefusal("Use at least 4 characters. No special characters required.")
 	}
 	if len(password) > 72 {
-		return nil, errors.New("Password must be at most 72 UTF-8 bytes for bcrypt")
+		return nil, passwordRefusal("Password must be at most 72 UTF-8 bytes for bcrypt")
 	}
 	port := int64(defaultPort)
 	if value["port"] != nil {
@@ -747,8 +787,8 @@ func xmlText(value string) string {
 	return buffer.String()
 }
 func (c *controller) launchAgent() error {
-	if c.p.managedApp != "" {
-		return nil // The signed app owns its service definition.
+	if c.p.appStartsService() {
+		return nil // The app owns the service: it supervises it as its child.
 	}
 	if c.p.managedCandidate != "" {
 		return errors.New("Complete Agent Queue installation before enabling phone access")
@@ -780,6 +820,10 @@ func (c *controller) serviceAction(action string) error {
 	// Service Management or /bin/launchctl.
 	if c.p.installTesting {
 		return errors.New("Installer test mode cannot control phone access services")
+	}
+	if c.p.linuxApp {
+		// The app starts `agent-remote serve` after this command returns, and stopOwnedService ends it by its recorded process.
+		return nil
 	}
 	if c.p.managedApp != "" {
 		return c.managedServiceAction(action)
@@ -826,7 +870,7 @@ func (c *controller) serviceAction(action string) error {
 // this command exits, so there is nothing to wait for. An unmanaged install
 // starts its own LaunchAgent and confirms that it became ready.
 func (c *controller) waitsForServiceStart() bool {
-	return !c.p.testing && c.p.managedApp == ""
+	return !c.p.testing && !c.p.appStartsService()
 }
 
 func (c *controller) enable() error {
@@ -895,8 +939,8 @@ func (c *controller) enable() error {
 			return errors.New("Remote access was enabled but its service did not become ready")
 		}
 	}
-	if notice := c.hostFirewallNotice(settings); notice != "" && !c.p.testing {
-		fmt.Fprintln(os.Stderr, notice)
+	if advice := c.recordFirewallAdvice(settings); advice != nil && !c.p.testing {
+		fmt.Fprintln(os.Stderr, advice.text())
 	}
 	// Phone access is on, but the firewall rule does not cover this network.
 	switch c.lanCategory {
@@ -957,6 +1001,7 @@ func (c *controller) disable() error {
 	if err := c.stopOwnedService(); err != nil {
 		return err
 	}
+	_ = removeIfExists(c.p.firewallFile)
 	if c.firewall != nil {
 		if c.installMigration {
 			// An update never prompts and never erases a reason an earlier one recorded.
@@ -1803,7 +1848,7 @@ func runMain(arguments []string, inputReader io.Reader, prepare func(map[string]
 	valid := false
 	switch action {
 	case "status":
-		valid = len(arguments) == 1 || len(arguments) == 2 && arguments[1] == "--json"
+		valid = statusArguments(arguments[1:])
 	case "configure", "enable", "disable", "migrate", "serve":
 		valid = len(arguments) == 1
 	case "child":
@@ -1891,6 +1936,9 @@ func runMain(arguments []string, inputReader io.Reader, prepare func(map[string]
 		}
 		return 0
 	}
+	if action == "status" && slices.Contains(arguments, "--check-firewall") {
+		c.checkFirewall()
+	}
 	status, err := c.status()
 	if err != nil {
 		return printFailure(err)
@@ -1902,7 +1950,18 @@ func runMain(arguments []string, inputReader io.Reader, prepare func(map[string]
 	return 0
 }
 
+// passwordRefusal is Go's refusal of the password itself. It alone is printed with `"kind": "password"`, so a shell marks the
+// password field for it and for nothing else (a lock, a failed enable and a bad port are not about the password).
+type passwordRefusal string
+
+func (e passwordRefusal) Error() string { return string(e) }
+
 func printFailure(err error) int {
-	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"error": err.Error()})
+	failure := map[string]any{"error": err.Error()}
+	var refusal passwordRefusal
+	if errors.As(err, &refusal) {
+		failure["kind"] = "password"
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(failure)
 	return 125
 }

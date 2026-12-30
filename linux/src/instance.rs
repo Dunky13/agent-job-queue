@@ -47,6 +47,10 @@ pub struct Options {
     pub agents: Option<String>,
     /// The recorded answer of `update-check` the About and updates page shows (a capture, a test).
     pub updates: Option<String>,
+    /// The recorded answer of `agent-remote status` the Phone access page shows (a capture, a test).
+    pub phone: Option<String>,
+    /// The recorded session (`gnome-no-tray`, `kde`, ...) the Permissions page shows (a capture, a test).
+    pub permissions: Option<String>,
     pub typed: Option<String>,
     pub page: Option<Page>,
     pub appearance: Option<String>,
@@ -69,7 +73,7 @@ pub struct Options {
     pub shortcuts: bool,
 }
 
-pub const USAGE: &str = "Options: --background (no window at start), --setup (asks for the setup window; until it exists, the main window), --open-window (show the window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --agents FILE (the recorded answer of `agents status` the Agents page shows), --updates FILE (the recorded answer of `update-check`), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)";
+pub const USAGE: &str = "Options: --background (no window at start), --setup (asks for the setup window; until it exists, the main window), --open-window (show the window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --agents FILE (the recorded answer of `agents status` the Agents page shows), --updates FILE (the recorded answer of `update-check`), --phone FILE (the recorded answer of `agent-remote status` the Phone access page shows), --permissions NAME (the recorded session the Permissions page shows: gnome-no-tray, gnome-tray, gnome-no-notifications, kde or other-no-tray), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)";
 
 impl Options {
     /// Reads a launch's arguments (without the program name). An option this app does not know, or one with no value, is an
@@ -109,6 +113,8 @@ impl Options {
                 ("--login", Some(value)) => options.login = Some(value),
                 ("--agents", Some(value)) => options.agents = Some(value),
                 ("--updates", Some(value)) => options.updates = Some(value),
+                ("--phone", Some(value)) => options.phone = Some(value),
+                ("--permissions", Some(value)) => options.permissions = Some(value),
                 ("--typed-headroom", Some(value)) => options.typed = Some(value),
                 ("--page", Some(value)) => {
                     options.page = Some(Page::all().find(|page| page.title() == value).ok_or_else(
@@ -164,6 +170,8 @@ impl Options {
             || self.login.is_some()
             || self.agents.is_some()
             || self.updates.is_some()
+            || self.phone.is_some()
+            || self.permissions.is_some()
             || self.typed.is_some()
             || self.appearance.is_some()
             || self.screenshot.is_some()
@@ -317,6 +325,8 @@ mod tests {
             &["--login", "on"],
             &["--agents", "a.json"],
             &["--updates", "u.json"],
+            &["--phone", "p.json"],
+            &["--permissions", "kde"],
             &["--typed-headroom", "memory=5"],
             &["--appearance", "dark"],
             &["--select", "1"],
