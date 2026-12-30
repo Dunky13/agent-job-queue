@@ -22,7 +22,8 @@ func TestInstallerAsAStandardUser(t *testing.T) { standardUserInstaller(t, false
 
 // TestInstallerAsAStandardUserOverAnElevatedInstall is the same update and uninstall over the build-1 install that the
 // script's own elevated process made first: what an elevated run creates (its owner, its access lists, its integrity label)
-// must not stop a normal user's update, and Go's installation check must accept it.
+// must not stop a normal user's update, and Go's installation check must accept it before and after. Removing it is the
+// script's elevated process's to do: Inno refuses an uninstall without administrative privileges there.
 func TestInstallerAsAStandardUserOverAnElevatedInstall(t *testing.T) { standardUserInstaller(t, true) }
 
 func standardUserInstaller(t *testing.T, elevatedFirst bool) {
@@ -106,6 +107,12 @@ func standardUserInstaller(t *testing.T, elevatedFirst bool) {
 	preflight("after the update")
 	if images := oldImages(); len(images) != 2 {
 		t.Fatalf("the update left %d renamed images, want 2: %v", len(images), images)
+	}
+	if elevatedFirst {
+		// Inno records at install time that the uninstall needs administrative privileges, and the uninstaller refuses a process
+		// without them ("This installation can only be uninstalled by a user with administrative privileges", seen in CI), so
+		// the script removes this install from its own elevated process.
+		return
 	}
 	remover := filepath.Join(directory, "unins000.exe")
 	if code := run("standard-uninstall", remover); code != 0 {

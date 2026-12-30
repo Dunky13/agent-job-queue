@@ -148,7 +148,7 @@ try {
 }
 Write-Host 'A process without administrator rights installed, updated and uninstalled.'
 
-# --- 1b. The runner's own (elevated) install passes Go's check, and a standard user can update and remove it. ---------------
+# --- 1b. The runner's own (elevated) install passes Go's check, and a standard user can update it. ---------------
 # An elevated install leaves folders and files owned by Administrators (ADR 0015, owner decision of 2026-12-30). The check accepts
 # that owner, and what the elevated process created (access lists, integrity label) must not stop a normal user's update.
 Write-Host '=== standard user over an elevated install'
@@ -167,8 +167,10 @@ try {
   Pop-Location
   Remove-Item Env:AGENT_QUEUE_INSTALLER_1, Env:AGENT_QUEUE_INSTALLER_2, Env:AGENT_QUEUE_INSTALLER_LOGS, Env:AGENT_QUEUE_ELEVATED_INSTALL
 }
-Assert-That (-not (Test-Path (Join-Path $installDir 'unins000.exe'))) 'The standard user did not remove the elevated install.'
-Write-Host 'The elevated install passed the check; a process without administrator rights updated and removed it.'
+# Inno records that the uninstall of an elevated install needs administrative privileges, so this process removes it.
+Assert-That ((Build-Of $installDir) -eq '2') 'The standard user did not update the elevated install.'
+Uninstall $installDir (Join-Path $logs 'elevated-uninstall.log')
+Write-Host 'The elevated install passed the check; a process without administrator rights updated it, and it passed again.'
 
 # --- 2. An update over a running `agent-heavy run`. ------------------------------------------------------------------
 Write-Host '=== running job'
