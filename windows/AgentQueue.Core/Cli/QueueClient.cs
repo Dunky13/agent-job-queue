@@ -44,6 +44,23 @@ public sealed class QueueClient(string installDirectory, IProcessRunner? runner 
     public async Task<AgentIntegration> AgentsAsync(QueueCommand command, CancellationToken cancellation = default) =>
         AgentIntegration.Parse(await RunAsync(command, cancellation).ConfigureAwait(false));
 
+    /// <summary>
+    /// <c>agent-remote status|enable|disable|configure</c>: Go's phone-access status, read strictly. What the controller says that is not Go's own JSON never
+    /// carries the password (<see cref="PasswordRedaction"/>).
+    /// </summary>
+    public async Task<RemoteStatus> RemoteAsync(QueueCommand command, CancellationToken cancellation = default)
+    {
+        try
+        {
+            return RemoteStatus.Parse(await RunAsync(command, cancellation).ConfigureAwait(false));
+        }
+        catch (ContractException error) when (command.Secret is not null)
+        {
+            // A parser's message can name what it found, which for a controller that echoes its input is the password.
+            throw new ContractException(PasswordRedaction.Redact(error.Message, command.Secret));
+        }
+    }
+
     /// <summary>Runs an accepted change and returns the sentence Go wrote for it.</summary>
     public async Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation = default) =>
         StrictJson.Parse<ActionResult>(await RunAsync(command, cancellation).ConfigureAwait(false), "queue answer").Message;
@@ -52,10 +69,19 @@ public sealed class QueueClient(string installDirectory, IProcessRunner? runner 
     {
         if (command.DecodesStructuredErrors)
         {
-            try { return new ClientException(StrictJson.Parse<ControllerFailure>(result.Output, "controller error").Error); }
+            try
+            {
+                var failure = StrictJson.Parse<ControllerFailure>(result.Output, "controller error");
+                // Go's own sentence, as it wrote it: Go never echoes its input (a Go test pins it), and changing its letters would garble the only feedback on a
+                // refused password. Only its kind marks the password field, and only the one kind Go defines.
+                if (failure.Kind is null) return new ClientException(failure.Error);
+                if (failure.Kind == "password") return new ClientException(failure.Error) { AboutPassword = true };
+            }
             catch (ContractException) { /* fall through to the raw output, as the Swift client does */ }
         }
-        var text = result.Output.Length > 1_000 ? result.Output[..1_000] : result.Output;
+        // What is not Go's JSON is scrubbed of the password before it is cut, so a run of it cannot be split by the cut.
+        var scrubbed = command.Secret is null ? result.Output : PasswordRedaction.Redact(result.Output, command.Secret);
+        var text = scrubbed.Length > 1_000 ? scrubbed[..1_000] : scrubbed;
         text = text.Trim();
         return new ClientException(text.Length == 0 ? $"Queue command failed ({result.ExitCode})." : text);
     }

@@ -209,6 +209,7 @@
     "connect": "Connect from your phone",
     "noAddress": "The phone address appears after setup.",
     "copyAddress": "Copy address",
+    "copied": "Copied",
     "open": "Open",
     "steps": [
       ["Transfer the certificate to your phone", "Send public root.crt to Android over USB or your preferred file transfer, or to iPhone with AirDrop or Files. Use Share certificate or Show in Finder below."],

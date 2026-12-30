@@ -205,14 +205,15 @@ func enterInstallerTestMode(t *testing.T, c *controller) {
 	}
 	t.Setenv("AGENT_QUEUE_INSTALL_TEST_MODE", "1")
 	p, err := newPaths()
-	// A Linux install has no managed app and never reads the installation record (the app owns the service): there the fixture's
+	// A Linux or Windows install has no managed app and never reads the installation record (the app owns the service): there the fixture's
 	// app is not the owner, and the guards under test are the same ones, which refuse before any service is reached.
 	wantApp := app
-	if runtime.GOOS == "linux" {
+	appOwned := runtime.GOOS == "linux" || runtime.GOOS == "windows"
+	if appOwned {
 		wantApp = ""
 	}
-	if err != nil || p.testing || !p.installTesting || p.managedApp != wantApp || p.linuxApp != (runtime.GOOS == "linux") {
-		t.Fatal("fixture does not resolve like the installer's helper", err, p.testing, p.installTesting, p.managedApp, p.linuxApp)
+	if err != nil || p.testing || !p.installTesting || p.managedApp != wantApp || p.appOwned != appOwned {
+		t.Fatal("fixture does not resolve like the installer's helper", err, p.testing, p.installTesting, p.managedApp, p.appOwned)
 	}
 	c.p = p
 }

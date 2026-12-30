@@ -1,0 +1,22 @@
+{
+  "authAdmission": {
+    "max_concurrent": 2,
+    "requests_per_second": 4,
+    "burst": 64,
+    "max_peers": 1024,
+    "peer_ttl_seconds": 600
+  },
+  "certificatePath": "C:\\Users\\queue-account\\AppData\\Local\\agent-heavy\\state\\remote\\caddy\\pki\\authorities\\local\\root.crt",
+  "configured": true,
+  "enabled": true,
+  "error": "Phone access needs a Private network, but this computer's network is Public, so Windows Firewall will not let phones in. In Settings, Network \u0026 internet, open the network's properties, set its network profile to Private, then turn phone access on again",
+  "firewall": null,
+  "firewallRule": {
+    "state": "allowed",
+    "message": "Windows Firewall lets phones on your private network reach port 8443."
+  },
+  "port": 8443,
+  "running": true,
+  "url": "https://192.168.1.20:8443/",
+  "username": "agent"
+}

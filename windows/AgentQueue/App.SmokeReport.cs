@@ -14,8 +14,8 @@ public partial class App
 {
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, revisited, elapsedStarted;
-    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof;
-    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted;
+    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof, phoneProof, permissionsProof;
+    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted, phoneStarted, permissionsStarted;
 
     private void ShowRecordedStartup(string state)
     {
@@ -98,6 +98,10 @@ public partial class App
             if (options.ProveGeneral && !RunPageProof(window.ProveGeneralAsync, ref generalStarted, generalProof, proof => generalProof = proof)) return;
             if (options.Page == "agents" && !window.AgentsRead) return;
             if (options.ProveAgents && !RunPageProof(window.ProveAgentsAsync, ref agentsStarted, agentsProof, proof => agentsProof = proof)) return;
+            if (options.Page == "phoneAccess" && !window.PhoneRead) return;
+            if (options.ProvePhone && !RunPageProof(window.ProvePhoneAsync, ref phoneStarted, phoneProof, proof => phoneProof = proof)) return;
+            if (options.Page == "permissions" && !window.PermissionsRead) return;
+            if (options.ProvePermissions && !RunPageProof(window.ProvePermissionsAsync, ref permissionsStarted, permissionsProof, proof => permissionsProof = proof)) return;
             if (options.AwaitStartup && supervisor is not { Startup: Startup.Ready or Startup.Failed }) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
@@ -139,6 +143,11 @@ public partial class App
                 ["generalProof"] = generalProof,
                 ["agents"] = window.AgentsShown(),
                 ["agentsProof"] = agentsProof,
+                ["phone"] = window.PhoneShown(),
+                ["phoneProof"] = phoneProof,
+                ["phoneListening"] = window.PhoneListening,
+                ["permissions"] = window.PermissionsShown(),
+                ["permissionsProof"] = permissionsProof,
                 ["queueNotes"] = window.QueueNotes(),
                 ["queueMeters"] = window.QueueMeters(),
                 ["queueHint"] = window.QueueHint(),
