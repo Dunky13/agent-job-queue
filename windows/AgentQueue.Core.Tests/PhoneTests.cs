@@ -444,7 +444,7 @@ public sealed class PhoneTests : IDisposable
     {
         Assert.Equal("Agent Queue asks for no permissions itself", PermissionsWords.Title);
         using var copy = JsonDocument.Parse(Repository.Fixture("ui-copy.json"));
-        Assert.Equal(copy.RootElement.GetProperty("permissionsPage").GetProperty("title").GetString(), PermissionsWords.Title);
+        Assert.Equal(PermissionsWords.Title, copy.RootElement.GetProperty("permissionsPage").GetProperty("title").GetString());
         // Nothing before an answer.
         Assert.Equal(new PermissionsWords.Row(PermissionsWords.Checking, Tone.Neutral, ""), PermissionsWords.Firewall(null, true, null));
         Assert.Equal(new PermissionsWords.Row(PermissionsWords.Checking, Tone.Neutral, ""), PermissionsWords.Notifications(null));
