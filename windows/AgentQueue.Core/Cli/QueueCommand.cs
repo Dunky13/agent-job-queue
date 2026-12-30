@@ -38,11 +38,56 @@ public sealed record QueueCommand
     /// <summary>The operator's Stop draining: it keeps the queue paused and answers with the sentence to show.</summary>
     public static QueueCommand UndrainKeepPaused { get; } = new() { Arguments = ["undrain", "--keep-paused", "--json"] };
     public static QueueCommand Resume { get; } = new() { Arguments = ["resume", "--json"] };
+    /// <summary>The password, for a command that carries one on its standard input: what no failure, log or error text may show.</summary>
+    public string? Secret { get; init; }
+
+    /// <summary>The phone-access status, a read of Go's own files (the page's poll).</summary>
     public static QueueCommand RemoteStatus { get; } = new()
     {
         Controller = Controller.Remote,
         Arguments = ["status", "--json"],
         Timeout = TimeSpan.FromSeconds(8),
+        DecodesStructuredErrors = true,
+    };
+
+    /// <summary>
+    /// The status after Go looked at Windows Firewall again, which runs PowerShell and is why it is not the poll: the page asks when it opens and on Refresh.
+    /// Go bounds that read at a minute, and the answer is not worth more than this.
+    /// </summary>
+    public static QueueCommand RemoteStatusChecked { get; } = new()
+    {
+        Controller = Controller.Remote,
+        Arguments = ["status", "--json", "--check-firewall"],
+        Timeout = TimeSpan.FromSeconds(75),
+        DecodesStructuredErrors = true,
+    };
+
+    // The Mac gives enable, disable and configure 125 seconds (Go's own lifecycle bound is 120). Turning phone access on or off asks Windows for
+    // administrator approval, whose time Go adds to its own deadline (firewallStep), so this adds the time Windows lets the prompt stay: it
+    // ends an unanswered prompt itself, and Go then reports the prompt declined. Cut short, the app would end the controller under the prompt.
+    private static readonly TimeSpan ChangeTimeout = TimeSpan.FromSeconds(125) + TimeSpan.FromMinutes(3);
+
+    /// <summary>Turns phone access on (Windows asks for administrator approval to allow the port, once) or off (and takes the rule back).</summary>
+    public static QueueCommand RemoteEnabled(bool enabled) => new()
+    {
+        Controller = Controller.Remote,
+        Arguments = [enabled ? "enable" : "disable"],
+        Timeout = ChangeTimeout,
+        DecodesStructuredErrors = true,
+    };
+
+    /// <summary>
+    /// Saves the password. It is JSON on the controller's private standard input, never an argument, a variable or a file (the Mac sends it the same way),
+    /// and <see cref="Secret"/> keeps it out of anything this client shows of the controller's output.
+    /// </summary>
+    public static QueueCommand RemoteConfigure(string password) => new()
+    {
+        Controller = Controller.Remote,
+        Arguments = ["configure"],
+        Input = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string> { ["password"] = password }),
+        Timeout = ChangeTimeout,
+        DecodesStructuredErrors = true,
+        Secret = password,
     };
 
     /// <summary>

@@ -3,7 +3,11 @@ using System.Text;
 
 namespace AgentQueue.Core.Cli;
 
-public sealed class ClientException(string message) : Exception(message);
+public sealed class ClientException(string message) : Exception(message)
+{
+    /// <summary>True only for <c>agent-remote configure</c>'s own refusal of the password (<c>"kind": "password"</c>): the one failure that is about the password field.</summary>
+    public bool AboutPassword { get; init; }
+}
 
 public sealed record ProcessResult(int ExitCode, string Output);
 
@@ -40,6 +44,13 @@ public sealed class ProcessRunner : IProcessRunner
             },
         };
         foreach (var argument in arguments) process.StartInfo.ArgumentList.Add(argument);
+        // The phone-access controller has test modes that move its state and settings, and are for the release checks run from a shell. This app never
+        // asks for one, so whatever its own environment carries for them is not handed on (the Linux app does the same).
+        if (string.Equals(Path.GetFileName(executable), "agent-remote.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var name in process.StartInfo.Environment.Keys.Where(k => k.StartsWith("AGENT_REMOTE_", StringComparison.OrdinalIgnoreCase) || string.Equals(k, "AGENT_QUEUE_INSTALL_TEST_MODE", StringComparison.OrdinalIgnoreCase)).ToList())
+                process.StartInfo.Environment.Remove(name);
+        }
         try
         {
             process.Start();

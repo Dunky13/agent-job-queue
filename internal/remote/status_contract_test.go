@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Dunky13/agent-job-queue/internal/backend"
 )
 
 var updateContract = flag.Bool("update", false, "rewrite the status fixtures the Linux shell tests parse")
@@ -416,5 +418,41 @@ func TestAnUnbelievableZoneKeepsUfwsAdvice(t *testing.T) {
 	}
 	if (firewallFacts{Port: 80, UFW: true}).advice() != nil {
 		t.Error("advice for a port that is not believable")
+	}
+}
+
+// The app's supervisor starts `agent-remote serve` when remote.json says access is on, which it reads itself every few seconds and is told of at once: what an
+// app-owned enable (Linux, Windows) leaves behind is exactly what it reads, and a disable takes it away.
+func TestAnAppOwnedEnableLeavesWhatTheSupervisorReads(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the controller's lock needs Unix tools here; the Windows supervisor's own test starts the phone service on the same command")
+	}
+	c := fixtureController(t)
+	c.p.appOwned = true
+	if err := writePrivate(c.p.config, testSettings()); err != nil {
+		t.Fatal(err)
+	}
+	enabled := func() any {
+		t.Helper()
+		settings, err := backend.ReadPrivate(c.p.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return settings["enabled"]
+	}
+	if enabled() != false {
+		t.Fatal("access starts off")
+	}
+	if err := c.enable(); err != nil {
+		t.Fatal(err)
+	}
+	if enabled() != true {
+		t.Fatal("enable did not leave what the supervisor reads to start the service")
+	}
+	if err := c.disable(); err != nil {
+		t.Fatal(err)
+	}
+	if enabled() != false {
+		t.Fatal("disable left access on for the supervisor")
 	}
 }
