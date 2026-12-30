@@ -183,6 +183,18 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            if let (Some(path), Source::Fixture(..)) = (&options.assist_prepared, &source) {
+                let read = |path: &str| {
+                    std::fs::read(path).unwrap_or_else(|error| {
+                        eprintln!("agent-queue: cannot read {path}: {error}");
+                        std::process::exit(1);
+                    })
+                };
+                let answer = options.assist_answer.as_deref().map(read);
+                let send = answer.is_some();
+                window.set_assist_recording(read(path), answer.unwrap_or_default());
+                window.open_assist_when_shown(send);
+            }
             if let (Some(path), Source::Fixture(..)) = (&options.updates, &source) {
                 match std::fs::read(path) {
                     Ok(bytes) => window.set_updates_recording(bytes),
