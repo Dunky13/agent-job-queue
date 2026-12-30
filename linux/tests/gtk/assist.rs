@@ -31,10 +31,11 @@ fn shown(widget: &gtk::Widget, out: &mut Vec<String>) {
     if !widget.is_visible() {
         return;
     }
+    // `text`, not `label`: what is drawn, not the markup a label was set from, so a harness's `<b>` showing as bold would show here.
     if let Some(label) = widget.downcast_ref::<gtk::Label>()
-        && !label.label().is_empty()
+        && !label.text().is_empty()
     {
-        out.push(label.label().to_string());
+        out.push(label.text().to_string());
     }
     let mut child = widget.first_child();
     while let Some(c) = child {
@@ -54,12 +55,6 @@ fn texts(assist: &agent_queue::assist_dialog::Assist) -> Vec<String> {
 
 fn has(texts: &[String], want: &str) -> bool {
     texts.iter().any(|t| t == want)
-}
-
-/// libadwaita 1.5 opens a dialog's sheet on the second frame after it is mapped (`map_tick_cb`), and a close asked for before that
-/// finds nothing open and does nothing: let those frames pass before any check closes the dialog.
-fn opened(shell: &Rc<Shell>) {
-    super::frames(&shell.window, 3);
 }
 
 fn wait(shell: &Rc<Shell>) {
@@ -164,13 +159,15 @@ fn window(app: &adw::Application, source: Source) -> Rc<Shell> {
     shell
 }
 
-/// The dialog says it closed once libadwaita has finished closing it, which can be a frame after `force_close` returns: wait for
-/// frames, within a bound, and say what state it was in when it never does.
+/// Closes the dialog and waits until it says it closed. libadwaita 1.5 opens a dialog's sheet only on the second frame after it is
+/// mapped, and a close asked for before that finds nothing open and does nothing; so the close is asked again each frame until it
+/// has happened, within a bound, and the failure says what state the dialog was in.
 fn closes(shell: &Rc<Shell>, assist: &agent_queue::assist_dialog::Assist) {
     for _ in 0..240 {
         if assist.is_closed() {
             return;
         }
+        assist.dialog.force_close();
         super::frames(&shell.window, 1);
     }
     panic!(
@@ -179,6 +176,56 @@ fn closes(shell: &Rc<Shell>, assist: &agent_queue::assist_dialog::Assist) {
         assist.phase(),
         assist.in_flight_steps()
     );
+}
+
+/// Waits for a file a stand-in writes while the window keeps answering events, and fails loudly if it never appears.
+fn await_file(path: &Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !path.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{} never appeared",
+            path.display()
+        );
+        glib::MainContext::default().iteration(false);
+        std::thread::yield_now();
+    }
+}
+
+/// Waits for the steps on their way to end (the harness, once killed, is reaped by then), failing loudly if they do not.
+fn ends(assist: &agent_queue::assist_dialog::Assist) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while assist.in_flight() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the harness did not end: phase {:?}",
+            assist.phase()
+        );
+        glib::MainContext::default().iteration(false);
+        std::thread::yield_now();
+    }
+    pump();
+}
+
+/// Whether the process is gone: not there, or dead and waiting to be reaped by a parent that is not this process.
+fn is_gone(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return true;
+    }
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit(')')
+            .next()
+            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+    })
+}
+
+fn pids(scratch: &Scratch, name: &str) -> Vec<i32> {
+    scratch
+        .lines(name)
+        .iter()
+        .map(|line| line.trim().parse().unwrap())
+        .collect()
 }
 
 pub fn assist(app: &adw::Application) {
@@ -227,7 +274,6 @@ fn recorded(app: &adw::Application) {
     );
 
     let assist = shell.open_assist().expect("the dialog opens");
-    opened(&shell);
     assert_eq!(assist.dialog.title(), copy::TITLE);
     wait(&shell);
     let before = texts(&assist);
@@ -316,7 +362,6 @@ fn recorded(app: &adw::Application) {
     assist.dialog.force_close();
     closes(&shell, &assist);
     let again = shell.open_assist().expect("opens again");
-    opened(&shell);
     wait(&shell);
     assert!(!has(&texts(&again), copy::SUGGESTIONS));
     again.dialog.force_close();
@@ -343,7 +388,6 @@ cat '{d}/answer'
     let shell = window(app, Source::Live(stand_in(&scratch, &harness)));
     assert!(shell.ask_agent_button().is_visible());
     let assist = shell.open_assist().expect("the dialog opens");
-    opened(&shell);
     wait(&shell);
     assert_eq!(scratch.lines("log"), ["assist prepare --json"]);
     assert!(
@@ -393,6 +437,25 @@ cat '{d}/answer'
     assert!(has(&texts(&assist), "Two groups look alike."));
     let applies = assist.apply_buttons();
     assert_eq!(applies.len(), 6);
+
+    // A key pressed for Send must not land on an Apply: the keyboard is on the answers' heading, nothing is the default, and Return
+    // and Space on what has focus apply nothing (ADR 0007: a suggestion applies by its own click).
+    let focus =
+        gtk::prelude::GtkWindowExt::focus(&shell.window).expect("the keyboard is somewhere");
+    assert_eq!(&focus, assist.answers_heading().upcast_ref::<gtk::Widget>());
+    assert!(assist.dialog.default_widget().is_none());
+    focus.activate();
+    assist.dialog.activate_default();
+    pump();
+    assert!(assist.confirmation_dialog().is_none());
+    assert!(
+        !scratch.lines("log").iter().any(|l| l.starts_with("limit")
+            || l.starts_with("profiles")
+            || l.starts_with("settings")),
+        "Return applied something: {:?}",
+        scratch.lines("log")
+    );
+    assert!(applies.iter().all(|a| a.is_sensitive()));
 
     // Limit: one operation, once.
     applies[3].emit_clicked();
@@ -484,43 +547,54 @@ cat '{d}/answer'
     shell.window.destroy();
 }
 
-/// Stop and Close end a harness that is working, and nothing shows a failure for it.
+/// Stop and Close end a harness that is working, and nothing shows a failure for it. The harness is a long sleep with a child of its
+/// own, so only the kill ends them: the checks are that those processes are really gone once the run has ended.
 fn stopping(app: &adw::Application) {
     let scratch = Scratch::new("assist-stop");
     let d = scratch.0.display();
-    let harness = scratch.script("harness", &format!("touch '{d}/running'\nexec sleep 60\n"));
+    let harness = scratch.script(
+        "harness",
+        &format!(
+            "echo $$ >> '{d}/leaders'\nsleep 3600 &\necho $! >> '{d}/children'\ntouch '{d}/running'\nwait\n"
+        ),
+    );
     let shell = window(app, Source::Live(stand_in(&scratch, &harness)));
     let assist = shell.open_assist().expect("the dialog opens");
-    opened(&shell);
     wait(&shell);
     assist.send.emit_clicked();
     assert_eq!(assist.phase(), Phase::Running);
     assert!(assist.stop.is_visible() && !assist.send.is_sensitive());
     assert!(has(&texts(&assist), &copy::waiting("Claude Code")));
     // The window answers events while the harness works: wait for it to start on the main loop itself.
-    while !scratch.0.join("running").exists() {
-        glib::MainContext::default().iteration(false);
-        std::thread::yield_now();
-    }
+    await_file(&scratch.0.join("running"));
     assist.stop.emit_clicked();
-    wait(&shell);
+    ends(&assist);
     assert_eq!(assist.phase(), Phase::Idle);
     let after = texts(&assist);
     assert!(
-        !has(&after, copy::SUGGESTIONS) && !has(&after, copy::STOPPED),
+        !has(&after, copy::SUGGESTIONS)
+            && !has(&after, copy::STOPPED)
+            && !after.iter().any(|t| t.starts_with("The harness")),
         "{after:?}"
     );
     assert!(assist.send.is_sensitive() && !assist.stop.is_visible());
+    let (leaders, children) = (pids(&scratch, "leaders"), pids(&scratch, "children"));
+    assert!(
+        is_gone(leaders[0]) && is_gone(children[0]),
+        "Stop left the harness or its child running"
+    );
 
     // Closing the dialog while it works stops it too.
     std::fs::remove_file(scratch.0.join("running")).unwrap();
     assist.send.emit_clicked();
-    while !scratch.0.join("running").exists() {
-        glib::MainContext::default().iteration(false);
-        std::thread::yield_now();
-    }
-    assist.dialog.force_close();
+    await_file(&scratch.0.join("running"));
     closes(&shell, &assist);
-    wait(&shell);
+    ends(&assist);
+    let (leaders, children) = (pids(&scratch, "leaders"), pids(&scratch, "children"));
+    assert_eq!((leaders.len(), children.len()), (2, 2));
+    assert!(
+        is_gone(leaders[1]) && is_gone(children[1]),
+        "Close left the harness or its child running"
+    );
     shell.window.destroy();
 }

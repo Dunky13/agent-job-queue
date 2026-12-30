@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
 use std::time::{Duration, Instant};
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -36,7 +37,7 @@ fn suggestion<'a>(answer: &'a assist::Answer, kind: &str) -> &'a assist::Suggest
     answer
         .suggestions
         .iter()
-        .find(|s| s.kind == kind)
+        .find(|s| s.kind.word() == kind)
         .unwrap_or_else(|| panic!("no {kind} suggestion"))
 }
 
@@ -62,7 +63,7 @@ fn go_s_prepared_report_parses_with_its_words_unchanged() {
 #[test]
 fn go_s_answer_parses_with_every_kind() {
     let a = answer();
-    let kinds: Vec<&str> = a.suggestions.iter().map(|s| s.kind.as_str()).collect();
+    let kinds: Vec<&str> = a.suggestions.iter().map(|s| s.kind.word()).collect();
     assert_eq!(
         kinds,
         [
@@ -168,9 +169,9 @@ fn an_id_the_report_did_not_hold_cannot_be_applied() {
     let a = parse_answer(a.to_string().as_bytes()).unwrap();
     for index in [0, 1] {
         let s = &a.suggestions[index];
-        assert!(p.effect(s).is_err(), "{}", s.kind);
-        assert!(p.commands(s, 1).is_err(), "{}", s.kind);
-        assert!(p.confirmation(s).is_none(), "{}", s.kind);
+        assert!(p.effect(s).is_err(), "{:?}", s.kind);
+        assert!(p.commands(s, 1).is_err(), "{:?}", s.kind);
+        assert!(p.confirmation(s).is_none(), "{:?}", s.kind);
     }
 }
 
@@ -384,11 +385,25 @@ impl Scripts {
     }
 }
 
+static SCRIPTS_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Removes the stand-ins when the test process exits (libtest has no teardown of its own).
+extern "C" fn remove_scripts() {
+    if let Some(dir) = SCRIPTS_DIR.get() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 fn scripts() -> &'static Scripts {
     static SCRIPTS: OnceLock<Scripts> = OnceLock::new();
     SCRIPTS.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("agent-queue-assist-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        SCRIPTS_DIR.set(dir.clone()).unwrap();
+        // SAFETY: `remove_scripts` is a plain `extern "C" fn` that only removes a directory.
+        unsafe {
+            libc::atexit(remove_scripts);
+        }
         let d = dir.to_string_lossy().into_owned();
         let all: &[(&str, String)] = &[
             // The harness: echoes its prompt, shows where it runs, what it was given, and how it was started.
@@ -404,8 +419,19 @@ fn scripts() -> &'static Scripts {
             ("flood", "head -c 1100000 /dev/zero".into()),
             ("hang", "sleep 60".into()),
             // A grandchild that holds the pipes open, in the harness's process group.
-            ("orphan", "sleep 60 &\nsleep 60".into()),
-            ("started", format!("touch '{d}/running'\nexec sleep 60")),
+            (
+                "orphan",
+                format!(
+                    "sleep 3600 &\necho $! > '{d}/orphan-grandchild'\necho $$ > '{d}/orphan-leader'\nsleep 3600"
+                ),
+            ),
+            // Running once `running` exists: the leader and a grandchild in its group have written their pids.
+            (
+                "started",
+                format!(
+                    "echo $$ > '{d}/stop-leader'\nsleep 3600 &\necho $! > '{d}/stop-grandchild'\ntouch '{d}/running'\nwait"
+                ),
+            ),
             (
                 "answer",
                 r#"printf '{"version":1,"summary":"ok","suggestions":[]}'"#.into(),
@@ -416,6 +442,13 @@ fn scripts() -> &'static Scripts {
                 "go-parse",
                 format!(
                     "[ \"$1 $2 $4\" = \"assist parse --json\" ] || exit 9\nls -l \"$3\" | cut -c1-10 > '{d}/answer-mode'\necho \"$3\" > '{d}/answer-path'\ncat \"$3\""
+                ),
+            ),
+            // Go's decoding that waits to be released, so a Stop can come while it runs.
+            (
+                "go-parse-held",
+                format!(
+                    "touch '{d}/parsing'\nwhile [ ! -f '{d}/proceed' ]; do :; done\ncat \"$3\""
                 ),
             ),
             // Go's learning changes: the revision after the change, and what it was given.
@@ -466,6 +499,40 @@ fn run_command(command: &[&str], prompt: &str, timeout: Duration) -> Result<Vec<
 
 fn environment() -> Vec<(String, String)> {
     vec![("PATH".to_string(), "/usr/bin:/bin".to_string())]
+}
+
+/// Waits for a file a stand-in writes, and fails loudly if it never does (instead of hanging the job).
+fn await_file(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "{} never appeared",
+            path.display()
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn pid_in(name: &str) -> i32 {
+    std::fs::read_to_string(scripts().dir.join(name))
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// Whether the process is gone: not there, or dead and waiting to be reaped by a parent that is not this process.
+fn is_gone(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return true;
+    }
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit(')')
+            .next()
+            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+    })
 }
 
 fn text(result: Result<Vec<u8>, Failure>) -> String {
@@ -595,26 +662,23 @@ fn more_than_a_mebibyte_stops_the_harness() {
 
 #[test]
 fn a_timeout_kills_the_whole_process_group() {
-    let started = Instant::now();
     let path = scripts().path("orphan");
-    let result = run_command(&[path.as_str()], "", Duration::from_secs(1));
+    // The deadline is the one thing a timeout test cannot do without; the stand-in writes its pids as its first commands.
+    let result = run_command(&[path.as_str()], "", Duration::from_secs(2));
     let Err(Failure::Message(message)) = result else {
         panic!("expected a timeout");
     };
     assert_eq!(
         message,
-        "The harness did not answer within 1 second and was stopped."
+        "The harness did not answer within 2 seconds and was stopped."
     );
-    // The grandchild held the pipes open; had it survived, the run would have waited out the grace for the pipes (5 s) at least.
-    assert!(
-        started.elapsed() < Duration::from_secs(4),
-        "{:?}",
-        started.elapsed()
-    );
+    // The grandchild held the pipes open and is in the harness's group: the kill took it too.
+    assert!(is_gone(pid_in("orphan-grandchild")), "the grandchild lives");
+    assert!(is_gone(pid_in("orphan-leader")), "the leader lives");
 }
 
 #[test]
-fn stop_kills_a_running_harness_and_refuses_one_not_yet_started() {
+fn stop_kills_a_running_harness_and_its_group_and_refuses_one_not_yet_started() {
     let path = scripts().path("started");
     let marker = scripts().dir.join("running");
     let _ = std::fs::remove_file(&marker);
@@ -625,14 +689,18 @@ fn stop_kills_a_running_harness_and_refuses_one_not_yet_started() {
     };
     let runner = {
         let stopper = stopper.clone();
-        std::thread::spawn(move || harness::run(&run, harness::TIMEOUT, &environment(), &stopper))
+        // The deadline is only a fail-safe: if the kill did not work the run ends at it, with its message and not as stopped.
+        std::thread::spawn(move || {
+            harness::run(&run, Duration::from_secs(120), &environment(), &stopper)
+        })
     };
-    // It is running once its first command has run; waiting on the file, not on the clock.
-    while !marker.exists() {
-        std::thread::yield_now();
-    }
+    // It is running once it has written its pids; waiting on the file, not on the clock.
+    await_file(&marker);
     stopper.stop();
     assert_eq!(runner.join().unwrap().unwrap_err(), Failure::Stopped);
+    // The flag alone would say Stopped: the processes must really be gone.
+    assert!(is_gone(pid_in("stop-leader")), "the harness lives");
+    assert!(is_gone(pid_in("stop-grandchild")), "its child lives");
     // A Stop that comes before the run refuses it.
     let again = Run {
         command: vec![scripts().path("echo")],
@@ -765,4 +833,56 @@ fn sizes_are_said_the_way_a_file_manager_says_them() {
     assert_eq!(assist::size(999), "999 bytes");
     assert_eq!(assist::size(12_345), "12.3 kB");
     assert_eq!(assist::size(1_500_000), "1.5 MB");
+}
+
+#[test]
+fn stop_while_go_decodes_the_answer_drops_it() {
+    let backend = go("go-parse-held");
+    let run = Run {
+        command: vec![scripts().path("answer")],
+        prompt: b"the report".to_vec(),
+    };
+    let marker = scripts().dir.join("parsing");
+    let _ = std::fs::remove_file(&marker);
+    let stopper = Stopper::default();
+    let asking = {
+        let stopper = stopper.clone();
+        std::thread::spawn(move || backend.ask(&run, harness::TIMEOUT, &stopper))
+    };
+    await_file(&marker);
+    stopper.stop();
+    std::fs::write(scripts().dir.join("proceed"), "").unwrap();
+    assert!(matches!(asking.join().unwrap(), Reply::Stopped));
+}
+
+#[test]
+fn a_kind_go_does_not_name_is_refused() {
+    let mut unknown = value("assist-result.json");
+    unknown["suggestions"][0]["kind"] = json!("rewrite");
+    assert!(parse_answer(unknown.to_string().as_bytes()).is_err());
+}
+
+#[test]
+fn a_nullable_field_go_always_writes_is_required() {
+    for path in [
+        &["machine", "brake"][..],
+        &["machine", "limit"],
+        &["groups", "g1", "cpuFloorCores"],
+        &["groups", "g1", "memoryFloorBytes"],
+    ] {
+        let mut missing = value("assist-prepared.json");
+        let (last, parents) = path.split_last().unwrap();
+        let mut at = &mut missing;
+        for key in parents {
+            at = &mut at[*key];
+        }
+        assert!(
+            at.as_object_mut().unwrap().remove(*last).is_some(),
+            "{path:?}"
+        );
+        assert!(
+            parse_prepared(missing.to_string().as_bytes()).is_err(),
+            "{path:?} may not be missing"
+        );
+    }
 }
