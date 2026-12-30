@@ -283,7 +283,7 @@ func TestNoPlatformSuggestsAnotherPlatformsTools(t *testing.T) {
 	for goos, command := range map[string]string{
 		"darwin":  "/opt/user/Library/Android/sdk/emulator/emulator",
 		"linux":   "/opt/user/Android/Sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64",
-		"windows": "C:/Users/user/AppData/Local/Android/Sdk/emulator/qemu/windows-x86_64/qemu-system-x86_64",
+		"windows": "C:/Android/Sdk/emulator/qemu/windows-x86_64/qemu-system-x86_64",
 	} {
 		hogs := groupOn(goos, []census.AppProcess{{PID: 1, UID: 501, RSSBytes: 2 * GiB, Command: command, Name: "qemu"}}, nil, 16*GiB)
 		if len(hogs) != 1 || hogs[0].Category != "simulators" || !strings.Contains(hogs[0].Suggestion, "adb emu kill") {
