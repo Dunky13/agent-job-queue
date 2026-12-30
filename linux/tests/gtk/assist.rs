@@ -56,6 +56,12 @@ fn has(texts: &[String], want: &str) -> bool {
     texts.iter().any(|t| t == want)
 }
 
+/// libadwaita 1.5 opens a dialog's sheet on the second frame after it is mapped (`map_tick_cb`), and a close asked for before that
+/// finds nothing open and does nothing: let those frames pass before any check closes the dialog.
+fn opened(shell: &Rc<Shell>) {
+    super::frames(&shell.window, 3);
+}
+
 fn wait(shell: &Rc<Shell>) {
     while shell.assist_in_flight() {
         glib::MainContext::default().iteration(true);
@@ -221,6 +227,7 @@ fn recorded(app: &adw::Application) {
     );
 
     let assist = shell.open_assist().expect("the dialog opens");
+    opened(&shell);
     assert_eq!(assist.dialog.title(), copy::TITLE);
     wait(&shell);
     let before = texts(&assist);
@@ -309,6 +316,7 @@ fn recorded(app: &adw::Application) {
     assist.dialog.force_close();
     closes(&shell, &assist);
     let again = shell.open_assist().expect("opens again");
+    opened(&shell);
     wait(&shell);
     assert!(!has(&texts(&again), copy::SUGGESTIONS));
     again.dialog.force_close();
@@ -335,6 +343,7 @@ cat '{d}/answer'
     let shell = window(app, Source::Live(stand_in(&scratch, &harness)));
     assert!(shell.ask_agent_button().is_visible());
     let assist = shell.open_assist().expect("the dialog opens");
+    opened(&shell);
     wait(&shell);
     assert_eq!(scratch.lines("log"), ["assist prepare --json"]);
     assert!(
@@ -482,6 +491,7 @@ fn stopping(app: &adw::Application) {
     let harness = scratch.script("harness", &format!("touch '{d}/running'\nexec sleep 60\n"));
     let shell = window(app, Source::Live(stand_in(&scratch, &harness)));
     let assist = shell.open_assist().expect("the dialog opens");
+    opened(&shell);
     wait(&shell);
     assist.send.emit_clicked();
     assert_eq!(assist.phase(), Phase::Running);
