@@ -248,8 +248,13 @@ func assistCommandOf(runner integrationRunner) ([]string, bool, error) {
 		}
 		directories := append([]string{filepath.Join(integrationHome(), ".local/bin")}, fixed...)
 		directories = append(directories, filepath.SplitList(os.Getenv("PATH"))...)
+		// On Windows a program's file carries its extension; a script shim (claude.cmd) is not the harness, which the app starts without a shell.
+		name := runner.ID
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
 		for _, directory := range directories {
-			candidate := filepath.Join(directory, runner.ID)
+			candidate := filepath.Join(directory, name)
 			if filepath.IsAbs(directory) && assistExecutable(candidate) {
 				return append([]string{candidate}, runner.assistPreset...), true, nil
 			}
@@ -271,7 +276,14 @@ func assistCommandOf(runner integrationRunner) ([]string, bool, error) {
 
 func assistExecutable(path string) bool {
 	info, e := os.Stat(path)
-	return e == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
+	if e != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	// Windows has no execute bit (its files report 0666): a program is a file named .exe, and the app starts only a program.
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Ext(path), ".exe")
+	}
+	return info.Mode().Perm()&0o111 != 0
 }
 
 // assistPrepare is what the app shows in the consent sheet before Send.

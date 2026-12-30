@@ -281,10 +281,23 @@ func validAssistCommand(argv []string) error {
 	if !filepath.IsAbs(executable) || executable != filepath.Clean(executable) || strings.HasSuffix(executable, "/") {
 		return errors.New("assistCommand must start with the absolute path of an executable; no shell runs it")
 	}
-	if slices.Contains(assistCommandShells, filepath.Base(executable)) {
+	if assistShell(executable) {
 		return errors.New("assistCommand must run the harness directly, not through a shell or launcher")
 	}
 	return nil
+}
+
+// assistShell reports whether the executable is a shell or launcher by its name (best effort, as assistCommandShells says). On Windows a program's name carries
+// its extension and is not case sensitive, and the shells are cmd and PowerShell as well.
+func assistShell(executable string) bool {
+	name := filepath.Base(executable)
+	if runtime.GOOS == "windows" {
+		name = strings.TrimSuffix(strings.ToLower(name), ".exe")
+		if slices.Contains([]string{"cmd", "powershell", "pwsh", "wsl"}, name) {
+			return true
+		}
+	}
+	return slices.Contains(assistCommandShells, name)
 }
 
 func integrationLookup(id string) (integrationRunner, error) {
