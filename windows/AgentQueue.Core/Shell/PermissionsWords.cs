@@ -37,12 +37,14 @@ public static class PermissionsWords
     /// <summary>The firewall row from Go's status: its word for the rule and Go's sentence. <paramref name="failure"/> is why the status could not be read, if it could not.</summary>
     public static Row Firewall(RemoteStatus? status, bool reading, string? failure)
     {
+        // Nothing is claimed while a read is on its way, whatever the page knew before it.
+        if (reading) return new(Checking, Tone.Neutral, "");
         if (status is null) return failure is null ? new(Checking, Tone.Neutral, "") : new(Unknown, Tone.Caution, failure);
         if (status.FirewallRule is not { } rule)
         {
             return !status.Configured
                 ? new("Not needed", Tone.Neutral, "Phone access is not set up, so Windows Firewall needs no rule.")
-                : reading ? new(Checking, Tone.Neutral, "") : new("Not checked", Tone.Neutral, "Windows Firewall has not been looked at yet. Refresh to look.");
+                : new("Not checked", Tone.Neutral, "Windows Firewall has not been looked at yet. Refresh to look.");
         }
         return (rule.State, status.Enabled) switch
         {
@@ -50,6 +52,7 @@ public static class PermissionsWords
             (FirewallRuleState.Allowed, false) => new("Rule remains", Tone.Caution, rule.Message),
             (FirewallRuleState.Missing, true) => new("Not allowed", Tone.Caution, rule.Message),
             (FirewallRuleState.Missing, false) => new("Not needed", Tone.Neutral, rule.Message),
+            (FirewallRuleState.Changed, _) => new("Changed", Tone.Caution, rule.Message),
             (FirewallRuleState.Blocked, _) => new("Blocked", Tone.Caution, rule.Message),
             _ => new(Unknown, Tone.Caution, rule.Message),
         };

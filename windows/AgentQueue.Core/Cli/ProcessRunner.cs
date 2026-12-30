@@ -26,6 +26,18 @@ public sealed class ProcessRunner : IProcessRunner
 {
     public const int MaxOutputBytes = 2_097_152;
 
+    /// <summary>
+    /// Takes every test-mode variable out of the environment handed to <c>agent-remote.exe</c>: all of <c>AGENT_REMOTE_*</c> and <c>AGENT_QUEUE_INSTALL_TEST_MODE</c>, which together are
+    /// what its controller reads to move its state, settings and tools. This app never asks for a test mode, so whatever its own environment carries for one is not passed on.
+    /// Any other program's environment is left alone. A function of the environment it is given, so a test needs no process-wide variable.
+    /// </summary>
+    public static void WithoutTestMode(IDictionary<string, string?> environment, string executable)
+    {
+        if (!string.Equals(Path.GetFileName(executable), "agent-remote.exe", StringComparison.OrdinalIgnoreCase)) return;
+        foreach (var name in environment.Keys.Where(k => k.StartsWith("AGENT_REMOTE_", StringComparison.OrdinalIgnoreCase) || string.Equals(k, "AGENT_QUEUE_INSTALL_TEST_MODE", StringComparison.OrdinalIgnoreCase)).ToList())
+            environment.Remove(name);
+    }
+
     public async Task<ProcessResult> RunAsync(string executable, IReadOnlyList<string> arguments, string? input, TimeSpan timeout, CancellationToken cancellation)
     {
         using var process = new Process
@@ -46,11 +58,7 @@ public sealed class ProcessRunner : IProcessRunner
         foreach (var argument in arguments) process.StartInfo.ArgumentList.Add(argument);
         // The phone-access controller has test modes that move its state and settings, and are for the release checks run from a shell. This app never
         // asks for one, so whatever its own environment carries for them is not handed on (the Linux app does the same).
-        if (string.Equals(Path.GetFileName(executable), "agent-remote.exe", StringComparison.OrdinalIgnoreCase))
-        {
-            foreach (var name in process.StartInfo.Environment.Keys.Where(k => k.StartsWith("AGENT_REMOTE_", StringComparison.OrdinalIgnoreCase) || string.Equals(k, "AGENT_QUEUE_INSTALL_TEST_MODE", StringComparison.OrdinalIgnoreCase)).ToList())
-                process.StartInfo.Environment.Remove(name);
-        }
+        WithoutTestMode(process.StartInfo.Environment, executable);
         try
         {
             process.Start();

@@ -93,6 +93,7 @@ public sealed class PhoneTests : IDisposable
         Assert.Equal("Remote service is not running", Recorded("attention").Error);
         Assert.Contains("Private", Recorded("public").Error, StringComparison.Ordinal);
         Assert.Equal(FirewallRuleState.Blocked, Recorded("blocked").FirewallRule!.State);
+        Assert.Equal(FirewallRuleState.Changed, Recorded("changed").FirewallRule!.State);
         Assert.Null(Recorded("unchecked").FirewallRule);
     }
 
@@ -123,6 +124,8 @@ public sealed class PhoneTests : IDisposable
         { "a Unix certificate", "{\"certificatePath\":\"/srv/root.crt\"}" },
         { "an empty error", "{\"error\":\"\"}" },
         { "a firewall with no commands", "{\"firewall\":{\"message\":\"m\",\"commands\":[]}}" },
+        { "Linux's firewall advice, which Windows never gets", "{\"firewall\":{\"message\":\"m\",\"commands\":[\"c\"]}}" },
+        { "a rule's state before a password is saved", "{\"configured\":false,\"enabled\":false,\"running\":false,\"url\":\"\"}" },
         { "an empty firewall rule sentence", "{\"firewallRule\":{\"state\":\"allowed\",\"message\":\"\"}}" },
     };
 
@@ -164,7 +167,7 @@ public sealed class PhoneTests : IDisposable
         await client.RemoteAsync(QueueCommand.RemoteStatusChecked);
         Assert.Equal(["status", "--json", "--check-firewall"], runner.Arguments);
         // The check runs PowerShell in Go, which has a minute: this waits for it and no more than the prompt-free read needs.
-        Assert.Equal(TimeSpan.FromSeconds(75), runner.Timeout);
+        Assert.Equal(TimeSpan.FromSeconds(QueueCommand.RemoteCheckSeconds), runner.Timeout);
     }
 
     [Fact]
@@ -176,9 +179,9 @@ public sealed class PhoneTests : IDisposable
         Assert.Null(runner.Input);
         await client.RemoteAsync(QueueCommand.RemoteEnabled(false));
         Assert.Equal(["disable"], runner.Arguments);
-        // The Mac gives 125 seconds. Go adds the time of the administrator prompt to its own deadline, so this must outlast it too, or the app ends
-        // the controller under the prompt.
-        Assert.True(runner.Timeout > TimeSpan.FromSeconds(125) + TimeSpan.FromMinutes(2.5), runner.Timeout.ToString());
+        // Go adds its whole firewall step to its own deadline; the app's limit is the sum, and a Go test ties the number to Go's constants.
+        Assert.Equal(TimeSpan.FromSeconds(QueueCommand.RemoteChangeSeconds), runner.Timeout);
+        Assert.True(runner.Timeout > TimeSpan.FromSeconds(125) + TimeSpan.FromMinutes(5), runner.Timeout.ToString());
     }
 
     [Fact]
@@ -260,39 +263,57 @@ public sealed class PhoneTests : IDisposable
     }
 
     [Fact]
-    public void RedactionIsLinear()
+    public void RedactionLooksUpOneWindowForEachPositionWhateverTheLengths()
     {
-        var password = new string('a', 72);
-        var text = string.Concat(Enumerable.Repeat("ab", 250_000));
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var scrubbed = PasswordRedaction.Redact(text + new string('a', 100), password);
-        // A hang guard, not a benchmark: quadratic work on this input would take minutes.
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), watch.Elapsed.ToString());
-        Assert.StartsWith("ab", scrubbed, StringComparison.Ordinal);
-        Assert.EndsWith(PasswordRedaction.Mark, scrubbed, StringComparison.Ordinal);
+        // Counted, not timed: quadratic work would look up more than one window per position, on any runner.
+        foreach (var (textLength, passwordLength) in new[] { (1_000, 4), (1_000, 72), (4_000, 72), (16_000, 72), (16_000, 8) })
+        {
+            var text = new string('a', textLength) + "b";
+            var scrubbed = PasswordRedaction.Redact(text, new string('a', passwordLength), out var lookups);
+            Assert.Equal(textLength + 1 - 3, lookups);
+            Assert.Equal(PasswordRedaction.Mark + "b", scrubbed);
+        }
+        // A password shorter than four is one window of its own length.
+        PasswordRedaction.Redact(new string('x', 100), "ab", out var shortLookups);
+        Assert.Equal(99, shortLookups);
     }
 
     [Fact]
-    public async Task TheRealRunnerHandsNoTestModeToAgentRemote()
+    public void TheRunnerHandsNoTestModeToAgentRemote()
+    {
+        string[] testMode = ["AGENT_REMOTE_TEST_MODE", "agent_remote_state", "AGENT_REMOTE_BIND", "AGENT_QUEUE_INSTALL_TEST_MODE"];
+        // The environment is a value handed in, not the process's: nothing here is shared with a test running beside it.
+        foreach (var executable in new[] { @"C:\Program Files\Agent Queue\agent-remote.exe", @"C:\x\AGENT-REMOTE.EXE" })
+        {
+            var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) { ["PATH"] = "x", ["AGENT_HEAVY_STATE"] = "y", ["AGENT_REMOTES"] = "z" };
+            foreach (var name in testMode) environment[name] = "1";
+            ProcessRunner.WithoutTestMode(environment, executable);
+            Assert.Equal(["AGENT_HEAVY_STATE", "AGENT_REMOTES", "PATH"], environment.Keys.Order(StringComparer.Ordinal).ToArray());
+        }
+        // Another program keeps its environment whole, whatever it holds.
+        var other = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) { ["AGENT_REMOTE_TEST_MODE"] = "1", ["AGENT_QUEUE_INSTALL_TEST_MODE"] = "1" };
+        ProcessRunner.WithoutTestMode(other, @"C:\x\agent-heavy.exe");
+        Assert.Equal(2, other.Count);
+    }
+
+    [Fact]
+    public void OnlyTheCertificateGoMakesForThisAccountIsShown()
     {
         if (!OperatingSystem.IsWindows()) return;
-        const string name = "AGENT_REMOTE_TEST_PROBE";
-        var cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
-        File.Copy(cmd, Path.Combine(directory, "agent-remote.exe"));
-        File.Copy(cmd, Path.Combine(directory, "other-tool.exe"));
-        Environment.SetEnvironmentVariable(name, "1");
-        try
+        const string local = @"C:\Users\someone\AppData\Local";
+        var good = local + @"\agent-heavy\state\remote\caddy\pki\authorities\local\root.crt";
+        Assert.True(CertificatePath.IsTheCertificate(good, local));
+        Assert.True(CertificatePath.IsTheCertificate(good.ToUpperInvariant(), local));
+        Assert.True(CertificatePath.IsTheCertificate(local + @"\agent-heavy\state\remote\..\remote\caddy\pki\authorities\local\root.crt", local));
+        foreach (var refused in new[]
         {
-            var runner = new ProcessRunner();
-            var remote = await runner.RunAsync(Path.Combine(directory, "agent-remote.exe"), ["/c", "set"], null, TimeSpan.FromSeconds(30), CancellationToken.None);
-            var other = await runner.RunAsync(Path.Combine(directory, "other-tool.exe"), ["/c", "set"], null, TimeSpan.FromSeconds(30), CancellationToken.None);
-            Assert.DoesNotContain(name, remote.Output, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains(name, other.Output, StringComparison.OrdinalIgnoreCase);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(name, null);
-        }
+            "", "root.crt", @"C:\Users\someone\root.crt", @"C:\Users\someone\AppData\Local\agent-heavy\state\remote\caddy\pki\authorities\local\other.crt",
+            @"D:\agent-heavy\state\remote\caddy\pki\authorities\local\root.crt", @"\\server\share\agent-heavy\state\remote\caddy\pki\authorities\local\root.crt",
+            "//server/share/root.crt", good + "\"", @"C:\Users\someone\AppData\Local\agent-heavy\state\remote\caddy\pki\authorities\local\..\root.crt",
+        })
+            Assert.False(CertificatePath.IsTheCertificate(refused, local), refused);
+        // A Local AppData that is itself a network path only ever matches itself, and is still refused by the UNC rule.
+        Assert.False(CertificatePath.IsTheCertificate(@"\\server\share\agent-heavy\state\remote\caddy\pki\authorities\local\root.crt", @"\\server\share"));
     }
 
     [Fact]
@@ -428,6 +449,7 @@ public sealed class PhoneTests : IDisposable
         Assert.False(PhoneWords.FirewallNeedsAttention(Recorded("ready")));
         Assert.False(PhoneWords.FirewallNeedsAttention(Recorded("unchecked")));
         Assert.True(PhoneWords.FirewallNeedsAttention(Recorded("blocked")));
+        Assert.True(PhoneWords.FirewallNeedsAttention(Recorded("changed")));
         Assert.True(PhoneWords.FirewallNeedsAttention(RemoteStatus.Parse(Edited(root => root["firewallRule"]!["state"] = "missing"))));
         Assert.True(PhoneWords.FirewallNeedsAttention(RemoteStatus.Parse(Edited(root => root["firewallRule"]!["state"] = "unreadable"))));
     }
@@ -461,6 +483,10 @@ public sealed class PhoneTests : IDisposable
         Assert.Equal("Not needed", PermissionsWords.Firewall(Recorded("off"), false, null).Word);
         Assert.Equal("Not checked", PermissionsWords.Firewall(Recorded("unchecked"), false, null).Word);
         Assert.Equal(PermissionsWords.Checking, PermissionsWords.Firewall(Recorded("unchecked"), true, null).Word);
+        // A read on its way claims nothing, whatever was known before it: the old word is not shown while the new one is awaited.
+        Assert.Equal(new PermissionsWords.Row(PermissionsWords.Checking, Tone.Neutral, ""), PermissionsWords.Firewall(Recorded("ready"), true, null));
+        Assert.Equal("Changed", PermissionsWords.Firewall(Recorded("changed"), false, null).Word);
+        Assert.Equal(Tone.Caution, PermissionsWords.Firewall(Recorded("changed"), false, null).Tone);
         var leftover = RemoteStatus.Parse(Edited(root => { root["enabled"] = false; root["running"] = false; }));
         Assert.Equal(("Rule remains", Tone.Caution), (PermissionsWords.Firewall(leftover, false, null).Word, PermissionsWords.Firewall(leftover, false, null).Tone));
         var absent = RemoteStatus.Parse(Edited(root => root["firewallRule"]!["state"] = "missing"));

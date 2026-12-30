@@ -18,15 +18,15 @@ public sealed class AuthAdmission
     [JsonPropertyName("peer_ttl_seconds")] public required int PeerTtlSeconds { get; init; }
 }
 
-/// <summary>A host firewall that will probably block the phone, and what its owner can run. Go says it on Linux only; it is null here, and declared so a Windows answer that has one is still read.</summary>
+/// <summary>A host firewall that will probably block the phone, and what its owner can run. Go says it on Linux only and never on Windows: it is declared for the shape, and an answer that has one is refused.</summary>
 public sealed class FirewallAdvice
 {
     public required string Message { get; init; }
     public required List<string> Commands { get; init; }
 }
 
-/// <summary>Whether Windows Firewall has the rule phone access needs: allowed, missing, blocked by something else in the firewall, or not readable.</summary>
-public enum FirewallRuleState { Allowed, Missing, Blocked, Unreadable }
+/// <summary>Whether Windows Firewall has the rule phone access needs: allowed, missing, changed (ours by name but not as made), blocked by something else in the firewall, or not readable.</summary>
+public enum FirewallRuleState { Allowed, Missing, Changed, Blocked, Unreadable }
 
 /// <summary>The rule as Go last looked at it for the port in use, with the sentence Go wrote for it.</summary>
 public sealed class FirewallRuleStatus
@@ -83,8 +83,9 @@ public sealed class RemoteStatus
             && Plain(Username, 64)
             && (CertificatePath.Length == 0 || (Plain(CertificatePath, 4096) && DrivePath(CertificatePath)))
             && (Error is null || Plain(Error, 4000))
-            && (Firewall is null || (Plain(Firewall.Message, 400) && Firewall.Commands.Count is >= 1 and <= 4 && Firewall.Commands.All(c => Plain(c, 400))))
-            && (FirewallRule is null || Plain(FirewallRule.Message, 400));
+            // Go's Windows never sends Linux's advice, and has nothing to say about a rule before a password is saved.
+            && Firewall is null
+            && (FirewallRule is null || (Configured && Plain(FirewallRule.Message, 400)));
     }
 
     // A full path on a drive (what Go gives a Windows account: its Known Folder), never a relative one or another scheme.

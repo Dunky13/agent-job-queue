@@ -17,8 +17,7 @@ internal interface IDesktop
     void OpenStartupApps();
 
     /// <summary>
-    /// Shows the phone-access certificate in File Explorer with the file selected, as the Mac's Show in Finder does. Only the certificate Go names: a path that
-    /// is not a full path to a file called <c>root.crt</c> that is there is refused.
+    /// Shows the phone-access certificate in File Explorer with the file selected, as the Mac's Show in Finder does. Only the certificate Go makes for this account, in its place (<see cref="AgentQueue.Core.Shell.CertificatePath"/>); any other path is refused.
     /// </summary>
     void Reveal(string path);
 
@@ -47,8 +46,10 @@ internal sealed class ShellDesktop : IDesktop
 
     public void Reveal(string path)
     {
-        if (!Path.IsPathFullyQualified(path) || path.Contains('"') || !string.Equals(Path.GetFileName(path), "root.crt", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException($"{Path.GetFileName(path)} is not the phone-access certificate.");
+        // Only the certificate Go makes for this account, in its place, on a disk of this computer: not another file called root.crt, a network path, or a mapped network drive.
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!AgentQueue.Core.Shell.CertificatePath.IsTheCertificate(path, local) || new DriveInfo(Path.GetPathRoot(path)!).DriveType == DriveType.Network)
+            throw new InvalidOperationException($"{Path.GetFileName(path)} is not this account's phone-access certificate.");
         if (!File.Exists(path)) throw new FileNotFoundException($"{path} is not there.", path);
         // explorer.exe from the Windows directory, never found through the search path; /select, names the file to highlight in its folder.
         var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");

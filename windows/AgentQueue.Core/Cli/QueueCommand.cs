@@ -60,27 +60,28 @@ public sealed record QueueCommand
 
     /// <summary>
     /// The status after Go looked at Windows Firewall again, which runs PowerShell and is why it is not the poll: the page asks when it opens and on Refresh.
-    /// Go bounds that read at a minute, and the answer is not worth more than this.
+    /// Go bounds that read at a minute (<c>appservices.FirewallReadTimeout</c>); this is that and a margin.
     /// </summary>
     public static QueueCommand RemoteStatusChecked { get; } = new()
     {
         Controller = Controller.Remote,
         Arguments = ["status", "--json", "--check-firewall"],
-        Timeout = TimeSpan.FromSeconds(75),
+        Timeout = TimeSpan.FromSeconds(RemoteCheckSeconds),
         DecodesStructuredErrors = true,
     };
 
-    // The Mac gives enable, disable and configure 125 seconds (Go's own lifecycle bound is 120). Turning phone access on or off asks Windows for
-    // administrator approval, whose time Go adds to its own deadline (firewallStep), so this adds the time Windows lets the prompt stay: it
-    // ends an unanswered prompt itself, and Go then reports the prompt declined. Cut short, the app would end the controller under the prompt.
-    private static readonly TimeSpan ChangeTimeout = TimeSpan.FromSeconds(125) + TimeSpan.FromMinutes(3);
+    // The Mac gives enable, disable and configure 125 seconds. On Windows Go adds the whole firewall step to its own deadline (firewallStep): a read of the
+    // rule, the administrator prompt, the elevated run and a read after it. This is Go's lifecycle (120 s) plus those (a minute for each read, two minutes for the
+    // run) plus three minutes the app lets the person take over the prompt (the app's own limit, not a Windows number) and a margin for starting the process.
+    // internal/appservices/deadlines.go has the same sum (RemoteChangeTimeout, RemoteCheckTimeout) and a Go test fails when these two numbers drift from it.
+    public const int RemoteChangeSeconds = 550, RemoteCheckSeconds = 75;
 
     /// <summary>Turns phone access on (Windows asks for administrator approval to allow the port, once) or off (and takes the rule back).</summary>
     public static QueueCommand RemoteEnabled(bool enabled) => new()
     {
         Controller = Controller.Remote,
         Arguments = [enabled ? "enable" : "disable"],
-        Timeout = ChangeTimeout,
+        Timeout = TimeSpan.FromSeconds(RemoteChangeSeconds),
         DecodesStructuredErrors = true,
     };
 
@@ -93,7 +94,7 @@ public sealed record QueueCommand
         Controller = Controller.Remote,
         Arguments = ["configure"],
         Input = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string> { ["password"] = password }),
-        Timeout = ChangeTimeout,
+        Timeout = TimeSpan.FromSeconds(RemoteChangeSeconds),
         DecodesStructuredErrors = true,
         Secret = password,
     };

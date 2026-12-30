@@ -13,8 +13,12 @@ public static class PasswordRedaction
     private const int Run = 4;
     public const string Mark = "[redacted]";
 
-    public static string Redact(string text, string password)
+    public static string Redact(string text, string password) => Redact(text, password, out _);
+
+    /// <summary>As above, and says how many windows of the text were looked up in the password's set: one for each position, however long either is (the tests hold the cost to that).</summary>
+    public static string Redact(string text, string password, out long windowLookups)
     {
+        windowLookups = 0;
         var secret = password.EnumerateRunes().ToArray();
         if (secret.Length == 0 || text.Length == 0) return text;
         var characters = text.EnumerateRunes().ToArray();
@@ -25,6 +29,7 @@ public static class PasswordRedaction
         var covered = new bool[characters.Length];
         for (var start = 0; start + width <= characters.Length; start++)
         {
+            windowLookups++;
             if (!windows.Contains(Window(characters, start, width))) continue;
             for (var i = start; i < start + width; i++) covered[i] = true;
         }

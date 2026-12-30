@@ -84,6 +84,8 @@ internal sealed partial class PermissionsPage : UserControl
     {
         if (reading) return;
         reading = true;
+        // Both rows say Checking… until their answers are in, as they did when the page opened.
+        notifications = null;
         Render();
         // Windows' own answer is read off the window's thread; Go's is the status with the firewall looked at again.
         var asked = Task.Run(backend.ReadNotifications);
