@@ -127,8 +127,8 @@ func TestWindowsInstallLocationIsTheInstallersOwn(t *testing.T) {
 			t.Errorf("%s: %v, want ok = %v", name, err, test.ok)
 		}
 	}
-	if err := installValidateAppPath("", f.app); err == nil {
-		t.Error("with no profile, the location was accepted")
+	if err := installValidateAppPath("", f.app); err == nil || !strings.Contains(err.Error(), "profile folder cannot be found") {
+		t.Errorf("with no profile: %v", err)
 	}
 	// Folders are compared the way the file system does, and only as whole names.
 	for _, test := range []struct {
@@ -414,38 +414,47 @@ func TestWindowsInstallDirectorySwappedForAJunction(t *testing.T) {
 }
 
 // The last directory is empty, so a second handle can turn it into a junction after it was checked. The walk asks each pin
-// again at its end, and the kernel refuses an open relative to a pin that became a junction.
+// again at its end, the kernel refuses an open relative to a pin that became a junction, and both the read and the
+// preflight's inspection ask the pins once more after the file is open.
 func TestWindowsInstallPinnedDirectoryBecomesAJunction(t *testing.T) {
-	for _, when := range []string{"before the end of the walk", "before the file is opened"} {
-		t.Run(when, func(t *testing.T) {
-			f := windowsInstallSetup(t)
-			windowsInstallWrite(t, filepath.Join(f.target, "payload.txt"), []byte("decoy"))
-			turn := func() {
-				if err := windowsIntegrationJunction(f.app, f.target); err != nil {
-					t.Skipf("this account cannot turn a directory into a junction: %v", err)
-				}
-			}
-			if when == "before the end of the walk" {
-				windowsInstallHook(t, &installSettled, func(path string) {
-					if path == f.app {
-						turn()
+	operations := map[string]func(f windowsInstallFixture) ([]byte, error){
+		"read": func(f windowsInstallFixture) ([]byte, error) {
+			return installReadPayload(f.app, filepath.Join(f.app, "payload.txt"), 100)
+		},
+		"inspect": func(f windowsInstallFixture) ([]byte, error) {
+			return nil, installInspectPayload(f.app, filepath.Join(f.app, "payload.txt"))
+		},
+	}
+	for operation, run := range operations {
+		for _, when := range []string{"walk end", "file open"} {
+			t.Run(operation+", "+when, func(t *testing.T) {
+				f := windowsInstallSetup(t)
+				windowsInstallWrite(t, filepath.Join(f.target, "payload.txt"), []byte("decoy"))
+				turn := func() {
+					if err := windowsIntegrationJunction(f.app, f.target); err != nil {
+						t.Skipf("this account cannot turn a directory into a junction: %v", err)
 					}
-				})
-			} else {
-				windowsInstallHook(t, &installOpening, turn)
-			}
-			raw, err := installReadPayload(f.app, filepath.Join(f.app, "payload.txt"), 100)
-			// The kernel may answer an open under the junction with ERROR_CANT_RESOLVE_FILENAME, which is the refusal, or open
-			// the target's file, which the pin's last check refuses; either way nothing is returned. Before the end of the
-			// walk it is that last check.
-			if raw != nil || err == nil || when == "before the end of the walk" && !errors.Is(err, errInstallReparse) {
-				t.Fatalf("read = %q, %v", raw, err)
-			}
-			t.Logf("%s: %v", when, err)
-			if names := windowsIntegrationEntries(t, f.target); len(names) != 1 {
-				t.Fatalf("the target holds %v", names)
-			}
-		})
+				}
+				if when == "walk end" {
+					windowsInstallHook(t, &installSettled, func(path string) {
+						if path == f.app {
+							turn()
+						}
+					})
+				} else {
+					windowsInstallHook(t, &installOpening, turn)
+				}
+				// The kernel answers an open under the junction with ERROR_CANT_RESOLVE_FILENAME, which is the refusal, or opens
+				// the target's file, which the pins' last check refuses. Either way it is the reparse refusal.
+				raw, err := run(f)
+				if raw != nil || !errors.Is(err, errInstallReparse) {
+					t.Fatalf("%s = %q, %v", operation, raw, err)
+				}
+				if names := windowsIntegrationEntries(t, f.target); len(names) != 1 {
+					t.Fatalf("the target holds %v", names)
+				}
+			})
+		}
 	}
 }
 
@@ -550,6 +559,46 @@ func TestWindowsInstallDeletePendingName(t *testing.T) {
 	report := installPreflight(f.app)
 	if len(report.Issues) != 3 || !strings.Contains(report.Issues[1].Detail, "Installer payload is being deleted") {
 		t.Fatalf("report = %+v", report.Issues)
+	}
+}
+
+// windowsInstallAllowOthers gives everyone the one right FILE_WRITE_ATTRIBUTES on a directory, and the user full control. That
+// makes the directory writable by others in winsec's reading without any right to add, delete or replace, which is the one
+// thing the rules inside the install and above it differ on besides the owner.
+func windowsInstallAllowOthers(t *testing.T, directory string) {
+	t.Helper()
+	me, err := winsec.CurrentSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + me.String() + ")(A;;0x100;;;WD)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := descriptor.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(directory, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The directories inside the install are held to the strict rule and those above it to the looser one, and the walk puts the
+// line at the install directory itself: the same access list is refused on the install directory and accepted on its parent.
+func TestWindowsInstallRuleChangesAtTheInstallDirectory(t *testing.T) {
+	for _, where := range []string{"the install directory", "its parent", "a directory below it"} {
+		t.Run(where, func(t *testing.T) {
+			f := windowsInstallSetup(t)
+			file := filepath.Join(f.app, "bin", "payload.txt")
+			windowsInstallWrite(t, file, []byte("real"))
+			directory, ok := map[string]string{"the install directory": f.app, "its parent": filepath.Dir(f.app), "a directory below it": filepath.Dir(file)}[where], where == "its parent"
+			windowsInstallAllowOthers(t, directory)
+			raw, err := installReadPayload(f.app, file, 100)
+			if ok && (err != nil || string(raw) != "real") || !ok && (!errors.Is(err, errInstallParent) || raw != nil) {
+				t.Fatalf("read = %q, %v, want accepted = %v", raw, err, ok)
+			}
+		})
 	}
 }
 

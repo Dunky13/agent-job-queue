@@ -150,6 +150,11 @@ Assert-That ([Environment]::GetEnvironmentVariable('Path', 'User') -eq "$neighbo
 # LoginItem.InstallerAppId, which a test holds equal to the script's). Start at sign-in is written only by the copy that is there.
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{F055AFBC-531D-4541-9AB7-5F2808CFAD59}_is1'
 Assert-That ((Get-ItemProperty -Path $uninstallKey).InstallLocation -eq "$installDir\") "The installer recorded InstallLocation '$((Get-ItemProperty -Path $uninstallKey).InstallLocation)', not '$installDir\'."
+# The folder is never chosen: with the page shown, a user's folder would be recorded and reused by every later install, and Go's
+# installation check accepts only the default. The installed location above is the default; the script must also not offer a choice.
+$script = Get-Content -Raw -LiteralPath (Join-Path $here '..\windows\installer\AgentQueue.iss')
+Assert-That ($script -match '(?m)^DisableDirPage=yes\s*$') 'The installer script must set DisableDirPage=yes.'
+Assert-That ($script -notmatch '(?m)^\s*(UsePreviousAppDir|DirExistsWarning)\s*=') 'The installer script must not reuse or ask about a previous folder.'
 $daemon = Start-Process -FilePath $heavy -ArgumentList 'daemon' -PassThru -WindowStyle Hidden
 Wait-Until { & $heavy status --json 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 60 'the daemon to answer'
 $client = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden

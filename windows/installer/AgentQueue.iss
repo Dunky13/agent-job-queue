@@ -29,6 +29,9 @@ AppVersion={#Version}
 AppPublisher=Marc Went
 DefaultDirName={localappdata}\Programs\Agent Queue
 DisableProgramGroupPage=yes
+; One fixed per-user folder (ADR 0015): the recorded InstallLocation always equals DefaultDirName, so the app's start at
+; sign-in and Go's installation check (`agent-heavy install --preflight`) agree without either reading a user's choice.
+DisableDirPage=yes
 PrivilegesRequired=lowest
 ; Restart Manager would close the open `agent-heavy run` processes and their jobs' callers (ADR 0005). The app quits
 ; itself through the restart gate and passes its process id instead.

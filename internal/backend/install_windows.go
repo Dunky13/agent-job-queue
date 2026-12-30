@@ -19,7 +19,7 @@ import (
 // not copy or register anything. This reads: it says whether the installation in the one place the installer uses is
 // sound, so a shell never has to decide that itself (ADR 0014, "Shells render, Go decides"). Where the Unix installer
 // starts and stops services, Windows has none to register: the app starts `supervise` itself, and a holder that the
-// installer's rename left behind is classified by installWindowsHolderState, which setup next calls.
+// installer's rename left behind is classified by installWindowsHolderState, which setup next will call (not built yet).
 
 // installReadInfo reads the installed build identity through a handle. The Windows installer writes no build-info.json, so
 // this only serves what a test or a manual install put under the data directory.
@@ -55,6 +55,9 @@ var installApp = filepath.Join("Programs", "Agent Queue")
 // the known folder, never an environment variable, and must sit inside the profile that the directory walk anchors on. A
 // test binary names a profile with AGENT_HEAVY_TEST_HOME; testing.Testing is false in every release binary.
 func installLocation(home string) (string, error) {
+	if home == "" {
+		return "", errors.New("Your profile folder cannot be found, so the installation cannot be verified")
+	}
 	local := filepath.Join(home, "AppData", "Local")
 	if !testing.Testing() || os.Getenv("AGENT_HEAVY_TEST_HOME") == "" {
 		var err error
@@ -79,7 +82,7 @@ func installValidateAppPath(home, app string) error {
 		return err
 	}
 	if !integrationValidPath(app) || filepath.Clean(app) != app || !samePath(app, location) {
-		return errors.New("Reinstall Agent Queue in the default folder of its installer, under your Programs folder, before setup")
+		return errors.New("Uninstall Agent Queue, then run its installer again")
 	}
 	return nil
 }
@@ -216,13 +219,17 @@ func installPayloadParent(root, filename string) (*os.File, error) {
 	return directory.chain[last], nil
 }
 
+// installShare is what the payload read lets others do meanwhile: read it, and rename or delete it (the installer's rename
+// before it copies must never wait on this). Nobody can write it while it is open, so the read is of one version.
+const installShare = windows.FILE_SHARE_READ | windows.FILE_SHARE_DELETE
+
 // installOpenPayload opens name inside the pinned directory and refuses anything but a sound regular file of at most limit
 // bytes. The file is read by the handle, never by its name again.
-func installOpenPayload(directory *integrationDirectory, name string, limit int64) (*os.File, integrationIdentity, error) {
+func installOpenPayload(directory *integrationDirectory, name string, limit int64, access uint32) (*os.File, integrationIdentity, error) {
 	if installOpening != nil {
 		installOpening()
 	}
-	handle, _, err := winsec.OpenAt(windows.Handle(directory.chain[len(directory.chain)-1].Fd()), name, 0, windows.FILE_OPEN, windows.FILE_GENERIC_READ, integrationShareAll)
+	handle, _, err := winsec.OpenAt(windows.Handle(directory.chain[len(directory.chain)-1].Fd()), name, 0, windows.FILE_OPEN, access|integrationStatAccess, installShare)
 	if err != nil {
 		return nil, integrationIdentity{}, installOpenFailure(err)
 	}
@@ -249,7 +256,7 @@ func installReadPayload(root, filename string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer directory.Close()
-	file, before, err := installOpenPayload(directory, filepath.Base(filename), limit)
+	file, before, err := installOpenPayload(directory, filepath.Base(filename), limit, windows.FILE_READ_DATA)
 	if err != nil {
 		return nil, err
 	}
@@ -286,7 +293,13 @@ func installAction(id string) installRecoveryAction {
 // each of the three programs the app starts is a sound file there.
 func installPreflight(app string) installPreflightReport {
 	report := installPreflightReport{SchemaVersion: 1, Issues: []installPreflightIssue{}}
-	if err := installValidateAppPath(integrationHome(), app); err != nil {
+	home, err := homeDirectory()
+	if err != nil {
+		err = fmt.Errorf("Your profile folder cannot be read, so the installation cannot be verified: %w", err)
+	} else {
+		err = installValidateAppPath(home, app)
+	}
+	if err != nil {
 		report.add("app-location", "Agent Queue is not where its installer puts it", err.Error(), app, "download-release")
 		return report
 	}
@@ -305,11 +318,17 @@ func installInspectPayload(root, filename string) error {
 		return err
 	}
 	defer directory.Close()
-	file, _, err := installOpenPayload(directory, filepath.Base(filename), maxArchiveBytes)
+	file, _, err := installOpenPayload(directory, filepath.Base(filename), maxArchiveBytes, 0)
 	if err != nil {
 		return err
 	}
-	return file.Close()
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := directory.stillDirectory(); err != nil {
+		return installOpenFailure(err)
+	}
+	return nil
 }
 
 // InstallMain is `agent-heavy install --app-dir ABSOLUTE_INSTALL_DIRECTORY --preflight --json`. It prints the report and
