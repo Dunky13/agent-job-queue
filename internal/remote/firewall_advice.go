@@ -2,6 +2,7 @@ package remote
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -61,9 +62,13 @@ func (f firewallFacts) advice() *firewallAdvice {
 	return linuxFirewallAdvice(f.Port, firewalld, f.Zone, f.FirewalldOpen, f.UFW)
 }
 
-// recordFirewallAdvice asks the host firewall (once, when access is enabled or when the person asks again) and keeps what it found.
+// recordFirewallAdvice asks the host firewall (once, when access is enabled, under the lock enable holds) and keeps what it found.
 func (c *controller) recordFirewallAdvice(settings *Settings) *firewallAdvice {
-	facts := c.firewallProbe(settings)
+	return c.keepFirewallFacts(settings, c.firewallProbe(settings))
+}
+
+// keepFirewallFacts keeps what the host firewall was found to be for the port in use, and says what advice that gives.
+func (c *controller) keepFirewallFacts(settings *Settings, facts firewallFacts) *firewallAdvice {
 	facts.Port = settings.Port
 	advice := facts.advice()
 	if advice == nil {
@@ -94,9 +99,48 @@ func (c *controller) checkFirewall() {
 		c.checkRule()
 		return
 	}
-	if settings, err := loadSettings(c.p); err == nil && settings != nil && settings.Enabled {
-		c.recordFirewallAdvice(settings)
+	settings, err := loadSettings(c.p)
+	if err != nil || settings == nil || !settings.Enabled {
+		return
 	}
+	stamp := stampOf(c.p.firewallFile)
+	facts := c.firewallProbe(settings)
+	c.recordUnlessRaced(settings, stamp, func() { c.keepFirewallFacts(settings, facts) })
+}
+
+// fileStamp is what can be seen of a file without reading it: that it is there, which file it is, when it was written and how large it is.
+// Every writer of firewall.json replaces it (a new file) and every remover removes it, so two stamps that are alike mean nothing wrote it between.
+type fileStamp struct{ info os.FileInfo }
+
+func stampOf(path string) fileStamp {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fileStamp{}
+	}
+	return fileStamp{info}
+}
+
+func (s fileStamp) like(other fileStamp) bool {
+	if s.info == nil || other.info == nil {
+		return s.info == nil && other.info == nil
+	}
+	return os.SameFile(s.info, other.info) && s.info.ModTime().Equal(other.info.ModTime()) && s.info.Size() == other.info.Size()
+}
+
+// recordUnlessRaced keeps what a check found only if no change ran while it looked. A look can take a minute and enable and disable hold
+// the lock for their whole command, so it is taken after the look, without waiting: if it is held a change is on its way, and if it is
+// free the settings the look was about (access on or off, the port) and the kept facts (their stamp, which a change that finished and
+// left the settings as they were has still rewritten) must be what they were. Otherwise what the change recorded stands.
+func (c *controller) recordUnlessRaced(before *Settings, stamp fileStamp, record func()) {
+	unlock, err := c.lock("control.lock", true)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	if after, err := loadSettings(c.p); err != nil || after == nil || after.Port != before.Port || after.Enabled != before.Enabled || !stampOf(c.p.firewallFile).like(stamp) {
+		return
+	}
+	record()
 }
 
 // statusArguments accepts `status` with each of --json and --check-firewall at most once.

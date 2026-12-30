@@ -13,7 +13,7 @@ type ruleState string
 const (
 	ruleAllowed    ruleState = "allowed"    // exactly our rule, nothing defeats it
 	ruleMissing    ruleState = "missing"    // no rule
-	ruleChanged    ruleState = "changed"    // a rule of our name that is not as we made it: edited, widened, disabled or duplicated
+	ruleChanged    ruleState = "changed"    // a rule of our name that is not as we made it: edited, widened or disabled
 	ruleShieldsUp  ruleState = "shieldsUp"  // the Private profile blocks all incoming connections
 	rulePolicy     ruleState = "policy"     // Group Policy ignores locally created rules
 	ruleBlockRule  ruleState = "blockRule"  // an enabled Block rule overrides ours
@@ -99,9 +99,7 @@ func (c *controller) storedRule(settings *Settings) *firewallRuleStatus {
 }
 
 // checkRule looks at the firewall again, as the page does when it opens and on Refresh, after the person may have changed it by hand. It
-// asks for nothing: reading needs no administrator rights. Reading can take a minute and enable and disable hold the lock for the whole
-// prompt, so the probe runs outside the lock; the answer is kept only if the lock is free and the settings it was asked about (access on
-// or off, the port) are what they still are, so it can never overwrite what a change that ran meanwhile recorded.
+// asks for nothing: reading needs no administrator rights. What it found is kept by recordUnlessRaced.
 func (c *controller) checkRule() {
 	before, err := loadSettings(c.p)
 	if err != nil || before == nil {
@@ -111,16 +109,9 @@ func (c *controller) checkRule() {
 	if err != nil {
 		return
 	}
+	stamp := stampOf(c.p.firewallFile)
 	found := c.firewall.check(program, before.Port)
-	unlock, err := c.lock("control.lock", true)
-	if err != nil {
-		return
-	}
-	defer unlock()
-	if after, err := loadSettings(c.p); err != nil || after == nil || after.Port != before.Port || after.Enabled != before.Enabled {
-		return
-	}
-	c.recordRule(before.Port, found)
+	c.recordUnlessRaced(before, stamp, func() { c.recordRule(before.Port, found) })
 }
 
 // recordFailedEnsure keeps what a failed enable found, when it found something, and otherwise forgets what an earlier look said: a

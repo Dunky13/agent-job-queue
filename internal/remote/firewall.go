@@ -195,13 +195,13 @@ func readScript(id, program string) (string, error) {
 	return script(`[Console]::OutputEncoding = [Text.Encoding]::UTF8
 $program = ` + quotedProgram + `
 $found = @{}
-foreach ($rule in @(NetSecurity\Get-NetFirewallRule -Name (` + quotedID + ` + '*') -PolicyStore PersistentStore -ErrorAction SilentlyContinue -ErrorVariable stored)) { if ($rule.Name -eq ` + quotedID + `) { $found[$rule.Name] = $rule } }
+foreach ($rule in @(NetSecurity\Get-NetFirewallRule -Name (` + quotedID + ` + '*') -PolicyStore PersistentStore -ErrorAction SilentlyContinue -ErrorVariable stored)) { if ($rule.Name -eq ` + quotedID + `) { $found['stored|' + $rule.Name] = $rule } }
 Ignore-Missing $stored
 if ($program -ne '') {
   foreach ($rule in @(NetSecurity\Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Action Block -Enabled True -ErrorAction SilentlyContinue -ErrorVariable blocking)) {
     $app = $rule | NetSecurity\Get-NetFirewallApplicationFilter
     $named = [Environment]::ExpandEnvironmentVariables([string]$app.Program)
-    if ($named -ieq $program -or $named -ieq 'Any' -or $named -eq '') { $found[$rule.Name] = $rule }
+    if ($named -ieq $program -or $named -ieq 'Any' -or $named -eq '') { $found['active|' + $rule.Name] = $rule }
   }
   Ignore-Missing $blocking
 }
@@ -299,7 +299,9 @@ func (r *rules) state(program string, port int) (found ruleState, err error) {
 	}
 	var ours []firewallRule
 	for _, rule := range report.Rules {
-		if rule.Name == r.id {
+		// A rule of our name that is not a Block is ours; one that blocks is something that defeats ours, wherever it came from (a Group
+		// Policy Block rule can carry our name, and the script keeps it apart from our stored rule for that).
+		if rule.Name == r.id && !strings.EqualFold(rule.Action, "Block") {
 			ours = append(ours, rule)
 		} else if rule.blocks(program, port) {
 			return ruleBlockRule, &firewallBlocked{ruleBlockRule, fmt.Sprintf("Windows Firewall has a Block rule named %q for %s, which overrides any allow rule. Remove it in Windows Defender Firewall with Advanced Security (Inbound Rules), or run Remove-NetFirewallRule -Name %s as an administrator, then enable phone access again", rule.Name, program, rule.Name)}
@@ -311,7 +313,8 @@ func (r *rules) state(program string, port int) (found ruleState, err error) {
 	case len(ours) == 1 && ours[0].matches(program, port):
 		return ruleAllowed, nil
 	}
-	// Ours by name, but edited, widened or duplicated: not the rule that was made, and never reported as it.
+	// Ours by name, but edited, widened or disabled: not the rule that was made, and never reported as it. (More than one cannot be read
+	// from the stored rules, whose names are unique; if a report ever had two, it is not the rule that was made either.)
 	return ruleChanged, nil
 }
 

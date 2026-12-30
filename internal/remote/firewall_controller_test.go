@@ -391,3 +391,61 @@ func TestACheckThatRacedAChangeKeepsNothing(t *testing.T) {
 		t.Fatalf("a check recorded while a change held the lock: %+v (%v)", facts, err)
 	}
 }
+
+// A change that finishes while a check looks and leaves access and the port as they were (a configure with the same port, a disable and an enable) has
+// still rewritten what was kept: the check's older answer must not replace it.
+func TestACheckThatRacedAFinishedChangeKeepsNothing(t *testing.T) {
+	c, f := firewallController(t, true)
+	port := testSettings().Port
+	c.recordRule(port, ruleChanged)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(c.p.firewallFile, old, old); err != nil {
+		t.Fatal(err)
+	}
+	f.found = ruleChanged                                  // what the look sees, as it began
+	f.onCheck = func() { c.recordRule(port, ruleAllowed) } // what an enable that repaired the rule recorded meanwhile
+	c.checkFirewall()
+	var facts ruleFacts
+	if err := readPrivate(c.p.firewallFile, &facts); err != nil || facts.State != ruleAllowed {
+		t.Fatalf("a check that began before a finished change replaced what it recorded: %+v (%v)", facts, err)
+	}
+	// Without a change meanwhile it is kept, and a change that removed the facts (a disable) is not undone either.
+	f.onCheck = nil
+	f.found = ruleMissing
+	c.checkFirewall()
+	if err := readPrivate(c.p.firewallFile, &facts); err != nil || facts.State != ruleMissing {
+		t.Fatalf("an unraced check kept nothing: %+v (%v)", facts, err)
+	}
+	f.onCheck = func() { _ = removeIfExists(c.p.firewallFile) }
+	f.found = ruleAllowed
+	c.checkFirewall()
+	if _, err := os.Lstat(c.p.firewallFile); !os.IsNotExist(err) {
+		t.Fatalf("a check brought back facts that a change removed meanwhile: %v", err)
+	}
+}
+
+// The same on Linux, where the advice is kept in the same file.
+func TestALinuxCheckThatRacedAFinishedChangeKeepsNothing(t *testing.T) {
+	c := fixtureController(t)
+	c.p.appOwned = true
+	settings := testSettings()
+	settings.Enabled = true
+	if err := writePrivate(c.p.config, settings); err != nil {
+		t.Fatal(err)
+	}
+	c.keepFirewallFacts(&settings, firewallFacts{Firewalld: true, Zone: "home"})
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(c.p.firewallFile, old, old); err != nil {
+		t.Fatal(err)
+	}
+	// The look began with firewalld closed; an enable recorded ufw meanwhile.
+	c.firewallProbe = func(*Settings) firewallFacts {
+		c.keepFirewallFacts(&settings, firewallFacts{UFW: true})
+		return firewallFacts{Firewalld: true, Zone: "home"}
+	}
+	c.checkFirewall()
+	var facts firewallFacts
+	if err := readPrivate(c.p.firewallFile, &facts); err != nil || !facts.UFW || facts.Firewalld {
+		t.Fatalf("a check that began before a finished change replaced what it kept: %+v (%v)", facts, err)
+	}
+}

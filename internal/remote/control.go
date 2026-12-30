@@ -540,7 +540,7 @@ func (c *controller) lock(name string, nonblocking bool) (func(), error) {
 		f.Close()
 		return nil, errors.New("Unsafe remote coordination lock")
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(appservices.RemoteLockWait)
 	if c.p.testing && filepath.Base(name) == "control.lock" && os.Getenv("AGENT_REMOTE_TEST_CONTROL_ATTEMPT") == "1" {
 		if err := writePrivate(filepath.Join(c.p.state, "control-attempt.json"), map[string]any{"pid": os.Getpid()}); err != nil {
 			f.Close()

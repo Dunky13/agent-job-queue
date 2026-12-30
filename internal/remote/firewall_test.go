@@ -374,7 +374,14 @@ func TestWindowsFirewallCheckSaysWhatItFound(t *testing.T) {
 	}
 	f.found = []firewallRule{goodRule(), goodRule()}
 	if got := f.rules.check(testProgram, 8743); got != ruleChanged {
-		t.Errorf("a duplicated rule: %s", got)
+		t.Errorf("a report with two rules of our name is not the rule that was made: %s", got)
+	}
+	// A Group Policy Block rule can carry our name: it defeats ours, so it is blocked, not a changed rule.
+	policy := goodRule()
+	policy.Action, policy.RemoteAddress = "Block", "Any"
+	f.found = []firewallRule{goodRule(), policy}
+	if got := f.rules.check(testProgram, 8743); got != ruleBlockRule {
+		t.Errorf("a Block rule with our name beside ours: %s", got)
 	}
 	f.found = []firewallRule{goodRule(), {Name: "{GUID}", Enabled: "True", Direction: "Inbound", Action: "Block", Profile: "Private", Program: testProgram}}
 	if got := f.rules.check(testProgram, 8743); got != ruleBlockRule {

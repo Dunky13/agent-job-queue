@@ -21,9 +21,15 @@ const (
 	// FirewallPromptAllowance is how long the app lets the person take over the prompt before it ends the controller and says so. Go
 	// itself waits for the answer for as long as Windows shows the prompt; this is the app's own limit, not a Windows number.
 	FirewallPromptAllowance = 3 * time.Minute
-	// RemoteChangeTimeout is the worst case of those three commands from the app's side: the lifecycle, the step's two reads, the prompt
-	// and the elevated run, and a margin for starting the process.
-	RemoteChangeTimeout = ControllerLifecycleTimeout + 2*FirewallReadTimeout + FirewallPromptAllowance + FirewallElevatedTimeout + 10*time.Second
+	// What happens before the lifecycle's own deadline starts, for `configure`, `enable` and `disable`: the process starts; `configure`
+	// hashes the password with bcrypt cost 14 (about 1.1 s measured on a fast desktop core, so 15 s allows a core more than ten times
+	// slower); and the command waits for control.lock, at most 5 s (lock in internal/remote).
+	RemoteStartAllowance = 5 * time.Second
+	RemoteHashAllowance  = 15 * time.Second
+	RemoteLockWait       = 5 * time.Second
+	// RemoteChangeTimeout is the worst case of those three commands from the app's side: what comes before the lifecycle, the lifecycle,
+	// the step's two reads, the prompt and the elevated run.
+	RemoteChangeTimeout = RemoteStartAllowance + RemoteHashAllowance + RemoteLockWait + ControllerLifecycleTimeout + 2*FirewallReadTimeout + FirewallPromptAllowance + FirewallElevatedTimeout
 	// RemoteCheckTimeout is `status --check-firewall`: one read of the rule, and a margin.
 	RemoteCheckTimeout = FirewallReadTimeout + 15*time.Second
 )
