@@ -325,11 +325,29 @@ begin
   end;
 end;
 
-// DefaultFolder says the folder Setup is about to install into is the default one, compared the way Windows compares paths
-// (case folded, a trailing separator ignored).
+// SameFolder compares two folders ignoring a trailing separator and ASCII case. CompareText folds nothing else, so folders
+// that differ only in the case of a non-ASCII letter count as different: the refusals below fail closed, and Go's own check
+// (CompareStringOrdinal, which folds Unicode) is the more lenient of the two.
+function SameFolder(A, B: String): Boolean;
+begin
+  Result := CompareText(RemoveBackslashUnlessRoot(A), RemoveBackslashUnlessRoot(B)) = 0;
+end;
+
+// DefaultFolder says the folder Setup is about to install into is the default one.
 function DefaultFolder: Boolean;
 begin
-  Result := CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')), RemoveBackslashUnlessRoot(ExpandConstant('{localappdata}\Programs\Agent Queue'))) = 0;
+  Result := SameFolder(ExpandConstant('{app}'), ExpandConstant('{localappdata}\Programs\Agent Queue'));
+end;
+
+// OtherPreviousFolder says an earlier install of this app is recorded in another folder (Inno writes its folder under the
+// uninstall key of the AppId). Installing beside it would take over that key, so the old folder could no longer be uninstalled
+// from Apps & features, and its PATH entry would stay ahead of the new one and keep running the old helpers.
+function OtherPreviousFolder: Boolean;
+var
+  Previous: String;
+begin
+  Result := RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{F055AFBC-531D-4541-9AB7-5F2808CFAD59}_is1', 'Inno Setup: App Path', Previous)
+    and (Previous <> '') and not SameFolder(Previous, ExpandConstant('{localappdata}\Programs\Agent Queue'));
 end;
 
 // PrepareToInstall runs before any file is touched, in every mode, so /DIR=, winget's --location and an old install's folder
@@ -340,6 +358,9 @@ begin
   if not DefaultFolder then begin
     Log('Refused the folder ' + ExpandConstant('{app}') + '; Agent Queue installs only in ' + ExpandConstant('{localappdata}\Programs\Agent Queue') + '.');
     Result := 'Agent Queue installs only in its own folder under your Programs folder. Install it again without a custom folder (no /DIR=, and no --location with winget). Nothing was changed.';
+  end else if OtherPreviousFolder then begin
+    Log('An earlier Agent Queue is recorded in another folder; refusing to install beside it.');
+    Result := 'An earlier Agent Queue is installed in another folder. Uninstall Agent Queue first (Settings, Apps), then run this installer again. Nothing was changed.';
   end;
 end;
 

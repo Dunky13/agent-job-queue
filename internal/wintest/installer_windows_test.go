@@ -64,8 +64,8 @@ func TestInstallerAsAStandardUser(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	// Go's installation check on the real installed files must find nothing wrong. It runs here, where the installer holds what
-	// a standard user's process holds: a per-user install is never elevated, and an elevated one leaves its folders owned by
-	// Administrators, which the check refuses by design (ADR 0015).
+	// a standard user's process holds: an elevated install can leave its folders owned by Administrators, which the check
+	// refuses for now (ADR 0015).
 	preflight := func(when string) {
 		t.Helper()
 		out, err := exec.Command(heavy, "install", "--app-dir", directory, "--preflight", "--json").Output()

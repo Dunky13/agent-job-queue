@@ -150,6 +150,22 @@ $refused = Invoke-Setup $installers[1] @("/DIR=`"$custom`"") (Join-Path $logs 'c
 Assert-That ($refused -ne 0) 'An install into another folder succeeded.'
 Assert-That (-not (Test-Path $custom) -and -not (Test-Path $installDir)) 'A refused install left files behind.'
 Assert-That ((Get-Content -Raw (Join-Path $logs 'custom-dir.log')) -match 'Refused the folder') 'The refusal is not in the install log.'
+# An earlier install recorded in another folder is refused too: installing beside it would take over its uninstall entry (the old
+# folder could no longer be uninstalled) and its PATH entry would keep running the old helpers. Inno records the folder under the
+# uninstall key of the AppId; the case writes that value, as a pre-release install in another folder left it.
+$previousKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{F055AFBC-531D-4541-9AB7-5F2808CFAD59}_is1'
+Assert-That (-not (Test-Path -LiteralPath $previousKey)) 'An uninstall record exists before the first install.'
+New-Item -Path $previousKey -Force | Out-Null
+try {
+  Set-ItemProperty -LiteralPath $previousKey -Name 'Inno Setup: App Path' -Value 'C:\aq-earlier-install'
+  $beside = Invoke-Setup $installers[1] @() (Join-Path $logs 'beside-previous.log')
+  Assert-That ($beside -ne 0) 'An install beside an earlier install in another folder succeeded.'
+  Assert-That (-not (Test-Path $installDir)) 'A refused install beside an earlier one left files behind.'
+  Assert-That ((Get-Content -Raw (Join-Path $logs 'beside-previous.log')) -match 'earlier Agent Queue is recorded in another folder') 'The refusal is not in the install log.'
+  Assert-That ((Get-ItemProperty -LiteralPath $previousKey).'Inno Setup: App Path' -eq 'C:\aq-earlier-install') 'The refused install changed the earlier install''s record.'
+} finally {
+  Remove-Item -LiteralPath $previousKey -Recurse -Force
+}
 # The default folder in another spelling is the default folder.
 $capitals = $installDir.ToUpperInvariant()
 Assert-That ((Invoke-Setup $installers[1] @("/DIR=`"$capitals`"") (Join-Path $logs 'capitals-dir.log')) -eq 0) 'The default folder, spelled in capitals, was refused.'
