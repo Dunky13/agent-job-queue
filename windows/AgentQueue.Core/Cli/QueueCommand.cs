@@ -17,6 +17,14 @@ public sealed record QueueCommand
     /// <summary>Decode <c>{"error": ...}</c> from a failed controller instead of showing its raw output.</summary>
     public bool DecodesStructuredErrors { get; init; }
 
+    // A record prints every member, which for a command that carries a password would be the password: what is printed of a command (a log line, a
+    // failure's text) names the controller and its arguments, never its standard input.
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Controller = ").Append(Controller).Append(", Arguments = ").Append(string.Join(' ', Arguments));
+        return true;
+    }
+
     public string ExecutableName => Controller == Controller.Heavy ? "agent-heavy.exe" : "agent-remote.exe";
 
     // A snapshot is a read; accepted changes keep the 25-second default.

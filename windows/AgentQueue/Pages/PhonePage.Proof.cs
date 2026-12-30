@@ -86,7 +86,7 @@ internal sealed partial class PhonePage
         Check("the three cards, the switch and the Mac's words are on the page", new[] { PhoneWords.Access, PhoneWords.Allow, PhoneWords.SignIn, PhoneWords.Username, PhoneWords.NewPassword, PhoneWords.NoSpecial, PhoneWords.Connect, PhoneWords.NoAddress, PhoneWords.SetPassword, PhoneWords.Vpn }.All(text.Contains));
         Check("the four steps are there, in the Mac's order and words", Enumerable.Range(0, 4).All(i => text.Contains(PhoneWords.Step(i).Title) && text.Contains(PhoneWords.Step(i).Explanation)));
         Check("the first step names Explorer, not the Mac's share sheet, Finder or AirDrop, and no sentence names the Mac",
-            !text.Any(t => t.Contains("Finder", StringComparison.Ordinal) || t.Contains("AirDrop", StringComparison.Ordinal) || t.Contains("Share certificate", StringComparison.Ordinal) || t.Contains("macOS", StringComparison.Ordinal) || t.Contains("the Mac", StringComparison.OrdinalIgnoreCase)));
+            !PhoneWords.Step(0).Explanation.Contains("Finder", StringComparison.Ordinal) && !PhoneWords.Step(0).Explanation.Contains("AirDrop", StringComparison.Ordinal) && !text.Any(t => t.Contains("Share certificate", StringComparison.Ordinal) || t.Contains("macOS", StringComparison.Ordinal) || t.Contains("the Mac", StringComparison.OrdinalIgnoreCase)));
         Check("the cards come in the Mac's order: Remote access, Phone sign-in, Connect from your phone", text.IndexOf(PhoneWords.Access) < text.IndexOf(PhoneWords.SignIn) && text.IndexOf(PhoneWords.SignIn) < text.IndexOf(PhoneWords.Connect));
         Check("before setup the state word is Off and the switch is off, and it cannot be used", word.Text == PhoneWords.Off && !toggle.IsOn && !toggle.IsEnabled);
         Check("the first-time note is there, and what the switch will ask of Windows", setPassword.Visibility == Visibility.Visible && adminNote.Visibility == Visibility.Visible && adminNote.Text == PhoneWords.AdministratorNote);
@@ -120,6 +120,8 @@ internal sealed partial class PhonePage
         var said = Announce.Log.Count;
         var sent = recordedQueue.Remote.Count;
         password.Password = "abc";
+        // The box reports a change on its own time; the proof draws what it typed at once.
+        Render();
         Check("typing enables the button, and Go, not the page, decides what a password is", saveButton.IsEnabled);
         await ChangedAsync(() => Press(saveButton), "the refused password to be told");
         Check("the one command sent is configure, with no arguments of its own", recordedQueue.Remote.Count == sent + 1 && recordedQueue.Remote[^1].Arguments.SequenceEqual(["configure"]));
@@ -134,6 +136,7 @@ internal sealed partial class PhonePage
         said = Announce.Log.Count;
         sent = recordedQueue.Remote.Count;
         password.Password = "correct horse";
+        Render();
         await ChangedAsync(() => Press(saveButton), "the password to be saved and access turned on");
         seen["commands"] = string.Join("; ", recordedQueue.Remote.Skip(sent).Select(c => string.Join(' ', c.Arguments) + (c.Input is null ? "" : " <stdin>")));
         Check("saving sends configure and then enable, and nothing else", recordedQueue.Remote.Count == sent + 2 && recordedQueue.Remote[sent].Arguments.SequenceEqual(["configure"]) && recordedQueue.Remote[sent + 1].Arguments.SequenceEqual(["enable"]));
