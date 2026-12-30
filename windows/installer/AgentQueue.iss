@@ -29,9 +29,14 @@ AppVersion={#Version}
 AppPublisher=Marc Went
 DefaultDirName={localappdata}\Programs\Agent Queue
 DisableProgramGroupPage=yes
-; One fixed per-user folder (ADR 0015): the recorded InstallLocation always equals DefaultDirName, so the app's start at
-; sign-in and Go's installation check (`agent-heavy install --preflight`) agree without either reading a user's choice.
+; One fixed per-user folder (ADR 0015), enforced three ways because each alone leaves a door open: the folder page is not
+; shown (DisableDirPage), a previous install's folder is not reused (UsePreviousAppDir; a pre-release user who chose another
+; folder is offered the default), and PrepareToInstall refuses any other folder, which is the only part that also covers
+; /DIR= (winget's --location is passed to Inno as /DIR=, and Inno honours it with the page hidden), silent runs included.
+; So the recorded InstallLocation equals DefaultDirName, and the app's start at sign-in and Go's installation check
+; (`agent-heavy install --preflight`) agree without either reading a user's choice.
 DisableDirPage=yes
+UsePreviousAppDir=no
 PrivilegesRequired=lowest
 ; Restart Manager would close the open `agent-heavy run` processes and their jobs' callers (ADR 0005). The app quits
 ; itself through the restart gate and passes its process id instead.
@@ -317,6 +322,24 @@ begin
       RenamedTo.Add(Old);
       Log('Renamed ' + Original + ' to ' + Old);
     end;
+  end;
+end;
+
+// DefaultFolder says the folder Setup is about to install into is the default one, compared the way Windows compares paths
+// (case folded, a trailing separator ignored).
+function DefaultFolder: Boolean;
+begin
+  Result := CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')), RemoveBackslashUnlessRoot(ExpandConstant('{localappdata}\Programs\Agent Queue'))) = 0;
+end;
+
+// PrepareToInstall runs before any file is touched, in every mode, so /DIR=, winget's --location and an old install's folder
+// all end here with nothing changed. The text is shown unless messages are suppressed; the exit code is not zero either way.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if not DefaultFolder then begin
+    Log('Refused the folder ' + ExpandConstant('{app}') + '; Agent Queue installs only in ' + ExpandConstant('{localappdata}\Programs\Agent Queue') + '.');
+    Result := 'Agent Queue installs only in its own folder under your Programs folder. Install it again without a custom folder (no /DIR=, and no --location with winget). Nothing was changed.';
   end;
 end;
 

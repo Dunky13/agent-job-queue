@@ -458,6 +458,55 @@ func TestWindowsInstallPinnedDirectoryBecomesAJunction(t *testing.T) {
 	}
 }
 
+// Only the preflight's last check can see this: the file moves out of its directory while the preflight holds it open (the
+// share mode allows a rename), the empty directory becomes a junction, and the kernel has nothing left to refuse. The open
+// handle still reads the real file, so without the second look at the pins the inspection would pass.
+func TestWindowsInstallInspectAsksThePinsAfterOpening(t *testing.T) {
+	f := windowsInstallSetup(t)
+	file := filepath.Join(f.app, "payload.txt")
+	windowsInstallWrite(t, file, []byte("real"))
+	windowsInstallHook(t, &installOpened, func() {
+		if err := os.Rename(file, filepath.Join(f.root, "moved.txt")); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := windowsIntegrationJunction(f.app, f.target); err != nil {
+			t.Errorf("junction: %v", err)
+		}
+	})
+	if err := installInspectPayload(f.app, file); !errors.Is(err, errInstallReparse) {
+		t.Fatalf("inspect = %v, want the reparse refusal", err)
+	}
+	if names := windowsIntegrationEntries(t, f.target); len(names) != 0 {
+		t.Fatalf("the junction's target holds %v", names)
+	}
+}
+
+// A profile that cannot be read is its own issue: fail closed, and no download or reveal action, which would not help.
+func TestWindowsInstallReportsAnUnreadableProfileApart(t *testing.T) {
+	f := windowsInstallSetup(t)
+	windowsInstallPrograms(t, f.app)
+	if _, err := installLocation(""); !errors.As(err, new(installProfileError)) {
+		t.Fatalf("no profile: %v", err)
+	}
+	if err := installValidateAppPath("", f.app); !errors.As(err, new(installProfileError)) {
+		t.Fatalf("no profile: %v", err)
+	}
+	if err := installValidateAppPath(f.home, f.root); errors.As(err, new(installProfileError)) || err == nil {
+		t.Fatalf("a wrong folder is the installation's fault: %v", err)
+	}
+	report := installReport(f.app, installProfileError{errors.New("Your profile folder cannot be read")})
+	if len(report.Issues) != 1 || report.Issues[0].ID != "profile-folder" || len(report.Issues[0].Actions) != 0 || report.Issues[0].Path != "" || !strings.Contains(report.Issues[0].Detail, "profile folder cannot be read") {
+		t.Fatalf("report = %+v", report)
+	}
+	if report := installReport(f.app, installValidateAppPath(f.home, f.root)); len(report.Issues) != 1 || report.Issues[0].ID != "app-location" {
+		t.Fatalf("report = %+v", report)
+	}
+	if report := installReport(f.app, nil); len(report.Issues) != 0 {
+		t.Fatalf("report = %+v", report)
+	}
+}
+
 // A directory that others can write, or whose parents they can replace, or a file they can write, is refused. The checks
 // take plain values for what a test account cannot create: an owner that is another account.
 func TestWindowsInstallRefusesAccessOthersHold(t *testing.T) {

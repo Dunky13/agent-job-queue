@@ -51,22 +51,26 @@ func installReadInfo(filename string) (BuildInfo, error) {
 // windows/installer/AgentQueue.iss.
 var installApp = filepath.Join("Programs", "Agent Queue")
 
+// installProfileError says the folders the location is made from could not be established. That is no fault of the
+// installation, so the preflight reports it as its own issue, with no recovery that would not help.
+type installProfileError struct{ error }
+
 // installLocation is the one directory the installer's default places the app in. The local application data folder is
 // the known folder, never an environment variable, and must sit inside the profile that the directory walk anchors on. A
 // test binary names a profile with AGENT_HEAVY_TEST_HOME; testing.Testing is false in every release binary.
 func installLocation(home string) (string, error) {
 	if home == "" {
-		return "", errors.New("Your profile folder cannot be found, so the installation cannot be verified")
+		return "", installProfileError{errors.New("Your profile folder cannot be found, so the installation cannot be verified")}
 	}
 	local := filepath.Join(home, "AppData", "Local")
 	if !testing.Testing() || os.Getenv("AGENT_HEAVY_TEST_HOME") == "" {
 		var err error
 		if local, err = winsec.LocalAppData(); err != nil {
-			return "", err
+			return "", installProfileError{fmt.Errorf("Your local application data folder cannot be read, so the installation cannot be verified: %w", err)}
 		}
 	}
 	if !installUnder(home, local) {
-		return "", errors.New("Your local application data folder is outside your profile, so the installation cannot be verified")
+		return "", installProfileError{errors.New("Your local application data folder is outside your profile, so the installation cannot be verified")}
 	}
 	return filepath.Join(local, installApp), nil
 }
@@ -126,10 +130,12 @@ func installOpenFailure(err error) error {
 }
 
 // Test seams: installSettled runs once a directory of the walk has been checked, before the next one is opened, and
-// installOpening runs once the walk is done, before the file is opened inside its last directory.
+// installOpening runs once the walk is done, before the file is opened inside its last directory, and installOpened once the
+// preflight holds it open.
 var (
 	installSettled func(path string)
 	installOpening func()
+	installOpened  func()
 )
 
 // installWalk pins every directory from the drive root down to the one that holds filename, which must be inside root.
@@ -292,15 +298,26 @@ func installAction(id string) installRecoveryAction {
 // installPreflight reports what is wrong with the installation in app, and reads nothing else: where it is, and whether
 // each of the three programs the app starts is a sound file there.
 func installPreflight(app string) installPreflightReport {
-	report := installPreflightReport{SchemaVersion: 1, Issues: []installPreflightIssue{}}
 	home, err := homeDirectory()
 	if err != nil {
-		err = fmt.Errorf("Your profile folder cannot be read, so the installation cannot be verified: %w", err)
+		err = installProfileError{fmt.Errorf("Your profile folder cannot be read, so the installation cannot be verified: %w", err)}
 	} else {
 		err = installValidateAppPath(home, app)
 	}
-	if err != nil {
-		report.add("app-location", "Agent Queue is not where its installer puts it", err.Error(), app, "download-release")
+	return installReport(app, err)
+}
+
+// installReport is the report for app, given what the location check said.
+func installReport(app string, location error) installPreflightReport {
+	report := installPreflightReport{SchemaVersion: 1, Issues: []installPreflightIssue{}}
+	var profile installProfileError
+	switch {
+	case errors.As(location, &profile):
+		// Fail closed, but not "reinstall": a download would not give the account its folders back.
+		report.add("profile-folder", "Agent Queue cannot read your profile folders", location.Error(), "")
+		return report
+	case location != nil:
+		report.add("app-location", "Agent Queue is not where its installer puts it", location.Error(), app, "download-release")
 		return report
 	}
 	chain := installWindowsChain(app)
@@ -321,6 +338,9 @@ func installInspectPayload(root, filename string) error {
 	file, _, err := installOpenPayload(directory, filepath.Base(filename), maxArchiveBytes, 0)
 	if err != nil {
 		return err
+	}
+	if installOpened != nil {
+		installOpened()
 	}
 	if err := file.Close(); err != nil {
 		return err

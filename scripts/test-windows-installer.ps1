@@ -55,6 +55,14 @@ function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [int]$S
   return $process.ExitCode
 }
 
+# The installation check Go makes (`agent-heavy install --preflight`) on the real installed files must find nothing wrong.
+function Assert-PreflightClean([string]$Directory) {
+  $raw = & (Join-Path $Directory 'agent-heavy.exe') install --app-dir $Directory --preflight --json
+  Assert-That ($LASTEXITCODE -eq 0) "The installation check exited with $LASTEXITCODE."
+  $report = $raw | ConvertFrom-Json
+  Assert-That ($report.schemaVersion -eq 1 -and @($report.issues).Count -eq 0) "The installation check reported: $raw"
+}
+
 function Show-Log([string]$Log) { if (Test-Path $Log) { Write-Host "--- $Log"; Get-Content $Log | Select-Object -Last 40 | ForEach-Object { Write-Host $_ } } }
 
 function Uninstall([string]$Directory, [string]$Log) {
@@ -143,6 +151,18 @@ $originalPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $neighbours = 'C:\aq-before-one;C:\aq-before-two'
 [Environment]::SetEnvironmentVariable('Path', $neighbours, 'User')
 try {
+# Another folder is refused before anything is touched, in a silent run too: Inno honours /DIR= with the folder page hidden, and
+# winget's --location is passed as /DIR=.
+$custom = Join-Path $Output 'custom folder'
+$refused = Invoke-Setup $installers[1] @("/DIR=`"$custom`"") (Join-Path $logs 'custom-dir.log')
+Assert-That ($refused -ne 0) 'An install into another folder succeeded.'
+Assert-That (-not (Test-Path $custom) -and -not (Test-Path $installDir)) 'A refused install left files behind.'
+Assert-That ((Get-Content -Raw (Join-Path $logs 'custom-dir.log')) -match 'Refused the folder') 'The refusal is not in the install log.'
+# The default folder in another spelling is the default folder.
+$capitals = $installDir.ToUpperInvariant()
+Assert-That ((Invoke-Setup $installers[1] @("/DIR=`"$capitals`"") (Join-Path $logs 'capitals-dir.log')) -eq 0) 'The default folder, spelled in capitals, was refused.'
+Assert-PreflightClean $installDir
+Uninstall $installDir (Join-Path $logs 'capitals-uninstall.log')
 Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'job-1.log')) -eq 0) 'The first install failed.'
 Assert-That ((Build-Of $installDir) -eq '1') 'The installed build is not 1.'
 Assert-That ([Environment]::GetEnvironmentVariable('Path', 'User') -eq "$neighbours;$installDir") 'The install did not append its directory to the user PATH and nothing else.'
@@ -150,11 +170,12 @@ Assert-That ([Environment]::GetEnvironmentVariable('Path', 'User') -eq "$neighbo
 # LoginItem.InstallerAppId, which a test holds equal to the script's). Start at sign-in is written only by the copy that is there.
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{F055AFBC-531D-4541-9AB7-5F2808CFAD59}_is1'
 Assert-That ((Get-ItemProperty -Path $uninstallKey).InstallLocation -eq "$installDir\") "The installer recorded InstallLocation '$((Get-ItemProperty -Path $uninstallKey).InstallLocation)', not '$installDir\'."
-# The folder is never chosen: with the page shown, a user's folder would be recorded and reused by every later install, and Go's
-# installation check accepts only the default. The installed location above is the default; the script must also not offer a choice.
+Assert-PreflightClean $installDir
+# The folder is never chosen (ADR 0015): the page is not shown and no previous install's folder is reused, which the script
+# must say; /DIR= is the part only a run can show, and it is refused above. Go's installation check accepts only the default.
 $script = Get-Content -Raw -LiteralPath (Join-Path $here '..\windows\installer\AgentQueue.iss')
 Assert-That ($script -match '(?m)^DisableDirPage=yes\s*$') 'The installer script must set DisableDirPage=yes.'
-Assert-That ($script -notmatch '(?m)^\s*(UsePreviousAppDir|DirExistsWarning)\s*=') 'The installer script must not reuse or ask about a previous folder.'
+Assert-That ($script -match '(?m)^UsePreviousAppDir=no\s*$') 'The installer script must set UsePreviousAppDir=no, so a previous install''s folder is not reused.'
 $daemon = Start-Process -FilePath $heavy -ArgumentList 'daemon' -PassThru -WindowStyle Hidden
 Wait-Until { & $heavy status --json 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 60 'the daemon to answer'
 $client = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden
