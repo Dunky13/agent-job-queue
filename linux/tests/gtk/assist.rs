@@ -290,8 +290,9 @@ fn recorded(app: &adw::Application) {
 
     // Closing the dialog ends it; the next opening starts clean.
     assist.dialog.force_close();
-    pump();
-    assert!(assist.is_closed());
+    while !assist.is_closed() {
+        glib::MainContext::default().iteration(true);
+    }
     let again = shell.open_assist().expect("opens again");
     wait(&shell);
     assert!(!has(&texts(&again), copy::SUGGESTIONS));
@@ -494,7 +495,10 @@ fn stopping(app: &adw::Application) {
         std::thread::yield_now();
     }
     assist.dialog.force_close();
+    // The dialog says it closed when libadwaita has finished closing it, which on 1.5 is after this call returns.
+    while !assist.is_closed() {
+        glib::MainContext::default().iteration(true);
+    }
     wait(&shell);
-    assert!(assist.is_closed());
     shell.window.destroy();
 }
