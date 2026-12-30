@@ -55,19 +55,6 @@ function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [int]$S
   return $process.ExitCode
 }
 
-# The installation check Go makes (`agent-heavy install --preflight`) on the real installed files must find nothing wrong.
-function Assert-PreflightClean([string]$Directory) {
-  $raw = & (Join-Path $Directory 'agent-heavy.exe') install --app-dir $Directory --preflight --json
-  Assert-That ($LASTEXITCODE -eq 0) "The installation check exited with $LASTEXITCODE."
-  $report = $raw | ConvertFrom-Json
-  if (-not ($report.schemaVersion -eq 1 -and @($report.issues).Count -eq 0)) {
-    # Who owns what the installer made, and who may write it, is what the check reads.
-    Write-Host "--- whoami /user"; whoami /user
-    foreach ($path in @((Split-Path $Directory), $Directory, (Join-Path $Directory 'agent-heavy.exe'))) { Write-Host "--- $path owner: $((Get-Acl $path).Owner)"; icacls $path }
-    throw "The installation check reported: $raw"
-  }
-}
-
 function Show-Log([string]$Log) { if (Test-Path $Log) { Write-Host "--- $Log"; Get-Content $Log | Select-Object -Last 40 | ForEach-Object { Write-Host $_ } } }
 
 function Uninstall([string]$Directory, [string]$Log) {
@@ -166,7 +153,6 @@ Assert-That ((Get-Content -Raw (Join-Path $logs 'custom-dir.log')) -match 'Refus
 # The default folder in another spelling is the default folder.
 $capitals = $installDir.ToUpperInvariant()
 Assert-That ((Invoke-Setup $installers[1] @("/DIR=`"$capitals`"") (Join-Path $logs 'capitals-dir.log')) -eq 0) 'The default folder, spelled in capitals, was refused.'
-Assert-PreflightClean $installDir
 Uninstall $installDir (Join-Path $logs 'capitals-uninstall.log')
 Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'job-1.log')) -eq 0) 'The first install failed.'
 Assert-That ((Build-Of $installDir) -eq '1') 'The installed build is not 1.'
@@ -175,7 +161,6 @@ Assert-That ([Environment]::GetEnvironmentVariable('Path', 'User') -eq "$neighbo
 # LoginItem.InstallerAppId, which a test holds equal to the script's). Start at sign-in is written only by the copy that is there.
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{F055AFBC-531D-4541-9AB7-5F2808CFAD59}_is1'
 Assert-That ((Get-ItemProperty -Path $uninstallKey).InstallLocation -eq "$installDir\") "The installer recorded InstallLocation '$((Get-ItemProperty -Path $uninstallKey).InstallLocation)', not '$installDir\'."
-Assert-PreflightClean $installDir
 # The folder is never chosen (ADR 0015): the page is not shown and no previous install's folder is reused, which the script
 # must say; /DIR= is the part only a run can show, and it is refused above. Go's installation check accepts only the default.
 $script = Get-Content -Raw -LiteralPath (Join-Path $here '..\windows\installer\AgentQueue.iss')

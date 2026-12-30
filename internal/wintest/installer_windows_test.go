@@ -3,6 +3,7 @@
 package wintest
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,6 +63,21 @@ func TestInstallerAsAStandardUser(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
+	// Go's installation check on the real installed files must find nothing wrong. It runs here, where the installer holds what
+	// a standard user's process holds: a per-user install is never elevated, and an elevated one leaves its folders owned by
+	// Administrators, which the check refuses by design (ADR 0015).
+	preflight := func(when string) {
+		t.Helper()
+		out, err := exec.Command(heavy, "install", "--app-dir", directory, "--preflight", "--json").Output()
+		var report struct {
+			SchemaVersion int               `json:"schemaVersion"`
+			Issues        []json.RawMessage `json:"issues"`
+		}
+		if err != nil || json.Unmarshal(out, &report) != nil || report.SchemaVersion != 1 || len(report.Issues) != 0 {
+			access, _ := exec.Command("icacls", directory).CombinedOutput()
+			t.Fatalf("the installation check %s: %v %s\n%s", when, err, out, access)
+		}
+	}
 	oldImages := func() []string {
 		matches, _ := filepath.Glob(filepath.Join(directory, "*.old-*.exe"))
 		return matches
@@ -73,12 +89,14 @@ func TestInstallerAsAStandardUser(t *testing.T) {
 	if got := build(); got != "1" {
 		t.Fatalf("installed build %s, want 1", got)
 	}
+	preflight("after the install")
 	if code := run("standard-update", newer); code != 0 {
 		t.Fatalf("the update as a standard user exited with %d", code)
 	}
 	if got := build(); got != "2" {
 		t.Fatalf("updated build %s, want 2", got)
 	}
+	preflight("after the update")
 	if images := oldImages(); len(images) != 2 {
 		t.Fatalf("the update left %d renamed images, want 2: %v", len(images), images)
 	}
