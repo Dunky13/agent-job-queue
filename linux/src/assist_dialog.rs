@@ -400,6 +400,7 @@ impl Assist {
         };
         let stopper = Stopper::default();
         *self.stopper.borrow_mut() = stopper.clone();
+        let asked = stopper.clone();
         self.render();
         let (assist, backend) = (Rc::clone(self), self.backend.clone());
         self.in_flight.set(self.in_flight.get() + 1);
@@ -409,6 +410,12 @@ impl Assist {
                     .await
                     .unwrap_or_else(|_| Reply::Failed(copy::STOPPED.into()));
             assist.in_flight.set(assist.in_flight.get() - 1);
+            // A Stop handled on this thread while the answer was on its way wins: both run here, so nothing can slip between.
+            let reply = if asked.stopped() {
+                Reply::Stopped
+            } else {
+                reply
+            };
             if !assist.closed.get() {
                 assist.session.borrow_mut().finish_send(reply);
                 assist.render();
@@ -419,6 +426,13 @@ impl Assist {
     /// Stops a running harness; its process group is killed.
     pub fn stop(self: &Rc<Self>) {
         self.stopper.borrow().stop();
+    }
+
+    /// Stops a running harness for the app's Quit, and waits (briefly) until its working directory is removed too.
+    pub fn stop_for_quit(&self) {
+        self.stopper
+            .borrow()
+            .stop_and_wait(std::time::Duration::from_secs(2));
     }
 
     /// Merge and split ask what Learning asks first; the rest apply at once.
