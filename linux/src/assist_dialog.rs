@@ -42,8 +42,6 @@ pub struct Assist {
     raw_box: gtk::Box,
     raw: gtk::TextView,
     results: gtk::Box,
-    /// Where the keyboard goes when answers arrive: a heading, not an action, so a key the operator pressed for Send cannot apply.
-    results_heading: gtk::Label,
     summary: gtk::Label,
     none: gtk::Label,
     list: gtk::ListBox,
@@ -114,10 +112,8 @@ impl Assist {
             .selection_mode(gtk::SelectionMode::None)
             .css_classes(["boxed-list"])
             .build();
-        let results_heading = heading(copy::SUGGESTIONS);
-        results_heading.set_focusable(true);
         for widget in [
-            results_heading.clone().upcast::<gtk::Widget>(),
+            heading(copy::SUGGESTIONS).upcast::<gtk::Widget>(),
             summary.clone().upcast(),
             none.clone().upcast(),
             list.clone().upcast(),
@@ -235,7 +231,6 @@ impl Assist {
             raw_box,
             raw,
             results,
-            results_heading,
             summary,
             none,
             list,
@@ -332,12 +327,6 @@ impl Assist {
     #[doc(hidden)]
     pub fn confirmation_dialog(&self) -> Option<adw::AlertDialog> {
         self.confirming.borrow().clone()
-    }
-
-    /// The heading the keyboard goes to when answers arrive, for the tests.
-    #[doc(hidden)]
-    pub fn answers_heading(&self) -> &gtk::Label {
-        &self.results_heading
     }
 
     /// The text the dialog shows as what will be sent, for the tests.
@@ -577,8 +566,11 @@ impl Assist {
                     rows.push(row);
                 }
                 // The answers are what the operator came for, and a key pressed for Send must not land on an Apply: the keyboard
-                // goes to their heading (and a selectable label that took it first would show all its text selected).
-                self.results_heading.grab_focus();
+                // goes to the first suggestion's row, which does nothing on Return or Space (a label that took it would show all
+                // its text selected, and a plain label refuses focus).
+                if let Some(first) = self.list.row_at_index(0) {
+                    first.grab_focus();
+                }
                 *self.rows.borrow_mut() = rows;
             }
             for (index, row) in self.rows.borrow().iter().enumerate() {

@@ -438,11 +438,15 @@ cat '{d}/answer'
     let applies = assist.apply_buttons();
     assert_eq!(applies.len(), 6);
 
-    // A key pressed for Send must not land on an Apply: the keyboard is on the answers' heading, nothing is the default, and Return
-    // and Space on what has focus apply nothing (ADR 0007: a suggestion applies by its own click).
+    // A key pressed for Send must not land on an Apply: the keyboard is on the first suggestion's row, nothing is the default, and
+    // Return and Space on what has focus apply nothing (ADR 0007: a suggestion applies by its own click).
     let focus =
         gtk::prelude::GtkWindowExt::focus(&shell.window).expect("the keyboard is somewhere");
-    assert_eq!(&focus, assist.answers_heading().upcast_ref::<gtk::Widget>());
+    assert!(
+        focus.is::<gtk::ListBoxRow>(),
+        "the keyboard is on a {}, not on the answers",
+        focus.type_().name()
+    );
     assert!(assist.dialog.default_widget().is_none());
     focus.activate();
     assist.dialog.activate_default();
