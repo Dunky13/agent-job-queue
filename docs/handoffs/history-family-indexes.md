@@ -7,7 +7,7 @@
 
 ## Cause
 
-With 8192 registered families, registering a new one first evicts the oldest family without history. The three `NOT EXISTS` checks filter on `family` alone, but every index on those tables starts with `machine`, so each check scanned a whole index for each member. The controller held its write transaction meanwhile, published no status, and scheduling fell back to the fixed limit ("Resource controller is unavailable").
+With 8192 registered families, registering a new one first evicts the oldest family without history. The three `NOT EXISTS` checks filter on `family` alone, but no index on those tables starts with `family`, so each check scanned a whole index for each member. The controller held its write transaction meanwhile, published no status, and scheduling fell back to the fixed limit ("Resource controller is unavailable").
 
 ## Evidence
 
@@ -17,4 +17,7 @@ With 8192 registered families, registering a new one first evicts the oldest fam
 
 ## Remaining work
 
-- None required. A controller that is inside a long history write does not react to SIGTERM; the supervisor's forced stop covers that.
+- None required for the stall. The review measured two older costs on the same path, left alone here:
+  - `profileGroupSimilar` reloads the whole group for each new family. With all 8192 families in one group, a batch of 128 held the write transaction for about 6 s.
+  - When almost every family has history, new families evict each other and the work repeats on every collection (about 0.2 s for 20 families).
+- A controller that is inside a long history write does not react to SIGTERM; the supervisor's forced stop covers that.

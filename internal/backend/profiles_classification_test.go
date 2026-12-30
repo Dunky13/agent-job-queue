@@ -736,7 +736,7 @@ func TestProfileOpenIndexesEvictionInAnExistingDatabase(t *testing.T) {
 	store := fixtureProfileStore(t)
 	indexes := []string{"runs_family", "envelopes_family", "learning_retained_family"}
 	if e := store.connection(true, func(c profileSQL) error {
-		return profileExec(c, "DROP INDEX "+strings.Join(indexes, ";DROP INDEX "))
+		return profileExec(c, "DROP INDEX IF EXISTS "+strings.Join(indexes, ";DROP INDEX IF EXISTS "))
 	}); e != nil {
 		t.Fatal(e)
 	}
