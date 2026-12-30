@@ -565,6 +565,11 @@ impl Assist {
                     self.list.append(&widget);
                     rows.push(row);
                 }
+                // The answers are what the operator came for: the first Apply takes the keyboard (a selectable label that
+                // took it first would show all its text selected).
+                if let Some(first) = rows.iter().find_map(|row| row.apply.as_ref()) {
+                    first.grab_focus();
+                }
                 *self.rows.borrow_mut() = rows;
             }
             for (index, row) in self.rows.borrow().iter().enumerate() {
@@ -626,8 +631,12 @@ impl Assist {
         let apply = match &effect {
             Some(Ok(text)) => {
                 let apply = gtk::Button::builder()
-                    .label(copy::APPLY)
-                    .icon_name("object-select-symbolic")
+                    .child(
+                        &adw::ButtonContent::builder()
+                            .label(copy::APPLY)
+                            .icon_name("object-select-symbolic")
+                            .build(),
+                    )
                     .valign(gtk::Align::Start)
                     .tooltip_text(text)
                     .build();
