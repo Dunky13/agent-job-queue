@@ -118,13 +118,14 @@ func standardUserInstaller(t *testing.T, elevatedFirst bool) {
 	if code := run("standard-uninstall", remover); code != 0 {
 		t.Fatalf("the uninstall as a standard user exited with %d", code)
 	}
-	// The uninstaller hands over to a copy of itself and ends, so the work is done when its file is gone.
+	// The uninstaller hands over to a copy of itself and ends. The copy deletes the uninstaller's file before it removes the
+	// folder, so the work is done when the folder is gone.
 	for deadline := time.Now().Add(120 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		if _, err := os.Stat(remover); os.IsNotExist(err) {
+		if _, err := os.Stat(directory); os.IsNotExist(err) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the uninstaller never finished")
+			t.Fatal("the uninstaller never finished: its folder is still there")
 		}
 	}
 	if images := oldImages(); len(images) != 0 {

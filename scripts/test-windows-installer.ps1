@@ -74,7 +74,11 @@ function Uninstall([string]$Directory, [string]$Log) {
   Assert-That (Test-Path $remover) "There is no uninstaller in $Directory."
   $code = Invoke-Setup $remover @() $Log
   Assert-That ($code -eq 0) "The uninstaller exited with $code."
+  # The uninstaller hands over to a copy of itself (`_unins.tmp`, started with this folder's unins000.exe as its /SECONDPHASE), which
+  # deletes unins000.exe before it removes the folder, so the work is done when that copy has exited and the folder is gone.
   Wait-Until { -not (Test-Path (Join-Path $Directory 'unins000.exe')) } 60 'the uninstaller to remove itself'
+  Wait-Until { -not (Get-CimInstance Win32_Process -Filter "Name = '_unins.tmp'" | Where-Object { $_.CommandLine -like "*$Directory*" }) } 60 'the uninstaller copy to exit'
+  Wait-Until { -not (Test-Path $Directory) } 60 "the uninstaller to remove $Directory"
   Assert-That ((Old-Images $Directory).Count -eq 0) "Uninstall left renamed images: $((Old-Images $Directory).Name -join ', ')"
 }
 
