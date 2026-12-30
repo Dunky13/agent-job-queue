@@ -50,7 +50,14 @@ CREATE TABLE IF NOT EXISTS learning_resets (family TEXT PRIMARY KEY,sampled REAL
 CREATE TABLE IF NOT EXISTS learning_retained (machine TEXT NOT NULL,family TEXT NOT NULL,variant TEXT NOT NULL,memory INTEGER NOT NULL,cpu REAL NOT NULL,duration REAL NOT NULL,sampled REAL NOT NULL,PRIMARY KEY(machine,family,variant));
 CREATE TABLE IF NOT EXISTS run_details (token TEXT PRIMARY KEY,features TEXT,created REAL,started REAL,code INTEGER);
 CREATE TABLE IF NOT EXISTS learning_pins (profile TEXT NOT NULL,feature TEXT NOT NULL,significant INTEGER NOT NULL,PRIMARY KEY(profile,feature));
-CREATE TABLE IF NOT EXISTS host_minutes (minute INTEGER PRIMARY KEY,available_min INTEGER NOT NULL,queue_memory_max INTEGER NOT NULL,busy_max REAL NOT NULL,pressure TEXT NOT NULL,brake INTEGER NOT NULL,occupied_max INTEGER NOT NULL,waiting_max INTEGER NOT NULL,parallel_limit INTEGER NOT NULL,mode TEXT NOT NULL);`
+CREATE TABLE IF NOT EXISTS host_minutes (minute INTEGER PRIMARY KEY,available_min INTEGER NOT NULL,queue_memory_max INTEGER NOT NULL,busy_max REAL NOT NULL,pressure TEXT NOT NULL,brake INTEGER NOT NULL,occupied_max INTEGER NOT NULL,waiting_max INTEGER NOT NULL,parallel_limit INTEGER NOT NULL,mode TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS runs_family ON runs(family);
+CREATE INDEX IF NOT EXISTS envelopes_family ON envelopes(family);
+CREATE INDEX IF NOT EXISTS learning_retained_family ON learning_retained(family);`
+
+// profileEvictionQuery picks the oldest family without history. Without the family indexes above it scans three tables
+// per member, which took 30 s on a full registry and stalled the controller.
+const profileEvictionQuery = `SELECT m.family,m.profile FROM learning_members m JOIN learning_profiles p ON p.id=m.profile WHERE p.pinned=0 AND NOT EXISTS(SELECT 1 FROM runs r WHERE r.family=m.family) AND NOT EXISTS(SELECT 1 FROM envelopes e WHERE e.family=m.family) AND NOT EXISTS(SELECT 1 FROM learning_retained e WHERE e.family=m.family) ORDER BY m.updated,m.family LIMIT 1`
 
 // A week of minutes is what queue advice reads.
 const maxHostMinutes = 7 * 24 * 60
@@ -393,7 +400,7 @@ func profileRegistrySlot(c profileSQL) (bool, error) {
 	if count < maxRegisteredFamilies {
 		return true, nil
 	}
-	candidate, e := profileRow(c, `SELECT m.family,m.profile FROM learning_members m JOIN learning_profiles p ON p.id=m.profile WHERE p.pinned=0 AND NOT EXISTS(SELECT 1 FROM runs r WHERE r.family=m.family) AND NOT EXISTS(SELECT 1 FROM envelopes e WHERE e.family=m.family) AND NOT EXISTS(SELECT 1 FROM learning_retained e WHERE e.family=m.family) ORDER BY m.updated,m.family LIMIT 1`)
+	candidate, e := profileRow(c, profileEvictionQuery)
 	if e != nil || candidate == nil {
 		return false, e
 	}

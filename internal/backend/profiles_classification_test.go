@@ -732,6 +732,38 @@ func TestProfileRegistryEvictionClearsClassification(t *testing.T) {
 	}
 }
 
+func TestProfileOpenIndexesEvictionInAnExistingDatabase(t *testing.T) {
+	store := fixtureProfileStore(t)
+	indexes := []string{"runs_family", "envelopes_family", "learning_retained_family"}
+	if e := store.connection(true, func(c profileSQL) error {
+		return profileExec(c, "DROP INDEX "+strings.Join(indexes, ";DROP INDEX "))
+	}); e != nil {
+		t.Fatal(e)
+	}
+	store, e := NewProfileStore(store.state, false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e := store.connection(false, func(c profileSQL) error {
+		rows, e := profileRows(c, "EXPLAIN QUERY PLAN "+profileEvictionQuery)
+		if e != nil {
+			return e
+		}
+		plan := ""
+		for _, row := range rows {
+			plan += text(row["detail"]) + "\n"
+		}
+		for _, index := range indexes {
+			if !strings.Contains(plan, "INDEX "+index+" (family=?)") {
+				t.Errorf("Eviction does not search %s:\n%s", index, plan)
+			}
+		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+}
+
 func TestProfileReadonlyOldDatabaseWithoutClassificationNeverMigrates(t *testing.T) {
 	store := fixtureProfileStore(t)
 	identity := observeIn(t, store, "old", gitRepository(t), "Go tests", "go")
