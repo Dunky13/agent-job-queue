@@ -3,6 +3,8 @@
 //! `agent-heavy status --json`.
 
 pub mod agents;
+pub mod assist;
+pub mod assist_dialog;
 pub mod autostart;
 pub mod buildinfo;
 pub mod capture;
@@ -11,6 +13,7 @@ pub mod commands;
 pub mod desktop;
 pub mod detail;
 pub mod general;
+pub mod harness;
 pub mod icons;
 pub mod instance;
 pub mod model;

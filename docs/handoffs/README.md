@@ -118,6 +118,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [WP10, Linux: About and updates](wp10-linux-about-updates.md)
 - [WP10, Linux: notifications for failures and attention in background mode](wp10-linux-background-notifications.md)
 - [WP10, Linux: Phone access and Permissions](wp10-linux-phone-access.md)
+- [WP10, Linux: Assist (Ask agent)](wp10-linux-assist.md)
 - [Linux app: zbus 6.9 for RUSTSEC-2026-0724 and Rust 1.89](linux-zbus-rustsec-2026-0724.md)
 - [Linux app: zbus 6.11 for RUSTSEC-2026-0740](linux-zbus-rustsec-2026-0740.md)
 - [WP10, Windows: the System row group](wp10-windows-system.md)

@@ -49,6 +49,10 @@ pub struct Options {
     pub updates: Option<String>,
     /// The recorded answer of `agent-remote status` the Phone access page shows (a capture, a test).
     pub phone: Option<String>,
+    /// The recorded answer of `assist prepare` (and, with `assist_answer`, of `assist parse`): the capture opens Ask agent over the
+    /// System page and, with an answer, clicks Send (a capture, a test).
+    pub assist_prepared: Option<String>,
+    pub assist_answer: Option<String>,
     /// The recorded session (`gnome-no-tray`, `kde`, ...) the Permissions page shows (a capture, a test).
     pub permissions: Option<String>,
     pub typed: Option<String>,
@@ -73,7 +77,7 @@ pub struct Options {
     pub shortcuts: bool,
 }
 
-pub const USAGE: &str = "Options: --background (no window at start), --setup (asks for the setup window; until it exists, the main window), --open-window (show the window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --agents FILE (the recorded answer of `agents status` the Agents page shows), --updates FILE (the recorded answer of `update-check`), --phone FILE (the recorded answer of `agent-remote status` the Phone access page shows), --permissions NAME (the recorded session the Permissions page shows: gnome-no-tray, gnome-tray, gnome-no-notifications, kde or other-no-tray), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)";
+pub const USAGE: &str = "Options: --background (no window at start), --setup (asks for the setup window; until it exists, the main window), --open-window (show the window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --agents FILE (the recorded answer of `agents status` the Agents page shows), --updates FILE (the recorded answer of `update-check`), --phone FILE (the recorded answer of `agent-remote status` the Phone access page shows), --assist-prepared FILE and --assist-answer FILE (the recorded answers of `assist prepare` and `assist parse` Ask agent shows over the System page), --permissions NAME (the recorded session the Permissions page shows: gnome-no-tray, gnome-tray, gnome-no-notifications, kde or other-no-tray), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)";
 
 impl Options {
     /// Reads a launch's arguments (without the program name). An option this app does not know, or one with no value, is an
@@ -114,6 +118,8 @@ impl Options {
                 ("--agents", Some(value)) => options.agents = Some(value),
                 ("--updates", Some(value)) => options.updates = Some(value),
                 ("--phone", Some(value)) => options.phone = Some(value),
+                ("--assist-prepared", Some(value)) => options.assist_prepared = Some(value),
+                ("--assist-answer", Some(value)) => options.assist_answer = Some(value),
                 ("--permissions", Some(value)) => options.permissions = Some(value),
                 ("--typed-headroom", Some(value)) => options.typed = Some(value),
                 ("--page", Some(value)) => {
@@ -171,6 +177,8 @@ impl Options {
             || self.agents.is_some()
             || self.updates.is_some()
             || self.phone.is_some()
+            || self.assist_prepared.is_some()
+            || self.assist_answer.is_some()
             || self.permissions.is_some()
             || self.typed.is_some()
             || self.appearance.is_some()
@@ -326,6 +334,8 @@ mod tests {
             &["--agents", "a.json"],
             &["--updates", "u.json"],
             &["--phone", "p.json"],
+            &["--assist-prepared", "a.json"],
+            &["--assist-answer", "a.json"],
             &["--permissions", "kde"],
             &["--typed-headroom", "memory=5"],
             &["--appearance", "dark"],
