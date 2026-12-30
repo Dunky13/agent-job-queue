@@ -147,14 +147,15 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
   done
   # The Assist row (WP10): System > Ask agent from Go's own answers (`assist prepare` and `assist parse`, recorded as
   # `--assist-prepared` and `--assist-answer`: the capture runs no harness and applies nothing), the consent before anything is sent
-  # and the suggestions after Send, light and dark, wide and narrow. The "before" is the System page without the button, from the
-  # same fixture and size as the System captures above.
+  # and the suggestions after Send, light and dark, wide and narrow. The "before" is the same window as the consent capture (the same
+  # fixture, page and size) with no recorded answers, so it has no Ask agent button and no dialog.
   for appearance in light dark; do
     capture assist-consent-wide 1400x900 "$appearance" --fixture "$linux_status" --page System --assist-prepared "$fixtures/assist-prepared.json"
     capture assist-consent-narrow 500x900 "$appearance" --fixture "$linux_status" --page System --assist-prepared "$fixtures/assist-prepared.json"
     capture assist-answer-wide 1400x1100 "$appearance" --fixture "$linux_status" --page System --assist-prepared "$fixtures/assist-prepared.json" --assist-answer "$fixtures/assist-result.json"
     capture assist-answer-narrow 500x1100 "$appearance" --fixture "$linux_status" --page System --assist-prepared "$fixtures/assist-prepared.json" --assist-answer "$fixtures/assist-result.json"
-    capture assist-before-wide 1400x900 "$appearance" --fixture "$linux_status" --advice "$advice" --page System
+    capture assist-before-wide 1400x900 "$appearance" --fixture "$linux_status" --page System
+    capture assist-before-narrow 500x900 "$appearance" --fixture "$linux_status" --page System
   done
   # The states the happy captures do not show: the advice hint beside the Parallel picker (the limit at 2, as the advice is
   # about), a refused headroom (text typed past Go's range, with Go's sentence), and a login item that is turned off elsewhere,
