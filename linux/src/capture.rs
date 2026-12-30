@@ -27,13 +27,14 @@ pub fn when_ready(
     let attempts = Cell::new(0_u32);
     let window = shell.window.clone();
     window.add_tick_callback(move |window, _| {
-        // The System, Scheduling and General pages read the advice, the headroom, the login item and the agents too: a capture of them waits
+        // The System, Scheduling and General pages read the advice, the headroom, the login item, the agents and phone access too: a capture of them waits
         // for the readings.
         if shell.snapshot_ref().is_none()
             || shell.advice_in_flight()
             || shell.settings_in_flight()
             || shell.login_in_flight()
             || shell.agents_in_flight()
+            || shell.phone_in_flight()
         {
             return glib::ControlFlow::Continue;
         }

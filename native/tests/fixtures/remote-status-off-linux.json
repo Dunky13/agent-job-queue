@@ -1,0 +1,18 @@
+{
+  "authAdmission": {
+    "max_concurrent": 2,
+    "requests_per_second": 4,
+    "burst": 64,
+    "max_peers": 1024,
+    "peer_ttl_seconds": 600
+  },
+  "certificatePath": "",
+  "configured": false,
+  "enabled": false,
+  "error": null,
+  "firewall": null,
+  "port": 8743,
+  "running": false,
+  "url": "",
+  "username": "agent"
+}

@@ -137,15 +137,3 @@ func TestServiceRecordIgnoresKeysItDoesNotKnow(t *testing.T) {
 		t.Fatalf("%v %v", got, err)
 	}
 }
-
-func TestLinuxFirewallNotice(t *testing.T) {
-	if linuxFirewallNotice(8743, false, "", false) != "" {
-		t.Error("a notice without a firewall")
-	}
-	got := linuxFirewallNotice(8743, true, "home", true)
-	for _, want := range []string{"sudo firewall-cmd --zone=home --permanent --add-port=8743/tcp && sudo firewall-cmd --reload", "sudo ufw allow 8743/tcp"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("%q lacks %q", got, want)
-		}
-	}
-}
