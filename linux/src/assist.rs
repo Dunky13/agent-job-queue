@@ -64,6 +64,15 @@ pub fn size(bytes: usize) -> String {
     }
 }
 
+/// A nullable field Go always writes: `null` is a value, a missing key is a contract error (serde's `Option` would take it as none).
+fn required<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
 fn null_as_empty<'de, D, T>(deserializer: D) -> Result<HashMap<String, T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -76,6 +85,7 @@ where
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Machine {
+    #[serde(deserialize_with = "required")]
     pub brake: Option<Brake>,
     pub cpu_cores: f64,
     pub floor_over_headroom: bool,
@@ -83,6 +93,7 @@ pub struct Machine {
     pub headroom_cpu: i64,
     #[serde(rename = "headroomMemoryPercent")]
     pub headroom_memory: i64,
+    #[serde(deserialize_with = "required")]
     pub limit: Option<i64>,
     pub memory_bytes: i64,
     pub mode: String,
@@ -102,9 +113,11 @@ pub struct Runner {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Target {
+    #[serde(deserialize_with = "required")]
     pub cpu_floor_cores: Option<f64>,
     pub id: String,
     pub label: String,
+    #[serde(deserialize_with = "required")]
     pub memory_floor_bytes: Option<i64>,
     pub project: String,
 }
@@ -139,6 +152,33 @@ pub struct Prepared {
     pub workloads: HashMap<String, WorkItem>,
 }
 
+/// The closed set of suggestion kinds (spec section 8.4); a kind Go does not name is a contract error, not a note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Merge,
+    Split,
+    Label,
+    Limit,
+    Headroom,
+    Pin,
+    Note,
+}
+
+impl Kind {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Split => "split",
+            Self::Label => "label",
+            Self::Limit => "limit",
+            Self::Headroom => "headroom",
+            Self::Pin => "pin",
+            Self::Note => "note",
+        }
+    }
+}
+
 /// One suggested change; each kind carries exactly its own fields (`wire.AssistSuggestion`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -149,7 +189,7 @@ pub struct Suggestion {
     pub feature: Option<String>,
     #[serde(default)]
     pub groups: Vec<String>,
-    pub kind: String,
+    pub kind: Kind,
     #[serde(default)]
     pub label: Option<String>,
     #[serde(default)]
@@ -305,13 +345,13 @@ impl Prepared {
     /// What Apply changes, in real names and values from the report, never the harness's own words. A note, or a short id the
     /// report did not hold, is an error and has no Apply.
     pub fn effect(&self, suggestion: &Suggestion) -> Result<String, String> {
-        match suggestion.kind.as_str() {
-            "merge" => Ok(format!(
+        match suggestion.kind {
+            Kind::Merge => Ok(format!(
                 "Merge {} into {}",
                 name(self.group(suggestion, 0)?),
                 name(self.group(suggestion, 1)?)
             )),
-            "split" => {
+            Kind::Split => {
                 let target = self.group(suggestion, 0)?;
                 Ok(format!(
                     "Split ‘{}’ out of {}",
@@ -319,7 +359,7 @@ impl Prepared {
                     name(target)
                 ))
             }
-            "label" => {
+            Kind::Label => {
                 let target = self.group(suggestion, 0)?;
                 let label = suggestion
                     .label
@@ -327,12 +367,12 @@ impl Prepared {
                     .ok_or("This suggestion has no name.")?;
                 Ok(format!("Rename {} to ‘{label}’", name(target)))
             }
-            "pin" => {
+            Kind::Pin => {
                 let target = self.group(suggestion, 0)?;
                 let (feature, pin) = self.pin(suggestion)?;
                 Ok(format!("Pin {feature} as {pin} for {}", name(target)))
             }
-            "limit" => {
+            Kind::Limit => {
                 let limit = suggestion.limit.ok_or("This suggestion has no limit.")?;
                 let now = self
                     .machine
@@ -340,7 +380,7 @@ impl Prepared {
                     .map_or("none".to_string(), |l| l.to_string());
                 Ok(format!("Limit {now} → {limit}"))
             }
-            "headroom" => {
+            Kind::Headroom => {
                 let parts: Vec<String> = [
                     suggestion
                         .memory_percent
@@ -357,14 +397,14 @@ impl Prepared {
                 }
                 Ok(format!("Headroom {}", parts.join(", ")))
             }
-            _ => Err("A note is for reading; there is nothing to apply.".into()),
+            Kind::Note => Err("A note is for reading; there is nothing to apply.".into()),
         }
     }
 
     /// The question Learning asks for the same change; none for the kinds Learning applies directly.
     pub fn confirmation(&self, suggestion: &Suggestion) -> Option<Confirmation> {
-        match suggestion.kind.as_str() {
-            "merge" => {
+        match suggestion.kind {
+            Kind::Merge => {
                 let (from, into) = (
                     self.group(suggestion, 0).ok()?,
                     self.group(suggestion, 1).ok()?,
@@ -378,7 +418,7 @@ impl Prepared {
                     action: "Share learning",
                 })
             }
-            "split" => {
+            Kind::Split => {
                 let item = self.workload(suggestion).ok()?;
                 Some(Confirmation {
                     title: "Ungroup this workload?",
@@ -396,8 +436,8 @@ impl Prepared {
     /// The existing operations one suggestion maps to, learning changes carrying `revision` so a change made elsewhere since the
     /// report refuses as stale.
     pub fn commands(&self, suggestion: &Suggestion, revision: i64) -> Result<Vec<Command>, String> {
-        Ok(match suggestion.kind.as_str() {
-            "merge" => {
+        Ok(match suggestion.kind {
+            Kind::Merge => {
                 let (from, into) = (self.group(suggestion, 0)?, self.group(suggestion, 1)?);
                 let payload = Merge {
                     revision,
@@ -405,7 +445,7 @@ impl Prepared {
                 };
                 vec![Command::profiles_change("merge", &from.id, json(&payload)?)]
             }
-            "split" => {
+            Kind::Split => {
                 let target = self.group(suggestion, 0)?;
                 let item = self.workload(suggestion)?;
                 let payload = Split {
@@ -418,7 +458,7 @@ impl Prepared {
                     json(&payload)?,
                 )]
             }
-            "label" => {
+            Kind::Label => {
                 let target = self.group(suggestion, 0)?;
                 let label = suggestion
                     .label
@@ -436,7 +476,7 @@ impl Prepared {
                     json(&payload)?,
                 )]
             }
-            "pin" => {
+            Kind::Pin => {
                 let target = self.group(suggestion, 0)?;
                 let (feature, pin) = self.pin(suggestion)?;
                 let payload = Pin {
@@ -450,11 +490,11 @@ impl Prepared {
                     json(&payload)?,
                 )]
             }
-            "limit" => {
+            Kind::Limit => {
                 let limit = suggestion.limit.ok_or("This suggestion has no limit.")?;
                 vec![Command::queue_action(&QueueAction::Limit(limit))]
             }
-            "headroom" => {
+            Kind::Headroom => {
                 let commands: Vec<Command> = [
                     suggestion
                         .memory_percent
@@ -471,7 +511,7 @@ impl Prepared {
                 }
                 commands
             }
-            _ => return Err("A note is for reading; there is nothing to apply.".into()),
+            Kind::Note => return Err("A note is for reading; there is nothing to apply.".into()),
         })
     }
 }
@@ -540,7 +580,16 @@ impl Backend {
             Err(Failure::Stopped) => return Reply::Stopped,
             Err(Failure::Message(message)) => return Reply::Failed(message),
         };
-        match parse_through_go(client, &output) {
+        // Stop also ends this step: Go's decoding is local and short, so it is not interrupted, but an answer that arrives after Stop
+        // is dropped and never shown.
+        if stopper.stopped() {
+            return Reply::Stopped;
+        }
+        let parsed = parse_through_go(client, &output);
+        if stopper.stopped() {
+            return Reply::Stopped;
+        }
+        match parsed {
             Ok(answer) => Reply::Answer(answer),
             Err(error) => Reply::Invalid {
                 message: format!("{} {error}", copy::INVALID),

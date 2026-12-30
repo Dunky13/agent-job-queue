@@ -3,7 +3,7 @@
 //! each by its own click. Every blocking step (Go, the harness) runs off the main thread, so the window never waits. All state and
 //! every decision is in `assist.rs`; this file draws it.
 
-use crate::assist::{self, Backend, Outcome, Phase, Reply, Session, Suggestion, copy};
+use crate::assist::{self, Backend, Kind, Outcome, Phase, Reply, Session, Suggestion, copy};
 use crate::harness::{self, Stopper};
 use crate::model::Tone;
 use crate::style;
@@ -42,6 +42,8 @@ pub struct Assist {
     raw_box: gtk::Box,
     raw: gtk::TextView,
     results: gtk::Box,
+    /// Where the keyboard goes when answers arrive: a heading, not an action, so a key the operator pressed for Send cannot apply.
+    results_heading: gtk::Label,
     summary: gtk::Label,
     none: gtk::Label,
     list: gtk::ListBox,
@@ -112,8 +114,10 @@ impl Assist {
             .selection_mode(gtk::SelectionMode::None)
             .css_classes(["boxed-list"])
             .build();
+        let results_heading = heading(copy::SUGGESTIONS);
+        results_heading.set_focusable(true);
         for widget in [
-            heading(copy::SUGGESTIONS).upcast::<gtk::Widget>(),
+            results_heading.clone().upcast::<gtk::Widget>(),
             summary.clone().upcast(),
             none.clone().upcast(),
             list.clone().upcast(),
@@ -231,6 +235,7 @@ impl Assist {
             raw_box,
             raw,
             results,
+            results_heading,
             summary,
             none,
             list,
@@ -327,6 +332,12 @@ impl Assist {
     #[doc(hidden)]
     pub fn confirmation_dialog(&self) -> Option<adw::AlertDialog> {
         self.confirming.borrow().clone()
+    }
+
+    /// The heading the keyboard goes to when answers arrive, for the tests.
+    #[doc(hidden)]
+    pub fn answers_heading(&self) -> &gtk::Label {
+        &self.results_heading
     }
 
     /// The text the dialog shows as what will be sent, for the tests.
@@ -565,11 +576,9 @@ impl Assist {
                     self.list.append(&widget);
                     rows.push(row);
                 }
-                // The answers are what the operator came for: the first Apply takes the keyboard (a selectable label that
-                // took it first would show all its text selected).
-                if let Some(first) = rows.iter().find_map(|row| row.apply.as_ref()) {
-                    first.grab_focus();
-                }
+                // The answers are what the operator came for, and a key pressed for Send must not land on an Apply: the keyboard
+                // goes to their heading (and a selectable label that took it first would show all its text selected).
+                self.results_heading.grab_focus();
                 *self.rows.borrow_mut() = rows;
             }
             for (index, row) in self.rows.borrow().iter().enumerate() {
@@ -605,14 +614,14 @@ impl Assist {
         index: usize,
         suggestion: &Suggestion,
     ) -> (gtk::ListBoxRow, Row) {
-        let effect = if suggestion.kind == "note" {
+        let effect = if suggestion.kind == Kind::Note {
             None
         } else {
             session.prepared.as_ref().map(|p| p.effect(suggestion))
         };
         let top = gtk::Box::builder().spacing(8).build();
         let kind = label(&["caption-heading", &style::tone_class(Tone::Neutral)]);
-        kind.set_label(&suggestion.kind);
+        kind.set_label(suggestion.kind.word());
         kind.set_valign(gtk::Align::Start);
         let main = label(&["heading"]);
         main.set_hexpand(true);
@@ -627,7 +636,7 @@ impl Assist {
         }
         top.append(&kind);
         top.append(&main);
-        let mut spoken = vec![suggestion.kind.clone(), main.label().to_string()];
+        let mut spoken = vec![suggestion.kind.word().to_string(), main.label().to_string()];
         let apply = match &effect {
             Some(Ok(text)) => {
                 let apply = gtk::Button::builder()
