@@ -198,6 +198,10 @@ internal sealed partial class SystemPage
         AssistDialog.Press(reopened.ButtonNamed(AssistWords.Send)!);
         await reopened.Until(() => assist.Result is not null, "the final answer");
         Check("the answer is on screen again, with the keyboard on its region", reopened.RowCount == 7 && reopened.FocusIsTheRegion);
+        // The state the capture shows differs from the answer capture's by what the person did last: one suggestion applied.
+        AssistDialog.Press(reopened.ApplyOf(3));
+        await reopened.Until(() => assist.IsApplied(3), "the limit to be applied in the reopened dialog");
+        Check("the reopened dialog applies a suggestion as the first did", reopened.OutcomeOf(3) == AssistWords.Applied && Joined(stand.Commands[^1]) == "limit 2 --json");
         seen["final apply names"] = string.Join(" | ", reopened.ApplyNames);
     }
 
