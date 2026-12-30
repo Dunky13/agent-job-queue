@@ -71,6 +71,20 @@ internal sealed partial class AssistDialog
         }
     }
 
+    /// <summary>Whether a state comes within a few seconds: for a check that may be false, so that its failure is a result and not the end of the proof.</summary>
+    internal static async Task<bool> Settles(Func<bool> condition)
+    {
+        try
+        {
+            await Eventually(condition, "a state a check reads");
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            return false;
+        }
+    }
+
     internal void PickerChoose(int index) => picker!.SelectedIndex = index;
 
     internal static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
