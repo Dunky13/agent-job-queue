@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"errors"
 	"fmt"
 	"os"
 )
@@ -11,7 +12,8 @@ type ruleState string
 
 const (
 	ruleAllowed    ruleState = "allowed"    // exactly our rule, nothing defeats it
-	ruleMissing    ruleState = "missing"    // no rule, or one that drifted
+	ruleMissing    ruleState = "missing"    // no rule
+	ruleChanged    ruleState = "changed"    // a rule of our name that is not as we made it: edited, widened, disabled or duplicated
 	ruleShieldsUp  ruleState = "shieldsUp"  // the Private profile blocks all incoming connections
 	rulePolicy     ruleState = "policy"     // Group Policy ignores locally created rules
 	ruleBlockRule  ruleState = "blockRule"  // an enabled Block rule overrides ours
@@ -20,7 +22,7 @@ const (
 
 func (s ruleState) known() bool {
 	switch s {
-	case ruleAllowed, ruleMissing, ruleShieldsUp, rulePolicy, ruleBlockRule, ruleUnreadable:
+	case ruleAllowed, ruleMissing, ruleChanged, ruleShieldsUp, rulePolicy, ruleBlockRule, ruleUnreadable:
 		return true
 	}
 	return false
@@ -59,6 +61,10 @@ func ruleStatusFor(enabled bool, port int, state ruleState) *firewallRuleStatus 
 		message = "Windows Firewall has no rule for phone access, so phones cannot connect. Turn phone access off and on again to add it."
 	case state == ruleMissing:
 		message = "Phone access is off, so Windows Firewall needs no rule."
+	case state == ruleChanged && enabled:
+		message = "Windows Firewall has a rule for phone access that is not as Agent Queue made it, so phones may be let in from more places than intended, or not at all. Turn phone access off and on again to put it right."
+	case state == ruleChanged:
+		message = "A Windows Firewall rule for phone access remains and is not as Agent Queue made it. Turn phone access on and off again to remove it."
 	case state == ruleShieldsUp:
 		message = "Windows Firewall blocks all incoming connections on private networks, so phones cannot connect. Turn off \"Block all incoming connections\" for the Private profile in Windows Security."
 	case state == rulePolicy:
@@ -93,15 +99,37 @@ func (c *controller) storedRule(settings *Settings) *firewallRuleStatus {
 }
 
 // checkRule looks at the firewall again, as the page does when it opens and on Refresh, after the person may have changed it by hand. It
-// asks for nothing: reading needs no administrator rights.
+// asks for nothing: reading needs no administrator rights. Reading can take a minute and enable and disable hold the lock for the whole
+// prompt, so the probe runs outside the lock; the answer is kept only if the lock is free and the settings it was asked about (access on
+// or off, the port) are what they still are, so it can never overwrite what a change that ran meanwhile recorded.
 func (c *controller) checkRule() {
-	settings, err := loadSettings(c.p)
-	if err != nil || settings == nil {
+	before, err := loadSettings(c.p)
+	if err != nil || before == nil {
 		return
 	}
 	program, err := os.Executable()
 	if err != nil {
 		return
 	}
-	c.recordRule(settings.Port, c.firewall.check(program, settings.Port))
+	found := c.firewall.check(program, before.Port)
+	unlock, err := c.lock("control.lock", true)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	if after, err := loadSettings(c.p); err != nil || after == nil || after.Port != before.Port || after.Enabled != before.Enabled {
+		return
+	}
+	c.recordRule(before.Port, found)
+}
+
+// recordFailedEnsure keeps what a failed enable found, when it found something, and otherwise forgets what an earlier look said: a
+// declined prompt or an unreadable firewall says nothing about the rule, and an old "allowed" must not outlive it.
+func (c *controller) recordFailedEnsure(port int, cause error) {
+	var blocked *firewallBlocked
+	if errors.As(cause, &blocked) {
+		c.recordRule(port, blocked.reason)
+		return
+	}
+	_ = removeIfExists(c.p.firewallFile)
 }

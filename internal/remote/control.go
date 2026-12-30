@@ -919,6 +919,7 @@ func (c *controller) enable() error {
 			return err
 		}
 		if err := c.firewallStep(func() error { return c.firewall.ensure(program, settings.Port, !c.installMigration) }); err != nil {
+			c.recordFailedEnsure(settings.Port, err)
 			return c.firewallFailure(settings, err)
 		}
 		// ensure verified the rule after writing it, so what is kept is what was seen.

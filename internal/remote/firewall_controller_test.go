@@ -17,10 +17,14 @@ type recordingFirewall struct {
 	during               func()    // runs inside each call, as the prompt would
 	found                ruleState // what check finds; empty is allowed
 	checks               int
+	onCheck              func() // runs inside check, as the minute of PowerShell would
 }
 
 func (f *recordingFirewall) check(string, int) ruleState {
 	f.checks++
+	if f.onCheck != nil {
+		f.onCheck()
+	}
 	if f.found == "" {
 		return ruleAllowed
 	}
@@ -323,5 +327,67 @@ func TestADeclinedPromptRecordsNoRule(t *testing.T) {
 	_ = c.enable()
 	if _, err := os.Lstat(c.p.firewallFile); !os.IsNotExist(err) {
 		t.Fatalf("a rule was recorded after a declined prompt: %v", err)
+	}
+}
+
+// A failed enable never leaves an older "allowed" standing: what it found is kept when it found something, and the fact is forgotten when it
+// did not (a declined prompt says nothing about the rule).
+func TestAFailedEnableDoesNotLeaveAStaleAllowed(t *testing.T) {
+	for name, cause := range map[string]error{
+		"a Block rule":           &firewallBlocked{ruleBlockRule, "Windows Firewall has a Block rule"},
+		"shields up":             &firewallBlocked{ruleShieldsUp, "shields up"},
+		"a declined prompt":      errFirewallDeclined,
+		"an unreadable firewall": errors.New("PowerShell is restricted"),
+	} {
+		c, f := firewallController(t, false)
+		c.recordRule(testSettings().Port, ruleAllowed)
+		f.ensureErr = cause
+		if err := c.enable(); err == nil {
+			t.Fatalf("%s: enable succeeded", name)
+		}
+		var blocked *firewallBlocked
+		status, err := c.status()
+		if err != nil {
+			t.Fatal(err)
+		}
+		shown, _ := status["firewallRule"].(*firewallRuleStatus)
+		switch {
+		case errors.As(cause, &blocked):
+			if shown == nil || shown.State != "blocked" {
+				t.Errorf("%s: the status says %+v", name, shown)
+			}
+		case shown != nil:
+			t.Errorf("%s: a stale fact survived: %+v", name, shown)
+		}
+	}
+}
+
+// What a check found is kept only if no change ran meanwhile: it must not overwrite what enable or disable recorded.
+func TestACheckThatRacedAChangeKeepsNothing(t *testing.T) {
+	c, f := firewallController(t, true)
+	c.recordRule(testSettings().Port, ruleAllowed)
+	f.found = ruleMissing
+	f.onCheck = func() {
+		settings, _ := loadSettings(c.p)
+		settings.Enabled = false
+		if err := writePrivate(c.p.config, settings); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.checkFirewall()
+	var facts ruleFacts
+	if err := readPrivate(c.p.firewallFile, &facts); err != nil || facts.State != ruleAllowed {
+		t.Fatalf("a check that began before a change recorded %+v (%v)", facts, err)
+	}
+	// And with the lock held by a change in progress, it records nothing either.
+	f.onCheck = nil
+	unlock, err := c.lock("control.lock", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.checkFirewall()
+	unlock()
+	if err := readPrivate(c.p.firewallFile, &facts); err != nil || facts.State != ruleAllowed {
+		t.Fatalf("a check recorded while a change held the lock: %+v (%v)", facts, err)
 	}
 }

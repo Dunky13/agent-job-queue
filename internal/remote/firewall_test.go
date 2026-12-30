@@ -369,8 +369,12 @@ func TestWindowsFirewallCheckSaysWhatItFound(t *testing.T) {
 	drifted := goodRule()
 	drifted.RemoteAddress = "Any"
 	f.found = []firewallRule{drifted}
-	if got := f.rules.check(testProgram, 8743); got != ruleMissing {
-		t.Errorf("a drifted rule is not the rule: %s", got)
+	if got := f.rules.check(testProgram, 8743); got != ruleChanged {
+		t.Errorf("a drifted rule is not the rule, and is not no rule either: %s", got)
+	}
+	f.found = []firewallRule{goodRule(), goodRule()}
+	if got := f.rules.check(testProgram, 8743); got != ruleChanged {
+		t.Errorf("a duplicated rule: %s", got)
 	}
 	f.found = []firewallRule{goodRule(), {Name: "{GUID}", Enabled: "True", Direction: "Inbound", Action: "Block", Profile: "Private", Program: testProgram}}
 	if got := f.rules.check(testProgram, 8743); got != ruleBlockRule {

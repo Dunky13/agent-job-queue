@@ -284,28 +284,35 @@ func (r *rules) list(program string) (firewallReport, error) {
 	return decodeFirewallReport(output)
 }
 
-// state is whether our rule is exactly right, and an error when something would defeat it: a Block
+// state is what our rule is (allowed when exactly right, changed when it is ours by name but not as made), and an error when something would defeat it: a Block
 // rule, "block all incoming connections" on the Private profile, or Group Policy ignoring local rules.
-func (r *rules) state(program string, port int) (ok bool, err error) {
+func (r *rules) state(program string, port int) (found ruleState, err error) {
 	report, err := r.list(program)
 	if err != nil {
-		return false, err
+		return ruleUnreadable, err
 	}
 	if strings.EqualFold(report.Private.AllowInboundRules, "False") {
-		return false, &firewallBlocked{ruleShieldsUp, "Windows Firewall blocks all incoming connections on private networks (shields up). Turn off \"Block all incoming connections\" for the Private profile in Windows Security, then enable phone access again"}
+		return ruleShieldsUp, &firewallBlocked{ruleShieldsUp, "Windows Firewall blocks all incoming connections on private networks (shields up). Turn off \"Block all incoming connections\" for the Private profile in Windows Security, then enable phone access again"}
 	}
 	if strings.EqualFold(report.Private.AllowLocalFirewallRules, "False") {
-		return false, &firewallBlocked{rulePolicy, "Group Policy makes Windows Firewall ignore locally created rules on private networks, so a phone cannot be allowed in. Ask the administrator of this computer to allow it"}
+		return rulePolicy, &firewallBlocked{rulePolicy, "Group Policy makes Windows Firewall ignore locally created rules on private networks, so a phone cannot be allowed in. Ask the administrator of this computer to allow it"}
 	}
 	var ours []firewallRule
 	for _, rule := range report.Rules {
 		if rule.Name == r.id {
 			ours = append(ours, rule)
 		} else if rule.blocks(program, port) {
-			return false, &firewallBlocked{ruleBlockRule, fmt.Sprintf("Windows Firewall has a Block rule named %q for %s, which overrides any allow rule. Remove it in Windows Defender Firewall with Advanced Security (Inbound Rules), or run Remove-NetFirewallRule -Name %s as an administrator, then enable phone access again", rule.Name, program, rule.Name)}
+			return ruleBlockRule, &firewallBlocked{ruleBlockRule, fmt.Sprintf("Windows Firewall has a Block rule named %q for %s, which overrides any allow rule. Remove it in Windows Defender Firewall with Advanced Security (Inbound Rules), or run Remove-NetFirewallRule -Name %s as an administrator, then enable phone access again", rule.Name, program, rule.Name)}
 		}
 	}
-	return len(ours) == 1 && ours[0].matches(program, port), nil
+	switch {
+	case len(ours) == 0:
+		return ruleMissing, nil
+	case len(ours) == 1 && ours[0].matches(program, port):
+		return ruleAllowed, nil
+	}
+	// Ours by name, but edited, widened or duplicated: not the rule that was made, and never reported as it.
+	return ruleChanged, nil
 }
 
 // firewallBlocked is a state in which no rule of ours could let a phone in. It reads as the sentence that says why, and carries which
@@ -325,17 +332,15 @@ func (r *rules) check(program string, port int) ruleState {
 		}
 		program = long
 	}
-	ok, err := r.state(program, port)
+	found, err := r.state(program, port)
 	var blocked *firewallBlocked
 	switch {
 	case errors.As(err, &blocked):
 		return blocked.reason
 	case err != nil:
 		return ruleUnreadable
-	case ok:
-		return ruleAllowed
 	}
-	return ruleMissing
+	return found
 }
 
 func (r *rules) ensure(program string, port int, prompt bool) error {
@@ -346,7 +351,7 @@ func (r *rules) ensure(program string, port int, prompt bool) error {
 		}
 		program = long
 	}
-	if ok, err := r.state(program, port); err != nil || ok {
+	if found, err := r.state(program, port); err != nil || found == ruleAllowed {
 		return err
 	}
 	if !prompt {
@@ -359,7 +364,7 @@ func (r *rules) ensure(program string, port int, prompt bool) error {
 	if err := r.write(script); err != nil {
 		return err
 	}
-	if ok, err := r.state(program, port); err != nil || !ok {
+	if found, err := r.state(program, port); err != nil || found != ruleAllowed {
 		return errors.Join(errors.New("The Windows Firewall rule for phone access is not as intended after the change"), err)
 	}
 	return nil

@@ -98,6 +98,8 @@ func TestStatusContractGoldenWindows(t *testing.T) {
 		"remote-status-public-windows.json": withFirewallRule(statusDocument(admission, true, true, true, url, 8443, certificate, publicNetworkNotice, nil), ruleStatusFor(true, 8443, ruleAllowed)),
 		// On, and something in Windows Firewall defeats the rule.
 		"remote-status-blocked-windows.json": withFirewallRule(statusDocument(admission, true, true, true, url, 8443, certificate, nil, nil), ruleStatusFor(true, 8443, ruleBlockRule)),
+		// On, and the rule is ours by name but has been edited or widened.
+		"remote-status-changed-windows.json": withFirewallRule(statusDocument(admission, true, true, true, url, 8443, certificate, nil, nil), ruleStatusFor(true, 8443, ruleChanged)),
 		// Configured, but not yet looked at again.
 		"remote-status-unchecked-windows.json": withFirewallRule(statusDocument(admission, true, true, true, url, 8443, certificate, nil, nil), nil),
 		// What a failed command prints: the declined prompt, and the one refusal that is about the password.
