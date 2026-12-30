@@ -167,7 +167,7 @@ internal sealed partial class PhonePage
         Press(revealButton);
         var revealFailure = "Cannot show the certificate: File Explorer did not start.";
         Check("a request Windows refuses is told on its own line, said once, and Go's state stays", LocalText == revealFailure && Announce.Log.Count == said + 1 && Announce.Log[^1] == revealFailure && toggle.IsOn);
-        recorded.RefuseNext = "The clipboard is busy.";
+        recorded.RefuseCopy = "The clipboard is busy.";
         Press(copyButton);
         Check("a copy the clipboard refuses is told in the Mac's words for the address", LocalText == "Cannot copy the address: The clipboard is busy.");
         await RefreshNowAsync();
