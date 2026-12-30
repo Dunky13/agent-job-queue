@@ -605,7 +605,9 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ($byName.ContainsKey('Refresh')) 'UI Automation has no Refresh button.'
       Assert-That ($byName.ContainsKey('New password') -and $byName['New password'].type -eq 'ControlType.Edit') "UI Automation has no edit named 'New password': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
       Assert-That ($byName.ContainsKey($phone.button)) "UI Automation has no button named '$($phone.button)'."
-      Assert-That ($byName.ContainsKey('Copy address') -eq ($phone.address -ne '')) "UI Automation's Copy address button is $($byName.ContainsKey('Copy address')), the page shows the address '$($phone.address)'."
+      # The walkthrough copied the address, so its button says Copied (the Mac's word) to a screen reader as well.
+      $copyName = if ($Prove -eq 'phone') { 'Copied' } else { 'Copy address' }
+      Assert-That ($byName.ContainsKey($copyName) -eq ($phone.address -ne '')) "UI Automation's $copyName button is $($byName.ContainsKey($copyName)), the page shows the address '$($phone.address)'."
       Assert-That ($byName.ContainsKey('Show in Explorer') -eq ($phone.reveal -eq 'yes')) "UI Automation's Show in Explorer button is $($byName.ContainsKey('Show in Explorer')), the page shows it: $($phone.reveal)."
       Assert-That (-not $byName.ContainsKey('Show in Finder') -and -not $byName.ContainsKey('Share certificate')) 'the page offers the Mac''s Finder or share sheet.'
     }
