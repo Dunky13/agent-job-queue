@@ -35,6 +35,7 @@ pub fn when_ready(
             || shell.login_in_flight()
             || shell.agents_in_flight()
             || shell.phone_in_flight()
+            || shell.assist_in_flight()
         {
             return glib::ControlFlow::Continue;
         }
