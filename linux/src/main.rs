@@ -64,6 +64,10 @@ impl App {
             background.withdraw_all();
         }
         if let Some(shell) = self.shell.borrow().as_ref() {
+            // An Ask agent run is not a supervised helper: nothing else would enforce its limits once the app is gone.
+            if let Some(assist) = shell.assist_dialog() {
+                assist.stop_for_quit();
+            }
             shell.window.set_visible(false);
         }
         // Without a supervisor, or with one whose thread is gone, no `Stopped` will come: end the app now.
@@ -182,6 +186,18 @@ fn main() -> ExitCode {
                         std::process::exit(1);
                     }
                 }
+            }
+            if let (Some(path), Source::Fixture(..)) = (&options.assist_prepared, &source) {
+                let read = |path: &str| {
+                    std::fs::read(path).unwrap_or_else(|error| {
+                        eprintln!("agent-queue: cannot read {path}: {error}");
+                        std::process::exit(1);
+                    })
+                };
+                let answer = options.assist_answer.as_deref().map(read);
+                let send = answer.is_some();
+                window.set_assist_recording(read(path), answer.unwrap_or_default());
+                window.open_assist_when_shown(send);
             }
             if let (Some(path), Source::Fixture(..)) = (&options.updates, &source) {
                 match std::fs::read(path) {
