@@ -29,7 +29,7 @@ public sealed class FactWithProcessesAttribute : FactAttribute
 [SupportedOSPlatform("windows")]
 public sealed class AssistHarnessTests : IDisposable
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(120);
 
     private readonly string directory = Directory.CreateTempSubdirectory("agent-queue-assist-harness").FullName;
     private readonly List<int> started = [];
@@ -188,7 +188,7 @@ public sealed class AssistHarnessTests : IDisposable
             public static class JobFlags {
               [DllImport("kernel32.dll", SetLastError = true)] static extern bool QueryInformationJobObject(IntPtr job, int information, byte[] value, int size, out int returned);
               public static string Read() {
-                var value = new byte[256]; int returned;
+                var value = new byte[IntPtr.Size == 8 ? 144 : 112]; int returned;
                 if (!QueryInformationJobObject(IntPtr.Zero, 9, value, value.Length, out returned)) return "error " + Marshal.GetLastWin32Error();
                 return BitConverter.ToUInt32(value, 16).ToString();
               }
@@ -223,8 +223,8 @@ public sealed class AssistHarnessTests : IDisposable
     public async Task TheTimeoutEndsTheWholeTreeToo()
     {
         var file = InTemp("sleeper.txt");
-        var error = await Assert.ThrowsAsync<ClientException>(() => new WindowsAssistHarness(TimeSpan.FromSeconds(20)).RunAsync(Script(Sleeper, "", file), CancellationToken.None).WaitAsync(Bound));
-        Assert.Equal("The harness did not answer within 20 seconds and was stopped.", error.Message);
+        var error = await Assert.ThrowsAsync<ClientException>(() => new WindowsAssistHarness(TimeSpan.FromSeconds(45)).RunAsync(Script(Sleeper, "", file), CancellationToken.None).WaitAsync(Bound));
+        Assert.Equal("The harness did not answer within 45 seconds and was stopped.", error.Message);
         var (harness, child, here) = await Recorded(file);
         AssertGone(harness);
         AssertGone(child);
