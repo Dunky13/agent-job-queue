@@ -3,7 +3,11 @@ using System.Text;
 
 namespace AgentQueue.Core.Cli;
 
-public sealed class ClientException(string message) : Exception(message);
+public sealed class ClientException(string message) : Exception(message)
+{
+    /// <summary>True only for <c>agent-remote configure</c>'s own refusal of the password (<c>"kind": "password"</c>): the one failure that is about the password field.</summary>
+    public bool AboutPassword { get; init; }
+}
 
 public sealed record ProcessResult(int ExitCode, string Output);
 
@@ -22,24 +26,51 @@ public sealed class ProcessRunner : IProcessRunner
 {
     public const int MaxOutputBytes = 2_097_152;
 
+    /// <summary>
+    /// Takes every test-mode variable out of the environment handed to <c>agent-remote.exe</c>: all of <c>AGENT_REMOTE_*</c> and <c>AGENT_QUEUE_INSTALL_TEST_MODE</c>, which together are
+    /// what its controller reads to move its state, settings and tools. This app never asks for a test mode, so whatever its own environment carries for one is not passed on.
+    /// Any other program's environment is left alone. A function of the environment it is given, so a test needs no process-wide variable.
+    /// </summary>
+    public static void WithoutTestMode(IDictionary<string, string?> environment, string executable)
+    {
+        if (!string.Equals(Path.GetFileName(executable), "agent-remote.exe", StringComparison.OrdinalIgnoreCase)) return;
+        foreach (var name in environment.Keys.Where(k => k.StartsWith("AGENT_REMOTE_", StringComparison.OrdinalIgnoreCase) || string.Equals(k, "AGENT_QUEUE_INSTALL_TEST_MODE", StringComparison.OrdinalIgnoreCase)).ToList())
+            environment.Remove(name);
+    }
+
+    /// <summary>
+    /// How a controller is started, which is the only way <see cref="RunAsync"/> starts one: no shell, its standard streams redirected, no window, and no test mode in the
+    /// environment of <c>agent-remote.exe</c>. <paramref name="environment"/> stands in for the process's own environment, so a test needs no process-wide variable.
+    /// </summary>
+    public static ProcessStartInfo StartInfo(string executable, IReadOnlyList<string> arguments, IDictionary<string, string?>? environment = null)
+    {
+        var info = new ProcessStartInfo(executable)
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = Path.GetDirectoryName(executable) ?? "",
+        };
+        foreach (var argument in arguments) info.ArgumentList.Add(argument);
+        if (environment is not null)
+        {
+            info.Environment.Clear();
+            foreach (var (name, value) in environment) info.Environment[name] = value;
+        }
+        // The phone-access controller has test modes that move its state and settings, and are for the release checks run from a shell. This app never
+        // asks for one, so whatever its own environment carries for them is not handed on (the Linux app does the same).
+        WithoutTestMode(info.Environment, executable);
+        return info;
+    }
+
     public async Task<ProcessResult> RunAsync(string executable, IReadOnlyList<string> arguments, string? input, TimeSpan timeout, CancellationToken cancellation)
     {
-        using var process = new Process
-        {
-            StartInfo = new ProcessStartInfo(executable)
-            {
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = Path.GetDirectoryName(executable) ?? "",
-            },
-        };
-        foreach (var argument in arguments) process.StartInfo.ArgumentList.Add(argument);
+        using var process = new Process { StartInfo = StartInfo(executable, arguments) };
         try
         {
             process.Start();

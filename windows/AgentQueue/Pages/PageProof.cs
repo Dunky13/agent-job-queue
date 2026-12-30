@@ -34,6 +34,7 @@ internal static class ProofKit
         HyperlinkButton link => "link " + AutomationProperties.GetName(link),
         ComboBox combo => "combo " + AutomationProperties.GetName(combo),
         ToggleSwitch toggle => "switch " + AutomationProperties.GetName(toggle),
+        PasswordBox box => "password " + AutomationProperties.GetName(box),
         // A number box is its text box and its two spin buttons to the keyboard; it is one stop, named for the box.
         TextBox text when Ancestor<NumberBox>(text) is { } number => "number " + AutomationProperties.GetName(number),
         NumberBox number => "number " + AutomationProperties.GetName(number),
