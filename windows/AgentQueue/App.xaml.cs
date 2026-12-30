@@ -61,10 +61,20 @@ public partial class App : Application, IDisposable
         if (options.Theme is { } theme) RequestedTheme = theme == "dark" ? ApplicationTheme.Dark : ApplicationTheme.Light;
     }
 
+    // The answer Windows gives about notifications, for a recorded run: one of its words, or its own answer on this machine ("live").
+    private static Func<NotificationAnswer>? RecordedNotifications(string? name)
+    {
+        if (name is null) return null;
+        if (name == "live") return WindowsNotifications.Read;
+        var answer = Enum.Parse<NotificationAnswer>(name, ignoreCase: true);
+        return () => answer;
+    }
+
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         IQueueBackend backend = options.StatusFixture is { } fixture
-            ? new FixtureBackend(fixture, options.AdviceFixture, options.SettingsFixture, options.AgentsFixture, options.AgentsUnavailable)
+            ? new FixtureBackend(fixture, options.AdviceFixture, options.SettingsFixture, options.AgentsFixture, options.AgentsUnavailable, options.PhoneFixture,
+                RecordedNotifications(options.NotificationsFixture))
 #if TEST_HOOKS
             : options.StartupFixture is not null ? new PendingBackend()
 #endif
@@ -75,6 +85,8 @@ public partial class App : Application, IDisposable
         {
             // A frame cannot settle around a spinner that turns, so a run that is captured draws it still.
             Pages.AgentsPage.StillSpinner = true;
+            // The Phone access page's poll would read between a proof's steps; the proof reads by hand and checks the poll on its own.
+            Pages.PhonePage.PollEnabled = false;
             if (options.AgentsJournal) TestJournal.Open(smoke + ".journal");
             if (backend is FixtureBackend recordedQueue)
             {
@@ -91,6 +103,9 @@ public partial class App : Application, IDisposable
 #endif
         var login = new LoginItem(registry, Environment.ProcessPath ?? throw new InvalidOperationException("Windows did not say where this app runs from."));
         window = new MainWindow(monitor, options, login);
+        // Once Go has recorded a phone-access change the page tells the helper supervisor, which starts or stops the service. A recorded run has no helpers: it notes the
+        // request, so the launch check can see that it was made.
+        window.HelpersPhoneAccess = on => supervisor is { } helpers ? helpers.SetPhoneAccessAsync(on) : Task.CompletedTask;
         tray = new TrayIcon(OnTrayCommand, () => window.RefreshIcon(), Fault.Report);
         var queue = DispatcherQueue.GetForCurrentThread();
         // A later launch's request, and any that waited while this one started, are served on this thread; the launch ends once it was.

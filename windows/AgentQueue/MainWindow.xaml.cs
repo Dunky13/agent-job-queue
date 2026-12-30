@@ -18,6 +18,8 @@ public sealed partial class MainWindow : Window
     private SchedulingPage? schedulingPage;
     private GeneralPage? generalPage;
     private AgentsPage? agentsPage;
+    private PhonePage? phonePage;
+    private PermissionsPage? permissionsPage;
     private readonly LoginItem login;
 
     internal MainWindow(QueueMonitor monitor, StartupOptions options, LoginItem login)
@@ -180,6 +182,17 @@ public sealed partial class MainWindow : Window
 
     internal bool SchedulingListening => schedulingPage?.IsListening ?? false;
 
+    /// <summary>What the Phone access page does once Go has recorded a change: tells the helper supervisor to start or stop the service. The app sets it; a recorded run sets nothing.</summary>
+    internal Func<bool, Task> HelpersPhoneAccess { get; set; } = _ => Task.CompletedTask;
+
+    /// <summary>Whether the Phone access page, if it is the open one, has an outcome for its first read; likewise the Permissions page.</summary>
+    internal bool PhoneRead => phonePage?.HasRead ?? options.DebugPlaceholder;
+
+    internal bool PermissionsRead => permissionsPage?.HasRead ?? options.DebugPlaceholder;
+
+    /// <summary>Whether the Phone access page is polling the status, which it does while it and the window are on screen.</summary>
+    internal bool PhoneListening => phonePage?.IsListening ?? false;
+
     /// <summary>Whether the Agents page, if it is the open one, has an outcome for its first read.</summary>
     internal bool AgentsRead => agentsPage?.HasRead ?? options.DebugPlaceholder;
 
@@ -195,6 +208,14 @@ public sealed partial class MainWindow : Window
     internal Task<PageProof>? ProveAgentsAsync() => agentsPage?.ProveAsync();
 
     internal Dictionary<string, string>? AgentsShown() => agentsPage?.Shown();
+
+    internal Task<PageProof>? ProvePhoneAsync() => phonePage?.ProveAsync();
+
+    internal Dictionary<string, string>? PhoneShown() => phonePage?.Shown();
+
+    internal Task<PageProof>? ProvePermissionsAsync() => permissionsPage?.ProveAsync();
+
+    internal Dictionary<string, string>? PermissionsShown() => permissionsPage?.Shown();
 
     internal Task<PageProof>? ProveGeneralAsync() => generalPage?.ProveAsync();
 
@@ -329,6 +350,8 @@ public sealed partial class MainWindow : Window
             "scheduling" => schedulingPage ??= new SchedulingPage(monitor),
             "general" => generalPage ??= new GeneralPage(login, monitor.Backend.Desktop),
             "agents" => agentsPage ??= new AgentsPage(monitor.Backend),
+            "phoneAccess" => phonePage ??= new PhonePage(monitor, on => HelpersPhoneAccess(on)),
+            "permissions" => permissionsPage ??= new PermissionsPage(monitor.Backend),
             _ => PageScaffold.Placeholder(page),
         };
         sender.Content = view;

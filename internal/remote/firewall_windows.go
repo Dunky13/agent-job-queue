@@ -18,6 +18,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"github.com/Dunky13/agent-job-queue/internal/appservices"
 	"golang.org/x/sys/windows"
 )
 
@@ -166,7 +167,7 @@ func plainStderr(text string) string {
 // error, so an unreadable firewall is never mistaken for an empty one. It honours the caller's
 // context and has a budget of a minute within it.
 func powershellOutput(ctx context.Context, script string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, appservices.FirewallReadTimeout)
 	defer cancel()
 	program, err := powershellPath()
 	if err != nil {
@@ -221,7 +222,7 @@ func powershellElevated(ctx context.Context, owner windows.Handle, script string
 	}
 	arguments := powershellArguments(script)
 	if windows.GetCurrentProcessToken().IsElevated() {
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, appservices.FirewallElevatedTimeout)
 		defer cancel()
 		cmd, closeToken, err := powershellCommand(ctx, program, arguments)
 		if err != nil {
@@ -299,7 +300,7 @@ func runAs(ctx context.Context, owner windows.Handle, program, parameters string
 	}
 	defer windows.CloseHandle(info.process)
 	// The prompt is answered; what runs after it has its own budget.
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, appservices.FirewallElevatedTimeout)
 	defer cancel()
 	for {
 		event, err := windows.WaitForSingleObject(info.process, 200)
