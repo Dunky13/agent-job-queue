@@ -158,6 +158,23 @@ fn window(app: &adw::Application, source: Source) -> Rc<Shell> {
     shell
 }
 
+/// The dialog says it closed once libadwaita has finished closing it, which can be a frame after `force_close` returns: wait for
+/// frames, within a bound, and say what state it was in when it never does.
+fn closes(shell: &Rc<Shell>, assist: &agent_queue::assist_dialog::Assist) {
+    for _ in 0..240 {
+        if assist.is_closed() {
+            return;
+        }
+        super::frames(&shell.window, 1);
+    }
+    panic!(
+        "the dialog did not report closed in 240 frames: mapped {}, phase {:?}, in flight {}",
+        assist.dialog.is_mapped(),
+        assist.phase(),
+        assist.in_flight_steps()
+    );
+}
+
 pub fn assist(app: &adw::Application) {
     super::watch_allocation_warnings();
     let criticals = super::gtk_warning_count();
@@ -290,9 +307,7 @@ fn recorded(app: &adw::Application) {
 
     // Closing the dialog ends it; the next opening starts clean.
     assist.dialog.force_close();
-    while !assist.is_closed() {
-        glib::MainContext::default().iteration(true);
-    }
+    closes(&shell, &assist);
     let again = shell.open_assist().expect("opens again");
     wait(&shell);
     assert!(!has(&texts(&again), copy::SUGGESTIONS));
@@ -495,10 +510,7 @@ fn stopping(app: &adw::Application) {
         std::thread::yield_now();
     }
     assist.dialog.force_close();
-    // The dialog says it closed when libadwaita has finished closing it, which on 1.5 is after this call returns.
-    while !assist.is_closed() {
-        glib::MainContext::default().iteration(true);
-    }
+    closes(&shell, &assist);
     wait(&shell);
     shell.window.destroy();
 }

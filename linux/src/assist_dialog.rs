@@ -338,6 +338,12 @@ impl Assist {
             .to_string()
     }
 
+    /// How many steps are on their way, for the tests' diagnostics.
+    #[doc(hidden)]
+    pub fn in_flight_steps(&self) -> u32 {
+        self.in_flight.get()
+    }
+
     /// Whether Go or the harness has a step on its way.
     pub fn in_flight(&self) -> bool {
         self.in_flight.get() > 0
