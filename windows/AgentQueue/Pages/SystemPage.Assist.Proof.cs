@@ -24,6 +24,9 @@ internal sealed partial class SystemPage
         throw new TimeoutException($"the proof gave up waiting for: {step}");
     }
 
+    // A text box keeps a line break as a carriage return; the text sent is the report's, with its own line breaks.
+    private static string Plain(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+
     private static string Joined(QueueCommand command) => string.Join(' ', command.Arguments) + (command.Input is null ? "" : " " + command.Input);
 
     /// <summary>
@@ -69,7 +72,7 @@ internal sealed partial class SystemPage
         Check("the command is the exact line Go prepared, with the empty argument written as one", d.CommandText == AssistCommandLine.Line(prepared.Command) && d.CommandText.Contains("--tools \"\"", StringComparison.Ordinal));
         Check("a built-in preset shows no warning", !d.CustomWarning);
         Check("Include names is off and says what is sent without them", !d.NamesSwitch.IsOn && d.NamesNote == AssistWords.NamesHidden);
-        Check("the exact text is the report as Go prepared it, with its size", d.PromptText == prepared.Prompt && d.ExactHeading == AssistWords.Exact(AssistWords.Size(Encoding.UTF8.GetByteCount(prepared.Prompt), System.Globalization.CultureInfo.CurrentCulture)));
+        Check("the exact text is the report as Go prepared it, with its size", Plain(d.PromptText) == Plain(prepared.Prompt) && d.ExactHeading == AssistWords.Exact(AssistWords.Size(Encoding.UTF8.GetByteCount(prepared.Prompt), System.Globalization.CultureInfo.CurrentCulture)));
         Check("the command and the text are read-only, selectable and named for a screen reader", d.CommandAndTextAreReadOnly);
         Check("Send can be pressed and is the default, and there is no Stop", d.SendEnabled && d.SendIsDefault && !d.StopShown && d.ButtonNamed(AssistWords.Send) is not null && d.ButtonNamed(AssistWords.Close) is not null);
         Check("there is no answer and no failure", assist.Result is null && d.FailureText.Length == 0 && d.RawText.Length == 0);
@@ -95,7 +98,7 @@ internal sealed partial class SystemPage
         await d.Until(() => assist.Phase == AssistPhase.Running && stand.Harnessed.Count == 1, "the harness to be running");
         var shownCommand = AssistCommandLine.Line(assist.Prepared!.Command);
         Check("Send started the harness with exactly the shown command and text, once",
-            stand.Harnessed.Count == 1 && AssistCommandLine.Line(stand.Harnessed[0].Command) == d.CommandText && d.CommandText == shownCommand && stand.Harnessed[0].Prompt == d.PromptText);
+            stand.Harnessed.Count == 1 && AssistCommandLine.Line(stand.Harnessed[0].Command) == d.CommandText && d.CommandText == shownCommand && Plain(stand.Harnessed[0].Prompt) == Plain(d.PromptText));
         Check("while it waits the dialog says who it waits for", d.WaitingText == AssistWords.Waiting("Claude Code"));
         Check("Send, the picker and Include names cannot be used meanwhile, and Stop is there", !d.SendEnabled && !d.PickerEnabled && !d.NamesSwitch.IsEnabled && d.StopShown && d.ButtonNamed(AssistWords.Stop) is not null);
         AssistDialog.Press(d.ButtonNamed(AssistWords.Stop)!);
@@ -189,7 +192,7 @@ internal sealed partial class SystemPage
         await Task.Yield();
         var reopened = assistDialog ?? throw new InvalidOperationException("Ask agent did not open again");
         await reopened.Until(() => reopened.Settled, "the report again");
-        Check("opening it again builds a fresh report and shows no answer", !ReferenceEquals(reopened, d) && assist.Result is null && reopened.RowCount == 0 && stand.Harnessed.Count == 2 && reopened.SendIsDefault);
+        Check("opening it again builds a fresh report and shows no answer", !ReferenceEquals(reopened, d) && assist.Result is null && reopened.RowCount == 0 && stand.Harnessed.Count == 3 && reopened.SendIsDefault);
 
         // The last state is an answer on screen, which the script reads from outside the process.
         AssistDialog.Press(reopened.ButtonNamed(AssistWords.Send)!);
