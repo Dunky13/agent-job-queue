@@ -10,7 +10,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
@@ -50,15 +50,45 @@ struct Inner {
     /// The harness's process group, from its start until this run has cleaned up.
     group: Option<i32>,
     stopped: bool,
+    /// A run has started and has not yet cleaned up after itself, its working directory included.
+    running: bool,
+}
+
+#[derive(Default)]
+struct Shared {
+    inner: Mutex<Inner>,
+    done: Condvar,
 }
 
 /// Stops one run from another thread: kills the harness's process group, and refuses to start one that has not started yet.
 #[derive(Clone, Default)]
-pub struct Stopper(Arc<Mutex<Inner>>);
+pub struct Stopper(Arc<Shared>);
 
 impl Stopper {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.0.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Stops the run, then waits (up to `limit`) until it has cleaned up after itself: for the app's Quit, which must not end
+    /// before the harness's working directory is removed.
+    pub fn stop_and_wait(&self, limit: Duration) {
+        self.stop();
+        let inner = self.lock();
+        let _ = self
+            .0
+            .done
+            .wait_timeout_while(inner, limit, |inner| inner.running)
+            .unwrap_or_else(|e| e.into_inner());
+    }
+
+    /// The run is over and its directory is gone.
+    fn finish(&self) {
+        self.lock().running = false;
+        self.0.done.notify_all();
+    }
+
     pub fn stop(&self) {
-        let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.lock();
         inner.stopped = true;
         if let Some(group) = inner.group {
             kill_group(group);
@@ -67,7 +97,7 @@ impl Stopper {
 
     /// Whether the operator has pressed Stop (or closed the sheet) for this run.
     pub fn stopped(&self) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).stopped
+        self.lock().stopped
     }
 }
 
@@ -205,24 +235,38 @@ pub fn run(
     environment: &[(String, String)],
     stopper: &Stopper,
 ) -> Result<Vec<u8>, Failure> {
+    let directory = Private::new().map_err(Failure::Message)?;
+    let result = run_in(run, timeout, environment, stopper, directory.path());
+    // The directory goes before the run is announced as over, so `stop_and_wait` returns with it gone.
+    drop(directory);
+    stopper.finish();
+    result
+}
+
+fn run_in(
+    run: &Run,
+    timeout: Duration,
+    environment: &[(String, String)],
+    stopper: &Stopper,
+    directory: &Path,
+) -> Result<Vec<u8>, Failure> {
     let message = |text: &str| Failure::Message(text.to_string());
     let Some(executable) = run.command.first().filter(|e| e.starts_with('/')) else {
         return Err(message(
             "The assist command must start with an absolute path.",
         ));
     };
-    let directory = Private::new().map_err(Failure::Message)?;
     let overflow = Arc::new(Mutex::new(false));
     let (mut child, group) = {
         // Held across the spawn, so a Stop that comes now either refuses the run or finds its group.
-        let mut inner = stopper.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = stopper.lock();
         if inner.stopped {
             return Err(Failure::Stopped);
         }
         let mut process = Process::new(executable);
         process
             .args(&run.command[1..])
-            .current_dir(directory.path())
+            .current_dir(directory)
             .env_clear()
             .envs(environment.iter().map(|(k, v)| (k, v)))
             // The harness leads its own process group, so one signal also reaches everything it starts.
@@ -240,6 +284,7 @@ pub fn run(
             return Err(message("The harness could not be started safely."));
         };
         inner.group = Some(group);
+        inner.running = true;
         (child, group)
     };
     let (done, finished) = mpsc::channel();
@@ -255,7 +300,7 @@ pub fn run(
             move || {
                 *flag.lock().unwrap_or_else(|e| e.into_inner()) = true;
                 // Killing the group is the same call a Stop makes, and it is safe while the harness is unreaped.
-                let inner = stopper.0.lock().unwrap_or_else(|e| e.into_inner());
+                let inner = stopper.lock();
                 if let Some(group) = inner.group {
                     kill_group(group);
                 }
@@ -296,7 +341,7 @@ pub fn run(
     {
         // Whatever the harness started in its group goes with it. After this a late Stop has no group to signal, so nothing is
         // signalled once the leader is reaped.
-        let mut inner = stopper.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = stopper.lock();
         kill_group(group);
         inner.group = None;
     }
@@ -369,10 +414,17 @@ fn wait_exited(pid: u32) {
 /// for it for as long as it runs, is gone. (Elsewhere than Linux the app's own Quit stops it.)
 #[cfg(target_os = "linux")]
 fn die_with_the_app(process: &mut Process) {
-    // SAFETY: `prctl` is async-signal-safe and the closure touches nothing of the parent's memory.
+    // The parent's pid, as a plain integer: the closure runs between fork and exec, where it may not allocate.
+    let parent = std::process::id() as libc::pid_t;
+    // SAFETY: `prctl` and `getppid` are async-signal-safe, and the closure touches nothing of the parent's memory.
     unsafe {
-        process.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+        process.pre_exec(move || {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
+            // If the app died before the signal was armed, this process was already adopted and the signal would watch the
+            // wrong parent: do not start.
+            if libc::getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
             Ok(())
         });
     }
@@ -384,7 +436,7 @@ fn die_with_the_app(_process: &mut Process) {}
 impl Stopper {
     /// Kills the group of a run that is past its deadline, without marking the run as stopped by the operator.
     fn stop_group_of(&self, group: i32) {
-        let inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let inner = self.lock();
         if inner.group == Some(group) {
             kill_group(group);
         }
