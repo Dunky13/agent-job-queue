@@ -19,10 +19,12 @@ Lockfile only (`cargo update -p zbus` in `linux/`); `Cargo.toml` and the toolcha
 | zbus_macros | 6.9.0 | 6.11.0 |
 | zbus_utils | 6.2.0 | 6.2.1 |
 | zocket | 0.2.2 | 0.3.0 |
-| zruntime (new, via zocket 0.3.0) | none | 0.3.1 |
+| zruntime (new, via zbus 6.11.0) | none | 0.3.1 |
 
 - Licences: all five are MIT, which `deny.toml` allows.
-- New duplicate: `zruntime` 0.2.5 (from `ksni 0.4.0`) and 0.3.1 (from `zocket 0.3.0`). `multiple-versions = "warn"` reports it and does not refuse it.
+- New duplicate: `zruntime` 0.2.5 (from `ksni 0.4.0`) and 0.3.1 (from `zbus 6.11.0`). `multiple-versions = "warn"` reports it and does not refuse it.
+- `zruntime` 0.2.5 no longer depends on `zocket`: it is optional there, and only zbus 6.9 enabled it. zbus 6.11.0 depends on `zruntime` 0.3.1 directly, and 0.3.1 depends on `zocket`.
+- `ksni 0.4.0` is the latest release and requires `zruntime ^0.2`, so it runs on 0.2.5 while zbus uses 0.3.1. Both enable the `helper` feature, so the cost is one extra helper thread, not a panic. The duplicate goes away when ksni moves to `zruntime` 0.3.
 - `cargo tree -i zbus` shows only zbus 6.11.0, reached through `ksni 0.4.0`.
 
 ## Evidence
