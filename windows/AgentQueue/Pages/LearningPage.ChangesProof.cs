@@ -85,13 +85,14 @@ internal sealed partial class LearningPage
         _ = pin.Focus(FocusState.Keyboard);
         var sent = recorded.Changes.Count;
         var told = Announce.Log.Count;
+        var rev = session.Detail!.Revision;
         Press(pin);
         await IdleAsync();
         seen["pin"] = LastChange();
-        Check("a pin is sent once with its target and the revision of the group the person was looking at", recorded.Changes.Count == sent + 1 && LastChange() == "significance {\"revision\":4,\"feature\":\"scope:all\",\"pin\":\"significant\"}" && recorded.Changes[^1].Id == sig);
+        Check("a pin is sent once with its target and the revision of the group the person was looking at", recorded.Changes.Count == sent + 1 && LastChange() == $"significance {{\"revision\":{rev},\"feature\":\"scope:all\",\"pin\":\"significant\"}}" && recorded.Changes[^1].Id == sig);
         Check("Go's sentence for it is shown above the page", Said() == "Pin saved. Estimates follow it from the next job." && outcomeBanner.Visibility == Visibility.Visible && outcomeBanner.ActualHeight > 0);
         Check("it is told to a screen reader once", Announce.Log.Skip(told).Count(m => m == "Pin saved. Estimates follow it from the next job.") == 1);
-        Check("the group is the one Go answered, at its revision, with the pin in it", session.Detail!.Revision == 5 && inspector.Action("pin:scope:all:clear") is Button { Content: "Unpin" });
+        Check("the group is the one Go answered, at its revision, with the pin in it", session.Detail!.Revision == rev + 1 && inspector.Action("pin:scope:all:clear") is Button { Content: "Unpin" });
         Check("the keyboard goes to the same row's button, which now takes the pin back", ReferenceEquals(Held, inspector.Action("pin:scope:all:clear")));
 
         // A read does not take what a change said away.
@@ -100,11 +101,11 @@ internal sealed partial class LearningPage
         Check("a refresh leaves what the change said", Said() == "Pin saved. Estimates follow it from the next job.");
         Press((Button)inspector.Action("pin:scope:subset:ignore")!);
         await IdleAsync();
-        Check("ignoring sends ignored, and the sentence is Go's, which replaces the last", LastChange() == "significance {\"revision\":5,\"feature\":\"scope:subset\",\"pin\":\"ignored\"}" && Said() == "Pin saved. Estimates follow it from the next job."
+        Check("ignoring sends ignored, and the sentence is Go's, which replaces the last", LastChange() == $"significance {{\"revision\":{rev + 1},\"feature\":\"scope:subset\",\"pin\":\"ignored\"}}" && Said() == "Pin saved. Estimates follow it from the next job."
             && inspector.Action("pin:scope:subset:clear") is Button { Content: "Stop Ignoring" });
         Press((Button)inspector.Action("pin:scope:subset:clear")!);
         await IdleAsync();
-        Check("taking a pin back sends an explicit null and says Go's sentence for it", LastChange() == "significance {\"revision\":6,\"feature\":\"scope:subset\",\"pin\":null}" && Said() == "Pin cleared. Significance follows the measured runs again.");
+        Check("taking a pin back sends an explicit null and says Go's sentence for it", LastChange() == $"significance {{\"revision\":{rev + 2},\"feature\":\"scope:subset\",\"pin\":null}}" && Said() == "Pin cleared. Significance follows the measured runs again.");
 
         // ---- The numbers of the corrections ----
         inspector.NameBox.Text = "Parameters";
@@ -124,7 +125,7 @@ internal sealed partial class LearningPage
         inspector.CpuBox.Text = "0,25";
         Press(inspector.SaveButton);
         await IdleAsync();
-        Check("a comma is a decimal sign too, and the correction is sent with the exact bytes", LastChange() == "edit {\"revision\":6,\"label\":\"Parameters\",\"memoryFloorBytes\":1610612736,\"cpuFloorCores\":0.25}");
+        Check("a comma is a decimal sign too, and the correction is sent with the exact bytes", LastChange() == $"edit {{\"revision\":{rev + 3},\"label\":\"Parameters\",\"memoryFloorBytes\":1610612736,\"cpuFloorCores\":0.25}}");
         Check("what Go said is shown, and the fields show what Go answered", Said() == "Workload corrections saved." && inspector.NameBox.Text == "Parameters" && inspector.MemoryBox.Text == "1.5" && inspector.CpuBox.Text == "0.25");
         Check("a number shown is never one the page refuses: 1.125 GiB reads 1.1250", LearningNumbers.Text(1.125, ".") == "1.1250" && LearningNumbers.Parse(LearningNumbers.Text(1.125, ".")).Refusal is null);
         inspector.UnitBox.SelectedItem = inspector.UnitBox.Items.OfType<ComboBoxItem>().First(i => (string)i.Content == "MiB");

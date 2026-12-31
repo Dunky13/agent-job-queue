@@ -356,7 +356,7 @@ internal sealed partial class LearningPage : UserControl
     }
 
     // The question over the window; what the person confirms is done, and what they decline is left as it was.
-    private static async Task AskAsync(ContentDialog dialog, Func<Task> confirmed)
+    private async Task AskAsync(ContentDialog dialog, Func<Task> confirmed)
     {
         try
         {
@@ -364,10 +364,18 @@ internal sealed partial class LearningPage : UserControl
         }
         finally
         {
+            KeepTheKeyboard();
 #if TEST_HOOKS
             answered?.TrySetResult();
 #endif
         }
+    }
+
+    // A question closes over what held the keyboard, which may be gone by now (the selection a merge cleared, the workload a split moved): it is never left with nothing.
+    private void KeepTheKeyboard()
+    {
+        if (HeldBy() is { } held && IsInside(held, this)) return;
+        GiveBackTheKeyboard(session.Selected);
     }
 
     private void AskSplit(LearningDetail detail, LearningMember member)
