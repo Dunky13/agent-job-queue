@@ -28,14 +28,14 @@ Go could not find a harness on Windows, so Ask agent would only ever have said "
 - A file is a program on Windows because it is an `.exe` (`assistExecutable` required a Unix execute bit, which Windows files never report, so a person's own `assistCommand` could not pass either).
 - `cmd`, `powershell`, `pwsh` and `wsl` are shells for a person's own command, whatever the case or the `.exe` of their name. (Docs: spec section 8.3.)
 
-The fixtures and the prompt are not touched (see "The prompt says macOS" below).
+The fixtures and the prompt are not touched (Go prompt wording is #255's, merged in).
 
 ## Decisions and words for the owner
 
 - **Windows-only words (pending owner review).** The size is said as File Explorer says it ("12.3 KB", "1.5 MB"), where the Mac says "12 KB". "The text sent to the harness" and "The start of the answer" (accessible names of the two text blocks; the Mac's have none; Linux uses the same). "Could not start the harness: {Windows' reason}", "The assist command must be a program (an .exe file), not a script or a shell command.", "The assist command holds a character that a command line cannot carry." and "The assist command is too long for Windows." (refusals a Mac or Linux argv cannot have). "1 suggestion." / "{n} suggestions." / "No suggestions." (said to a screen reader as the answer arrives, because the keyboard goes to the region and not to a button). The button is the words "Ask agent" with no icon (the Mac's is a sparkles symbol; Fluent has no equivalent I could verify), and Stop is the dialog's secondary button. The command is shown with Windows' quoting (double quotes), where the Mac and Linux show shell quoting.
 - **The environment.** The Mac's allowlist (`HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `PATH` = the harness's directory then the system's) in Windows' names: `USERPROFILE` (HOME), `USERNAME` (USER, LOGNAME), `TEMP` and `TMP` (TMPDIR), `LANG` if set, and `PATH` = the harness's directory, `%SystemRoot%\System32`, `%SystemRoot%`. Two more, which are Windows' and not the person's: **`SystemRoot`**, without which Windows Sockets and many runtimes do not start or cannot resolve a name, and **`APPDATA` and `LOCALAPPDATA`**, where Windows keeps a program's per-user settings and caches; a harness that reads its sign-in from them through the environment (and not from Windows' known folders) would not find it. Everything else is dropped: no token, key, proxy, `HOME` or `ComSpec`. A test with `GITHUB_*` and `RUNNER_*` variables in its own environment checks that none arrives. A harness that needs more belongs in a person's `assistCommand`, as on Linux (which also omits `XDG_*`). Owner: keep, or drop `APPDATA` and `LOCALAPPDATA`.
 - **`CreateProcess`, not `ProcessStartInfo`.** `Process.Start` cannot start a process suspended, and a process that runs before it is in its job can start a child outside it (the supervisor's launcher accepts that for `supervise`; this one must not). The argument list is still an argv list, never a shell.
-- **The prompt says "macOS".** Go's prompt begins "You are helping tune Agent Queue, a macOS queue ..." and Windows sends it as Go wrote it, as Linux does. PR #255 changes that sentence; if it merges first this branch merges main.
+- **The prompt names no platform.** Main's PR #255 changed Go's prompt to "a desktop queue" and the report's label to `Machine:`; Windows sends Go's text as it is, as Linux does.
 - **A leftover process that holds a pipe.** As on the Mac, the harness's output ends when every process holding its pipe has ended, so a harness whose leader exits but leaves a child holding standard output makes the run wait for the timeout, and then fail with "did not answer". The job is ended at the end of every run, so the child does not outlive it.
 
 ## Known limits
@@ -57,5 +57,4 @@ A real Claude Code or Codex run on Windows (ADR 0007 makes that an operator chec
 ## Next
 
 1. Decide the Windows-only words and the two extra environment names above.
-2. The Go prompt's "macOS" (PR #255).
-3. The Learning page on Windows, which gives `AssistApply.Revision` its strict reading.
+2. The Learning page on Windows, which gives `AssistApply.Revision` its strict reading.
