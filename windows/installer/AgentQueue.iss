@@ -71,7 +71,7 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{app}"; Check: NeedsAddPath(ExpandConstant('{app}')) and not PathHasEntries
 
 [Run]
-; An update runs silently and still relaunches the app; /NoLaunch is for scripted installs.
+; An update runs silently and still relaunches the app; /NoLaunch (bare, or =1) is for scripted installs.
 Filename: "{app}\AgentQueue.exe"; Description: "Launch Agent Queue"; Flags: nowait postinstall runasoriginaluser; Check: LaunchAfterInstall
 
 [UninstallDelete]
@@ -88,6 +88,11 @@ const
   WAIT_ABANDONED = $80;
   DefaultWaitSeconds = 60;
   MaxWaitSeconds = 86400;
+  ERROR_ACCESS_DENIED = 5;
+  ERROR_SHARING_VIOLATION = 32;
+  // About two seconds in all, the budget of winsec.Replace and of Go's cmd/go (internal/robustio) for the same failure.
+  MoveRetries = 40;
+  MovePauseMilliseconds = 50;
 
 type
   TSystemTimeRecord = record
@@ -104,6 +109,11 @@ function CloseHandle(Handle: Cardinal): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
 procedure GetSystemTime(var Time: TSystemTimeRecord);
   external 'GetSystemTime@kernel32.dll stdcall';
+// Inno's RenameFile and DeleteFile hide the error code, which the retry below needs.
+function MoveFileW(Existing, NewName: String): Integer;
+  external 'MoveFileW@kernel32.dll stdcall';
+function DeleteFileW(Name: String): Integer;
+  external 'DeleteFileW@kernel32.dll stdcall';
 
 var
   // The installer's mutex, held until the process ends: that is after the install finished or rolled back.
@@ -113,9 +123,26 @@ var
   RenamedTo: TStringList;
   Committed: Boolean;
 
+// LaunchAfterInstall is false for a bare /NoLaunch. {param:NoLaunch} only matches /NoLaunch=value, so the switch the docs and
+// scripts pass would have been ignored. /NoLaunch=0 still launches and any other value does not, as before. /WaitForPid and
+// /WaitSeconds always carry a value, so {param:} is right for them.
 function LaunchAfterInstall: Boolean;
+var
+  Index: Integer;
+  Argument: String;
 begin
-  Result := ExpandConstant('{param:NoLaunch|0}') = '0';
+  Result := True;
+  for Index := 1 to ParamCount do begin
+    Argument := ParamStr(Index);
+    if CompareText(Argument, '/NoLaunch') = 0 then
+      Result := False
+    else if CompareText(Copy(Argument, 1, 10), '/NoLaunch=') = 0 then
+      Result := Copy(Argument, 11, Length(Argument)) = '0';
+  end;
+  if Result then
+    Log('Launching Agent Queue after the install.')
+  else
+    Log('/NoLaunch was given: Agent Queue is not launched after the install.');
 end;
 
 function PathHasEntries: Boolean;
@@ -224,6 +251,66 @@ begin
   end;
 end;
 
+// Retryable says a sharing violation or an access denied: a scanner or indexer that has just opened a file without
+// FILE_SHARE_DELETE causes both, and both clear once that handle closes. Any other error ends the attempt at once.
+function Retryable(Code: Integer): Boolean;
+begin
+  Result := (Code = ERROR_SHARING_VIOLATION) or (Code = ERROR_ACCESS_DENIED);
+end;
+
+// MoveImage renames Source to Target, retrying a retryable refusal for about two seconds. The first refusal is logged,
+// so a log shows a holder was met, and so is the final failure with its error code.
+function MoveImage(Source, Target: String): Boolean;
+var
+  Attempt, Code: Integer;
+begin
+  Result := False;
+  for Attempt := 0 to MoveRetries do begin
+    if MoveFileW(Source, Target) <> 0 then begin
+      Result := True;
+      exit;
+    end;
+    Code := DLLGetLastError;
+    if not Retryable(Code) then begin
+      Log('Renaming ' + Source + ' failed with error ' + IntToStr(Code) + '; not retried.');
+      exit;
+    end;
+    if Attempt = 0 then
+      Log('Renaming ' + Source + ' was refused with error ' + IntToStr(Code) + '; retrying for up to about two seconds.');
+    if Attempt = MoveRetries then begin
+      Log('Renaming ' + Source + ' was still refused with error ' + IntToStr(Code) + ' after ' + IntToStr(MoveRetries) + ' retries.');
+      exit;
+    end;
+    Sleep(MovePauseMilliseconds);
+  end;
+end;
+
+// RemoveImage deletes a file the same way MoveImage renames one.
+function RemoveImage(Name: String): Boolean;
+var
+  Attempt, Code: Integer;
+begin
+  Result := False;
+  for Attempt := 0 to MoveRetries do begin
+    if DeleteFileW(Name) <> 0 then begin
+      Result := True;
+      exit;
+    end;
+    Code := DLLGetLastError;
+    if not Retryable(Code) then begin
+      Log('Deleting ' + Name + ' failed with error ' + IntToStr(Code) + '; not retried.');
+      exit;
+    end;
+    if Attempt = 0 then
+      Log('Deleting ' + Name + ' was refused with error ' + IntToStr(Code) + '; retrying for up to about two seconds.');
+    if Attempt = MoveRetries then begin
+      Log('Deleting ' + Name + ' was still refused with error ' + IntToStr(Code) + ' after ' + IntToStr(MoveRetries) + ' retries.');
+      exit;
+    end;
+    Sleep(MovePauseMilliseconds);
+  end;
+end;
+
 // RestoreImages puts every renamed image back under its own name, newest rename first. A new file already written under
 // that name (Inno's rollback removes the ones it logged) goes first.
 procedure RestoreImages;
@@ -235,10 +322,10 @@ begin
     Original := RenamedFrom[Index];
     Old := RenamedTo[Index];
     if FileExists(Old) then begin
-      if FileExists(Original) and not DeleteFile(Original) then begin
+      if FileExists(Original) and not RemoveImage(Original) then begin
         Log('Could not remove the new ' + Original + ' to restore the old file.');
         SuppressibleMsgBox('Agent Queue could not put back ' + Original + ' because the new file is in use. The previous file is ' + Old + '.', mbError, MB_OK, IDOK);
-      end else if RenameFile(Old, Original) then
+      end else if MoveImage(Old, Original) then
         Log('Restored ' + Original)
       else begin
         Log('Could not restore ' + Original + ' from ' + Old + '.');
@@ -289,15 +376,16 @@ begin
     end;
   end;
   if Newest <> '' then begin
-    if RenameFile(ExtractFilePath(Original) + Newest, Original) then
+    if MoveImage(ExtractFilePath(Original) + Newest, Original) then
       Log('Restored ' + Original + ' from ' + Newest + ', left by an install that did not finish.')
     else
       Log('Could not restore ' + Original + ' from ' + Newest + '.');
   end;
 end;
 
-// RenameImages renames each helper's image that exists. One rename that fails (a scanner holds the file without
-// FILE_SHARE_DELETE, say) puts the earlier ones back and stops the install before anything is copied.
+// RenameImages renames each helper's image that exists. A scanner that briefly holds a file without FILE_SHARE_DELETE is
+// waited out by MoveImage; a rename that still fails (a holder that stays, or another error) puts the earlier ones back and
+// stops the install before anything is copied.
 procedure RenameImages;
 var
   Names: array[0..1] of String;
@@ -312,7 +400,7 @@ begin
     Original := ExpandConstant('{app}\') + Names[Index];
     if FileExists(Original) then begin
       Old := OldImageName(Original);
-      if not RenameFile(Original, Old) then begin
+      if not MoveImage(Original, Old) then begin
         Log('Could not rename ' + Original + ' to ' + Old + '.');
         RestoreImages;
         SuppressibleMsgBox('Agent Queue could not replace ' + Names[Index] + ' because another program holds it open. Nothing was changed.', mbError, MB_OK, IDOK);
