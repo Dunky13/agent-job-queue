@@ -46,15 +46,17 @@ if ($Flyout) {
   # The app's flyouts as a screen reader meets them: every top-level window of the process other than the main window (the quick panel, the icon menu's host and the
   # popup its menu is drawn in), each with the controls in its control view (name, type, whether it can be used, whether it holds the keyboard, where it is), and the element
   # that holds the keyboard on the desktop.
+  # An element that is not on screen has an infinite rectangle: it is -1 here, not a number a cast refuses.
+  function Px($value) { if ([double]::IsInfinity($value) -or [double]::IsNaN($value)) { -1 } else { [int]$value } }
   $own = New-Object System.Windows.Automation.PropertyCondition($automation::ProcessIdProperty, $ProcessId)
   $tops = foreach ($top in $automation::RootElement.FindAll('Children', $own)) {
     if ($top.Current.Name -eq 'Agent Queue') { continue }
     $items = foreach ($element in $top.FindAll('Descendants', [System.Windows.Automation.Automation]::ControlViewCondition)) {
       $box = $element.Current.BoundingRectangle
-      [pscustomobject]@{ name = $element.Current.Name; type = $element.Current.ControlType.ProgrammaticName; enabled = $element.Current.IsEnabled; focused = $element.Current.HasKeyboardFocus; x = [int]$box.X; y = [int]$box.Y; width = [int]$box.Width; height = [int]$box.Height }
+      [pscustomobject]@{ name = $element.Current.Name; type = $element.Current.ControlType.ProgrammaticName; enabled = $element.Current.IsEnabled; focused = $element.Current.HasKeyboardFocus; x = (Px $box.X); y = (Px $box.Y); width = (Px $box.Width); height = (Px $box.Height) }
     }
     $frame = $top.Current.BoundingRectangle
-    [pscustomobject]@{ window = $top.Current.Name; handle = $top.Current.NativeWindowHandle; offscreen = $top.Current.IsOffscreen; x = [int]$frame.X; y = [int]$frame.Y; width = [int]$frame.Width; height = [int]$frame.Height; items = @($items) }
+    [pscustomobject]@{ window = $top.Current.Name; handle = $top.Current.NativeWindowHandle; offscreen = $top.Current.IsOffscreen; x = (Px $frame.X); y = (Px $frame.Y); width = (Px $frame.Width); height = (Px $frame.Height); items = @($items) }
   }
   $focused = $automation::FocusedElement
   ConvertTo-Json -Depth 6 -Compress -InputObject ([pscustomobject]@{ windows = @($tops); focused = [pscustomobject]@{ name = $focused.Current.Name; type = $focused.Current.ControlType.ProgrammaticName; processId = $focused.Current.ProcessId } })
