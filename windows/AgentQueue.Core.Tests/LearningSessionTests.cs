@@ -105,13 +105,13 @@ public sealed class LearningSessionTests
         Assert.Equal(LearningView.Loading, session.View);
         Assert.Equal((0, "", new LearningFilter()), (stand.Catalogs[0].Offset, stand.Catalogs[0].Query, stand.Catalogs[0].Filter));
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         Assert.Equal(LearningView.List, session.View);
         // The wide window shows the first group beside the list, as the Mac does, and the page chose it, not the person.
         Assert.Equal((Id(1), true), (session.Selected, session.Automatic));
         Assert.Equal(Id(1), Assert.Single(stand.Groups).Id);
         stand.Answer(0, Group(1));
-        await session.Idle();
+        await (session.Idle()).Bounded();
         Assert.Equal("Group 1", session.Detail!.Profile.Label);
     }
 
@@ -122,7 +122,7 @@ public sealed class LearningSessionTests
         session.SetNarrow(true);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         Assert.Null(session.Selected);
         Assert.Empty(stand.Groups);
     }
@@ -134,7 +134,7 @@ public sealed class LearningSessionTests
         session.SetNarrow(true);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 120, 50));
-        await first;
+        await (first).Bounded();
 
         // A search is on its way; a filter chosen meanwhile keeps the search, and a search typed after it keeps the filter.
         var search = session.SearchAsync("go");
@@ -149,9 +149,9 @@ public sealed class LearningSessionTests
         Assert.Equal(3, stand.Catalogs.Count);
         Assert.Equal(("go tests", new LearningFilter(Tool: "go"), 0), (stand.Catalogs[2].Query, stand.Catalogs[2].Filter, stand.Catalogs[2].Offset));
         stand.Answer(2, Page(0, 2, 2));
-        await search;
-        await tools;
-        await session.Idle();
+        await (search).Bounded();
+        await (tools).Bounded();
+        await (session.Idle()).Bounded();
         Assert.Equal(("go tests", new LearningFilter(Tool: "go")), (session.Submitted, session.Filter));
     }
 
@@ -162,7 +162,7 @@ public sealed class LearningSessionTests
         session.SetNarrow(true);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         var older = session.SearchAsync("old");
         var newer = session.SearchAsync("new");
         stand.Answer(1, Page(0, 1, 1));
@@ -170,8 +170,8 @@ public sealed class LearningSessionTests
         Assert.Equal(3, session.Catalog!.Profiles.Count);
         Assert.Equal("", session.Submitted);
         stand.Answer(2, Page(0, 2, 2));
-        await older;
-        await newer;
+        await (older).Bounded();
+        await (newer).Bounded();
         Assert.Equal((2, "new"), (session.Catalog.Profiles.Count, session.Submitted));
     }
 
@@ -182,14 +182,14 @@ public sealed class LearningSessionTests
         session.SetNarrow(true);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 120, 50));
-        await first;
+        await (first).Bounded();
         var step = session.StepAsync(1);
         _ = session.StepAsync(1);
         _ = session.StepAsync(1);
         Assert.Equal(2, stand.Catalogs.Count);
         Assert.Equal(50, stand.Catalogs[1].Offset);
         stand.Answer(1, Page(50, 120, 50));
-        await step;
+        await (step).Bounded();
         Assert.Equal(2, stand.Catalogs.Count);
     }
 
@@ -200,29 +200,29 @@ public sealed class LearningSessionTests
         session.SetNarrow(true);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 120, 50));
-        await first;
+        await (first).Bounded();
         Assert.Equal((false, true), (session.HasPrevious, session.HasNext));
 
         // A step that fails leaves the page on screen as it was: the next step is the same one, not a step further.
         var step = session.StepAsync(1);
         Assert.Equal(50, session.Wanted.Offset);
         stand.Fail(1, "no answer");
-        await step;
+        await (step).Bounded();
         Assert.Equal(0, session.Wanted.Offset);
         var again = session.StepAsync(1);
         Assert.Equal(50, stand.Catalogs[2].Offset);
         stand.Answer(2, Page(50, 120, 50));
-        await again;
+        await (again).Bounded();
         Assert.Equal((true, true), (session.HasPrevious, session.HasNext));
         var third = session.StepAsync(1);
         Assert.Equal(100, stand.Catalogs[3].Offset);
         stand.Answer(3, Page(100, 120, 20));
-        await third;
+        await (third).Bounded();
         Assert.Equal((true, false), (session.HasPrevious, session.HasNext));
         var back = session.StepAsync(-1);
         Assert.Equal(50, stand.Catalogs[4].Offset);
         stand.Answer(4, Page(50, 120, 50));
-        await back;
+        await (back).Bounded();
         Assert.Equal("51–100 of 120", LearningWords.PageLabel(session.Catalog!, System.Globalization.CultureInfo.GetCultureInfo("en-US")));
     }
 
@@ -233,11 +233,11 @@ public sealed class LearningSessionTests
         session.SetNarrow(true);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 120, 50));
-        await first;
+        await (first).Bounded();
         var step = session.StepAsync(1);
         // A merge shrank the list: Go (through the backend) answers the last page that exists.
         stand.Answer(1, Page(0, 30, 30));
-        await step;
+        await (step).Bounded();
         Assert.Equal((false, false), (session.HasPrevious, session.HasNext));
         Assert.Equal(0, session.Wanted.Offset);
     }
@@ -249,27 +249,27 @@ public sealed class LearningSessionTests
         var first = session.ArrivedAsync();
         Assert.Equal(LearningView.Loading, session.View);
         stand.Fail(0, "the controller is down");
-        await first;
+        await (first).Bounded();
         // A failed first read is not an empty list.
         Assert.Equal(LearningView.Failed, session.View);
         Assert.Equal("Could not load learned workloads. the controller is down", session.ListError);
 
         var second = session.ArrivedAsync();
         stand.Answer(1, Page(0, 0, 0, empty: true));
-        await second;
+        await (second).Bounded();
         Assert.Equal(LearningView.Nothing, session.View);
 
         // An empty answer to a search is "No matching groups", and so is an empty answer to a filter.
         var search = session.SearchAsync("zzz");
         stand.Answer(2, Page(0, 0, 0, empty: true));
-        await search;
+        await (search).Bounded();
         Assert.Equal(LearningView.NoMatch, session.View);
         var clear = session.SearchAsync("");
         var filtered = session.FilterAsync(new LearningFilter(Significant: true));
         stand.Answer(3, Page(0, 0, 0, empty: true));
         stand.Answer(4, Page(0, 0, 0, empty: true));
-        await clear;
-        await filtered;
+        await (clear).Bounded();
+        await (filtered).Bounded();
         Assert.Equal(LearningView.NoMatch, session.View);
     }
 
@@ -280,10 +280,10 @@ public sealed class LearningSessionTests
         session.SetNarrow(true);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         var refresh = session.RefreshAsync();
         stand.Fail(1, "the controller is down");
-        await refresh;
+        await (refresh).Bounded();
         Assert.Equal(LearningView.List, session.View);
         Assert.Equal(3, session.Catalog!.Profiles.Count);
         Assert.Equal(("Could not load learned workloads. the controller is down", 1), (session.ListError, session.ListEvent));
@@ -291,7 +291,7 @@ public sealed class LearningSessionTests
         var again = session.RefreshAsync();
         Assert.Null(session.ListError);
         stand.Answer(2, Page(0, 3, 3));
-        await again;
+        await (again).Bounded();
         Assert.Null(session.ListError);
     }
 
@@ -301,12 +301,12 @@ public sealed class LearningSessionTests
         var (session, stand) = Start();
         var first = session.ArrivedAsync();
         stand.Fail(0, "no answer");
-        await first;
+        await (first).Bounded();
         Assert.Equal(1, session.Reads);
         var second = session.ArrivedAsync();
         Assert.Equal(2, session.Reads);
         stand.Answer(1, Page(0, 3, 3));
-        await second;
+        await (second).Bounded();
         // A list that is there is not read again by being shown again, and a read on its way is not doubled.
         _ = session.ArrivedAsync();
         _ = session.ArrivedAsync();
@@ -319,14 +319,14 @@ public sealed class LearningSessionTests
         var (session, stand) = Start();
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         stand.Answer(0, Group(1));
-        await session.Idle();
+        await (session.Idle()).Bounded();
         var refresh = session.RefreshAsync();
         Assert.Single(stand.Groups);
         stand.Answer(1, Page(0, 3, 3));
-        await refresh;
-        await session.Idle();
+        await (refresh).Bounded();
+        await (session.Idle()).Bounded();
         // The open group is as it was: not read again, not closed, not replaced by another.
         Assert.Single(stand.Groups);
         Assert.Equal((Id(1), 3), (session.Selected, session.Detail!.Revision));
@@ -339,8 +339,8 @@ public sealed class LearningSessionTests
         var first = session.ShowAsync(Id(3));
         stand.Answer(0, Page(0, 3, 3));
         stand.Answer(0, Group(3));
-        await first;
-        await session.Idle();
+        await (first).Bounded();
+        await (session.Idle()).Bounded();
         Assert.Equal((Id(3), false), (session.Selected, session.Automatic));
         Assert.Equal("Group 3", session.Detail!.Profile.Label);
         Assert.Single(stand.Groups);
@@ -352,22 +352,22 @@ public sealed class LearningSessionTests
         var (session, stand) = Start();
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         stand.Answer(0, Group(1));
-        await session.Idle();
+        await (session.Idle()).Bounded();
         var open = session.OpenAsync(Id(2));
         stand.Answer(1, Group(2));
-        await open;
+        await (open).Bounded();
         var search = session.SearchAsync("x");
         stand.Answer(1, Page(0, 2, 2));
-        await search;
+        await (search).Bounded();
         // The person chose group 2: a new search does not take it away.
         Assert.Equal(Id(2), session.Selected);
         Assert.Equal(2, stand.Groups.Count);
         // A page step is a new page: the first group of it opens.
         var step = session.StepAsync(1);
         stand.Answer(2, Page(50, 120, 50));
-        await step;
+        await (step).Bounded();
         Assert.Equal(Id(51), session.Selected);
     }
 
@@ -377,15 +377,15 @@ public sealed class LearningSessionTests
         var (session, stand) = Start();
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         stand.Answer(0, Group(1));
-        await session.Idle();
+        await (session.Idle()).Bounded();
         session.SetNarrow(true);
         Assert.Null(session.Selected);
         session.SetNarrow(false);
         var open = session.OpenAsync(Id(2));
         stand.Answer(1, Group(2));
-        await open;
+        await (open).Bounded();
         session.SetNarrow(true);
         Assert.Equal(Id(2), session.Selected);
         Assert.Equal("Group 2", session.Detail!.Profile.Label);
@@ -399,10 +399,10 @@ public sealed class LearningSessionTests
         session.SetNarrow(true);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         var open = session.OpenAsync(Id(1));
         stand.Answer(0, Group(1));
-        await open;
+        await (open).Bounded();
         return (session, stand);
     }
 
@@ -413,7 +413,7 @@ public sealed class LearningSessionTests
         session.SetNarrow(true);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         var one = session.OpenAsync(Id(1));
         var two = session.OpenAsync(Id(2));
         var three = session.OpenAsync(Id(3));
@@ -423,9 +423,9 @@ public sealed class LearningSessionTests
         Assert.Null(session.Detail);
         Assert.Equal([Id(1), Id(3)], stand.Groups.Select(g => g.Id));
         stand.Answer(1, Group(3));
-        await one;
-        await two;
-        await three;
+        await (one).Bounded();
+        await (two).Bounded();
+        await (three).Bounded();
         Assert.Equal((Id(3), "Group 3"), (session.Selected, session.Detail!.Profile.Label));
     }
 
@@ -436,22 +436,22 @@ public sealed class LearningSessionTests
         session.SetNarrow(true);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         var open = session.OpenAsync(Id(1));
         stand.FailGroup(0, "the group is gone");
-        await open;
+        await (open).Bounded();
         Assert.Equal(("Could not load this workload. the group is gone", null, 1), (session.GroupError, session.ListError, session.GroupEvent));
         Assert.Equal(LearningView.List, session.View);
         Assert.Null(session.Detail);
         // The list failing says nothing of the group, and the group stays unavailable until it is read again.
         var refresh = session.RefreshAsync();
         stand.Fail(1, "the list is gone");
-        await refresh;
+        await (refresh).Bounded();
         Assert.Equal(("Could not load this workload. the group is gone", "Could not load learned workloads. the list is gone"), (session.GroupError, session.ListError));
         // Reload Group reads the group, and its answer takes only its own error away.
         var reload = session.ReloadGroupAsync();
         stand.Answer(1, Group(1));
-        await reload;
+        await (reload).Bounded();
         Assert.Equal((null, "Could not load learned workloads. the list is gone"), (session.GroupError, session.ListError));
     }
 
@@ -462,7 +462,7 @@ public sealed class LearningSessionTests
         var reload = session.ReloadGroupAsync();
         Assert.Equal((true, "Group 1"), (session.GroupLoading, session.Detail!.Profile.Label));
         stand.Answer(1, Group(1, revision: 4));
-        await reload;
+        await (reload).Bounded();
         Assert.Equal((false, 4), (session.GroupLoading, session.Detail!.Revision));
     }
 
@@ -473,12 +473,12 @@ public sealed class LearningSessionTests
         session.SetNarrow(true);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         var open = session.OpenAsync(Id(1));
         session.Close();
         Assert.Null(session.Selected);
         stand.Answer(0, Group(1));
-        await open;
+        await (open).Bounded();
         Assert.Null(session.Detail);
         Assert.False(session.GroupLoading);
     }
@@ -494,20 +494,20 @@ public sealed class LearningSessionTests
         var first = session.ArrivedAsync();
         Assert.True(told[^1].InFlight);
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         Assert.Equal((false, false), told[^1]);
         var open = session.OpenAsync(Id(1));
         Assert.True(told[^1].InFlight);
         stand.Answer(0, Group(1));
-        await open;
+        await (open).Bounded();
         Assert.False(told[^1].InFlight);
         var failing = session.RefreshAsync();
         stand.Fail(1, "no answer");
-        await failing;
+        await (failing).Bounded();
         Assert.False(told[^1].InFlight);
         var group = session.ReloadGroupAsync();
         stand.FailGroup(1, "no answer");
-        await group;
+        await (group).Bounded();
         Assert.False(told[^1].InFlight);
     }
 
@@ -518,11 +518,11 @@ public sealed class LearningSessionTests
         var told = session.GroupEvent;
         var reload = session.ReloadGroupAsync();
         stand.FailGroup(1, "the controller is down");
-        await reload;
+        await (reload).Bounded();
         Assert.Equal(("Could not load this workload. the controller is down", told + 1, "Group 1"), (session.GroupError, session.GroupEvent, session.Detail!.Profile.Label));
         var again = session.ReloadGroupAsync();
         stand.Answer(2, Group(1));
-        await again;
+        await (again).Bounded();
         Assert.Null(session.GroupError);
     }
 
@@ -533,14 +533,14 @@ public sealed class LearningSessionTests
         session.SetNarrow(true);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         Assert.Equal(0, session.ListAnswered);
         var search = session.SearchAsync("a");
         stand.Answer(1, Page(0, 1, 1));
-        await search;
+        await (search).Bounded();
         var refresh = session.RefreshAsync();
         stand.Answer(2, Page(0, 1, 1));
-        await refresh;
+        await (refresh).Bounded();
         Assert.Equal(2, session.ListAnswered);
     }
 
@@ -551,11 +551,11 @@ public sealed class LearningSessionTests
         session.SetNarrow(true);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 3, 3));
-        await first;
-        await session.SearchAsync(new string('a', session.Catalog!.Rules.MaxSearchLength + 1));
+        await (first).Bounded();
+        await (session.SearchAsync(new string('a', session.Catalog!.Rules.MaxSearchLength + 1))).Bounded();
         Assert.Equal(session.Catalog.Rules.SearchInvalid, session.ListError);
         // A lone surrogate, which a paste can leave in a box, is refused and does not end anything.
-        await session.SearchAsync("a\ud83d");
+        await (session.SearchAsync("a\ud83d")).Bounded();
         Assert.Equal(2, session.ListEvent);
         Assert.Single(stand.Catalogs);
     }
@@ -580,9 +580,9 @@ public sealed class LearningSessionTests
     {
         var stand = new Throwing();
         var session = new LearningSession(stand);
-        await Assert.ThrowsAsync<InvalidOperationException>(session.ArrivedAsync);
+        await (Assert.ThrowsAsync<InvalidOperationException>(session.ArrivedAsync)).Bounded();
         Assert.False(session.InFlight);
-        await Assert.ThrowsAsync<InvalidOperationException>(session.ArrivedAsync);
+        await (Assert.ThrowsAsync<InvalidOperationException>(session.ArrivedAsync)).Bounded();
         Assert.Equal(2, stand.Reads);
     }
 
@@ -597,7 +597,7 @@ public sealed class LearningSessionTests
         Assert.True(session.MembersLoading);
         var answer = Group(1, members: 1);
         stand.Answer(1, WithPage(answer, "race", 0));
-        await search;
+        await (search).Bounded();
         Assert.Equal(("race", false), (session.MemberQuery, session.MembersLoading));
     }
 
@@ -613,9 +613,9 @@ public sealed class LearningSessionTests
     public async Task AWorkloadSearchGoWouldRefuseIsRefusedHereWithGosSentenceAndNeverSent()
     {
         var (session, stand) = await WithOpenGroup();
-        await session.MembersAsync(new string('a', session.Detail!.Rules.MaxSearchLength + 1), 0);
+        await (session.MembersAsync(new string('a', session.Detail!.Rules.MaxSearchLength + 1), 0)).Bounded();
         Assert.Equal((session.Detail.Rules.SearchInvalid, 1), (session.MemberError, session.MemberEvent));
-        await session.MembersAsync("a\tb", 0);
+        await (session.MembersAsync("a\tb", 0)).Bounded();
         Assert.Equal(2, session.MemberEvent);
         Assert.Single(stand.Groups);
     }
@@ -625,16 +625,16 @@ public sealed class LearningSessionTests
     {
         var (session, stand) = await WithOpenGroup();
         var first = session.MembersAsync("a", 0);
-        await session.MembersAsync("b", 0);
+        await (session.MembersAsync("b", 0)).Bounded();
         Assert.Equal(2, stand.Groups.Count);
         var reload = session.ReloadGroupAsync();
         // The member read is dropped by the group being read again, and none is sent while it runs.
-        await session.MembersAsync("c", 0);
+        await (session.MembersAsync("c", 0)).Bounded();
         Assert.Equal(3, stand.Groups.Count);
         stand.Answer(2, Group(1));
-        await reload;
+        await (reload).Bounded();
         stand.Answer(1, WithPage(Group(1), "a", 0));
-        await first;
+        await (first).Bounded();
         Assert.Equal("", session.MemberQuery);
     }
 
@@ -644,13 +644,13 @@ public sealed class LearningSessionTests
         var (session, stand) = await WithOpenGroup();
         var changed = session.MembersAsync("a", 0);
         stand.Answer(1, WithPage(Group(1, revision: 4), "a", 0));
-        await changed;
+        await (changed).Bounded();
         Assert.Equal(LearningWords.MembersChanged, session.MemberError);
         Assert.Equal(3, session.Detail!.Revision);
 
         var wrong = session.MembersAsync("b", 256);
         stand.Answer(2, WithPage(Group(1), "b", 0));
-        await wrong;
+        await (wrong).Bounded();
         Assert.Equal((LearningWords.MembersWrongPage, 2), (session.MemberError, session.MemberEvent));
     }
 
@@ -660,7 +660,7 @@ public sealed class LearningSessionTests
         var (session, stand) = await WithOpenGroup();
         var failing = session.MembersAsync("a", 0);
         stand.FailGroup(1, "no answer");
-        await failing;
+        await (failing).Bounded();
         Assert.Equal(("no answer", 2, false), (session.MemberError, session.Detail!.Members.Count, session.MembersLoading));
     }
 }

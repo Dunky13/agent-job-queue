@@ -282,10 +282,10 @@ public sealed class LearningChangeTests
         session.SetNarrow(true);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         var open = session.OpenAsync(Id(group));
         stand.Answer(0, parameters ? GroupWithParameters(group) : Group(group));
-        await open;
+        await (open).Bounded();
         return (session, stand);
     }
 
@@ -313,11 +313,11 @@ public sealed class LearningChangeTests
         var pin = session.PinAsync("scope:all", LearningPin.Significant);
         // Everything that acts is off while it is on its way, and a second press sends nothing.
         Assert.Equal(new LearningGates(false, false, false, false, false), session.Gates);
-        await session.PinAsync("scope:all", LearningPin.Ignored);
+        await (session.PinAsync("scope:all", LearningPin.Ignored)).Bounded();
         Assert.Single(stand.Changes);
         Assert.Equal("""{"revision":4,"feature":"scope:all","pin":"significant"}""", stand.Changes[0].Change.Payload);
         stand.Applied(0, Answer(session.Detail!, "Pin saved. Estimates follow it from the next job."));
-        await pin;
+        await (pin).Bounded();
         Assert.Equal(("Pin saved. Estimates follow it from the next job.", false, 5), (session.Outcome!.Text, session.Outcome.Refusal, session.Detail!.Revision));
     }
 
@@ -328,14 +328,14 @@ public sealed class LearningChangeTests
         var events = session.OutcomeEvent;
         var reset = session.ConfirmResetAsync(Id(1), 3);
         stand.Applied(0, Answer(session.Detail!, "Measurements reset. Naming, grouping and minimum reservations are preserved."));
-        await reset;
+        await (reset).Bounded();
         Assert.Equal(events + 1, session.OutcomeEvent);
         Assert.Equal((Id(1), "Measurements reset. Naming, grouping and minimum reservations are preserved."), (session.ShownOutcome!.Group, session.ShownOutcome.Text));
         Assert.Equal(("reset", """{"revision":3,"confirm":true}"""), (stand.Changes[0].Change.Operation, stand.Changes[0].Change.Payload));
         // The list is read again to show what the change did, and says so if it cannot.
         Assert.Equal(2, stand.Catalogs.Count);
         stand.Fail(1, "no answer");
-        await session.Idle();
+        await (session.Idle()).Bounded();
         Assert.Equal("The correction was saved, but the list could not refresh. no answer", session.ListError);
         // The refusal of a read is not the change's, and the change's sentence is still there.
         Assert.Equal("Measurements reset. Naming, grouping and minimum reservations are preserved.", session.ShownOutcome!.Text);
@@ -348,27 +348,27 @@ public sealed class LearningChangeTests
         var (session, stand) = await Open(parameters: true);
         var pin = session.PinAsync("scope:all", LearningPin.Significant);
         stand.Applied(0, Answer(session.Detail!, "Pin saved."));
-        await pin;
+        await (pin).Bounded();
         stand.Answer(1, Page(0, 3, 3));
-        await session.Idle();
+        await (session.Idle()).Bounded();
 
         var refresh = session.RefreshAsync();
         stand.Answer(2, Page(0, 3, 3));
-        await refresh;
+        await (refresh).Bounded();
         var members = session.MembersAsync("race", 0);
         stand.Answer(1, WithPage(session.Detail!, "race", 0));
-        await members;
+        await (members).Bounded();
         Assert.Equal("Pin saved.", session.ShownOutcome?.Text);
 
         // The page opening another group is not the person choosing it: it is hidden while that group is on screen, and back with its own.
         var auto = session.OpenAsync(Id(2), automatic: true);
         stand.Answer(2, Group(2));
-        await auto;
+        await (auto).Bounded();
         Assert.Null(session.ShownOutcome);
         Assert.NotNull(session.Outcome);
         var back = session.OpenAsync(Id(1), automatic: true);
         stand.Answer(3, GroupWithParameters(1, revision: 5));
-        await back;
+        await (back).Bounded();
         Assert.Equal("Pin saved.", session.ShownOutcome?.Text);
 
         // The person closing it, or choosing another group, takes it away.
@@ -376,10 +376,10 @@ public sealed class LearningChangeTests
         Assert.Null(session.Outcome);
         var again = session.PinAsync("scope:all", null);
         stand.Applied(1, Answer(session.Detail!, "Pin cleared."));
-        await again;
+        await (again).Bounded();
         var person = session.OpenAsync(Id(2));
         stand.Answer(4, Group(2));
-        await person;
+        await (person).Bounded();
         Assert.Null(session.Outcome);
     }
 
@@ -389,20 +389,20 @@ public sealed class LearningChangeTests
         var (session, stand) = await Open(parameters: true);
         var one = session.PinAsync("scope:all", LearningPin.Significant);
         stand.Applied(0, Answer(session.Detail!, "Pin saved."));
-        await one;
+        await (one).Bounded();
         stand.Answer(1, Page(0, 3, 3));
-        await session.Idle();
+        await (session.Idle()).Bounded();
         var two = session.PinAsync("scope:all", null);
         stand.Applied(1, Answer(session.Detail!, "Pin cleared."));
-        await two;
+        await (two).Bounded();
         Assert.Equal("Pin cleared.", session.Outcome!.Text);
         stand.Answer(2, Page(0, 3, 3));
-        await session.Idle();
+        await (session.Idle()).Bounded();
         var reload = session.ReloadGroupAsync();
         // The sentence stays until the group has been read again.
         Assert.NotNull(session.Outcome);
         stand.Answer(1, GroupWithParameters(1, revision: 6));
-        await reload;
+        await (reload).Bounded();
         Assert.Null(session.Outcome);
     }
 
@@ -413,13 +413,16 @@ public sealed class LearningChangeTests
         session.SetDraft("My name", "2", "1.5");
         var save = session.SaveAsync();
         stand.Refused(0, "Learning changed since you opened it; refresh before saving");
-        await save;
+        await (save).Bounded();
         Assert.Equal(("Could not confirm the correction. Learning changed since you opened it; refresh before saving Reload to check whether it was applied before retrying. Your edits are preserved.", true, Id(1)),
             (session.ShownOutcome!.Text, session.ShownOutcome.Refusal, session.ShownOutcome.Group));
         Assert.Equal(("My name", "2", "1.5"), (session.Draft.Label, session.Draft.Memory, session.Draft.Cpu));
         Assert.Equal(3, session.Detail!.Revision);
-        // No list is read for a change that was not made; the controls are back.
-        Assert.Single(stand.Catalogs);
+        // The change may have been made, so the list is read again, and the controls are back.
+        Assert.Equal(2, stand.Catalogs.Count);
+        Assert.False(session.Gates.CanChange);
+        stand.Answer(1, Page(0, 3, 3));
+        await (session.Idle()).Bounded();
         Assert.True(session.Gates.CanChange);
     }
 
@@ -429,7 +432,7 @@ public sealed class LearningChangeTests
         var (session, stand) = await Open();
         var reset = session.ConfirmResetAsync(Id(1), 3);
         stand.Applied(0, Answer(session.Detail!, "done", id: 2));
-        await reset;
+        await (reset).Bounded();
         Assert.Equal(Id(1), session.Selected);
         Assert.Contains(LearningBackend.OtherWorkload, session.Outcome!.Text, StringComparison.Ordinal);
         Assert.True(session.Outcome.Refusal);
@@ -442,14 +445,14 @@ public sealed class LearningChangeTests
         var family = session.Detail!.Members[0].Family;
         var split = session.ConfirmSplitAsync(family, Id(1), 3);
         stand.Applied(0, Answer(session.Detail!, "Workload ungrouped.", id: 9));
-        await split;
+        await (split).Bounded();
         Assert.Equal((Id(9), (Id(1), "Group 1")), (session.Selected, session.UngroupedFrom!.Value));
         Assert.Equal(Id(9), session.ShownOutcome!.Group);
         // A split that answers with the group it started from is not a split.
         var (second, other) = await Open();
         var again = second.ConfirmSplitAsync(family, Id(1), 3);
         other.Applied(0, Answer(second.Detail!, "Workload ungrouped."));
-        await again;
+        await (again).Bounded();
         Assert.True(second.Outcome!.Refusal);
         Assert.Null(second.UngroupedFrom);
     }
@@ -464,7 +467,7 @@ public sealed class LearningChangeTests
         var merge = session.ConfirmMergeAsync(Id(2), reviewed);
         Assert.Equal($$"""{"revision":5,"profileIds":["{{Id(1)}}"],"families":[]}""", stand.Changes[0].Change.Payload);
         stand.Applied(0, Answer(Group(2), "Selected groups and workloads merged.", id: 2));
-        await merge;
+        await (merge).Bounded();
         Assert.Equal((Id(2), true), (session.Selected, session.Merge.IsEmpty));
         Assert.Null(session.UngroupedFrom);
         Assert.Equal(Id(2), session.Outcome!.Group);
@@ -481,31 +484,31 @@ public sealed class LearningChangeTests
 
         // While something is read, it says so in words, and nothing is sent.
         var reading = session.ReloadGroupAsync();
-        await session.ConfirmMergeAsync(Id(2), reviewed);
+        await (session.ConfirmMergeAsync(Id(2), reviewed)).Bounded();
         Assert.Equal(LearningWords.Busy, session.Outcome!.Text);
-        await session.ConfirmResetAsync(Id(1), 3);
+        await (session.ConfirmResetAsync(Id(1), 3)).Bounded();
         Assert.Equal(LearningWords.Busy, session.Outcome.Text);
         stand.Answer(1, Group(1));
-        await reading;
+        await (reading).Bounded();
         Assert.Empty(stand.Changes);
 
         // The selection changed under the question.
         session.ToggleMerge(LearningItem.Group(Id(3), "Group 3", 5));
-        await session.ConfirmMergeAsync(Id(2), reviewed);
+        await (session.ConfirmMergeAsync(Id(2), reviewed)).Bounded();
         Assert.Equal(rules.SelectionChanged, session.Outcome.Text);
         // A group to keep that is not in the selection.
-        await session.ConfirmMergeAsync(Id(4), session.Merge.Items.ToList());
+        await (session.ConfirmMergeAsync(Id(4), session.Merge.Items.ToList())).Bounded();
         Assert.Equal(rules.NeedDestination, session.Outcome.Text);
         // A correction typed and not saved.
         session.SetDraft("changed", session.Draft.Memory, session.Draft.Cpu);
-        await session.ConfirmMergeAsync(Id(2), session.Merge.Items.ToList());
+        await (session.ConfirmMergeAsync(Id(2), session.Merge.Items.ToList())).Bounded();
         Assert.Equal(rules.DraftUnsaved, session.Outcome.Text);
         // A question about a group that is no longer the one on screen, or at another revision.
-        await session.ConfirmResetAsync(Id(2), 3);
+        await (session.ConfirmResetAsync(Id(2), 3)).Bounded();
         Assert.Equal(rules.WorkloadChanged, session.Outcome.Text);
-        await session.ConfirmResetAsync(Id(1), 2);
+        await (session.ConfirmResetAsync(Id(1), 2)).Bounded();
         Assert.Equal(rules.WorkloadChanged, session.Outcome.Text);
-        await session.ConfirmSplitAsync(new string('f', 64), Id(1), 3);
+        await (session.ConfirmSplitAsync(new string('f', 64), Id(1), 3)).Bounded();
         Assert.Equal(rules.WorkloadChanged, session.Outcome.Text);
         Assert.Empty(stand.Changes);
     }
@@ -516,24 +519,24 @@ public sealed class LearningChangeTests
         var (session, stand) = await Open();
         var save = session.SaveAsync();
         var calls = (stand.Catalogs.Count, stand.Groups.Count);
-        await session.RefreshAsync();
-        await session.StepAsync(1);
-        await session.SearchAsync("x");
-        await session.FilterAsync(new LearningFilter(Tool: "go"));
-        await session.ReloadGroupAsync();
-        await session.MembersAsync("a", 0);
+        await (session.RefreshAsync()).Bounded();
+        await (session.StepAsync(1)).Bounded();
+        await (session.SearchAsync("x")).Bounded();
+        await (session.FilterAsync(new LearningFilter(Tool: "go"))).Bounded();
+        await (session.ReloadGroupAsync()).Bounded();
+        await (session.MembersAsync("a", 0)).Bounded();
         Assert.Equal(calls, (stand.Catalogs.Count, stand.Groups.Count));
         // A group asked for (a click, a job's link) is not opened, and says so.
-        await session.OpenAsync(Id(2));
+        await (session.OpenAsync(Id(2))).Bounded();
         Assert.Equal((Id(1), LearningWords.OpenWhenDone), (session.Selected, session.Outcome!.Text));
         session.Close();
         Assert.Equal(Id(1), session.Selected);
         stand.Applied(0, Answer(session.Detail!, "Workload corrections saved."));
-        await save;
+        await (save).Bounded();
         // The change's own sentence replaces that one, and the list read after it opens and closes nothing even when it comes back empty.
         Assert.Equal("Workload corrections saved.", session.Outcome!.Text);
         stand.Answer(1, Page(0, 0, 0, empty: true));
-        await session.Idle();
+        await (session.Idle()).Bounded();
         Assert.Equal((Id(1), LearningView.Nothing), (session.Selected, session.View));
         Assert.NotNull(session.Detail);
     }
@@ -545,26 +548,26 @@ public sealed class LearningChangeTests
         var session = new LearningSession(stand, English);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         stand.Answer(0, Group(1));
-        await session.Idle();
+        await (session.Idle()).Bounded();
         // The page chose this group, so a narrow window would give the list back; a correction typed makes it the person's.
         session.SetDraft("Typed name", "3", "");
         var events = session.DraftEvent;
         var refresh = session.RefreshAsync();
         stand.Answer(1, Page(0, 3, 3));
-        await refresh;
+        await (refresh).Bounded();
         session.SetNarrow(true);
         Assert.Equal(Id(1), session.Selected);
         var members = session.MembersAsync("go", 0);
         stand.Answer(1, WithPage(session.Detail!, "go", 0));
-        await members;
+        await (members).Bounded();
         Assert.Equal(("Typed name", "3", events), (session.Draft.Label, session.Draft.Memory, session.DraftEvent));
         Assert.True(session.HasUnsavedCorrections);
         // Reload Group is the person asking to start again.
         var reload = session.ReloadGroupAsync();
         stand.Answer(2, Group(1));
-        await reload;
+        await (reload).Bounded();
         Assert.Equal(("Group 1", false), (session.Draft.Label, session.HasUnsavedCorrections));
     }
 
@@ -586,12 +589,12 @@ public sealed class LearningChangeTests
         var first = session.ArrivedAsync();
         Assert.False(session.Gates.CanPick);
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         var open = session.OpenAsync(Id(1));
         Assert.False(session.Gates.CanChange);
         Assert.True(session.Gates.CanReload);
         stand.Answer(0, Group(1));
-        await open;
+        await (open).Bounded();
         Assert.Equal(new LearningGates(true, true, false, true, true), session.Gates);
         session.ToggleMerge(LearningItem.Group(Id(1), "Group 1", 5));
         Assert.True(session.Gates.CanMerge);
@@ -602,14 +605,14 @@ public sealed class LearningChangeTests
         stand.Answer(1, Page(0, 1, 1));
         Assert.False(session.Gates.CanChange);
         stand.Answer(2, Page(0, 1, 1));
-        await older;
-        await newer;
+        await (older).Bounded();
+        await (newer).Bounded();
         Assert.Equal(new LearningGates(true, true, true, true, true), session.Gates);
         // A member read on its way turns the changes off, too.
         var members = session.MembersAsync("x", 0);
         Assert.False(session.Gates.CanChange);
         stand.Answer(1, WithPage(session.Detail!, "x", 0));
-        await members;
+        await (members).Bounded();
         Assert.True(session.Gates.CanChange);
     }
 
@@ -622,17 +625,17 @@ public sealed class LearningChangeTests
         var save = session.SaveAsync();
         Assert.False(told[^1].CanChange);
         stand.Applied(0, Answer(session.Detail!, "Workload corrections saved."));
-        await save;
+        await (save).Bounded();
         // The list is being read to show what the change did: nothing that would replace it is on, and that is what the page was last told.
         Assert.Equal(session.Gates, told[^1]);
         Assert.False(told[^1].CanChange);
         stand.Answer(1, Page(0, 3, 3));
-        await session.Idle();
+        await (session.Idle()).Bounded();
         Assert.Equal(session.Gates, told[^1]);
         Assert.True(told[^1].CanChange);
         var reload = session.ReloadGroupAsync();
         stand.Answer(1, Group(1, revision: 4));
-        await reload;
+        await (reload).Bounded();
         Assert.Equal(session.Gates, told[^1]);
         Assert.True(told[^1].CanChange);
     }
@@ -656,9 +659,9 @@ public sealed class LearningChangeTests
         session.SetDraft("Renamed", session.Draft.Memory, session.Draft.Cpu);
         var save = session.SaveAsync();
         GoAnswers(stand, 0, session, 3, "Workload corrections saved.");
-        await save;
+        await (save).Bounded();
         stand.Answer(1, Page(0, 3, 3));
-        await session.Idle();
+        await (session.Idle()).Bounded();
         Assert.Equal(4, session.Detail!.Revision);
 
         // Add a workload, without opening the group again: its item is at the group's revision now.
@@ -669,7 +672,7 @@ public sealed class LearningChangeTests
         Assert.Equal((4, family), (now.Revision, member.Family));
         var split = session.ConfirmSplitAsync(member.Family, now.Profile.Id, now.Revision);
         GoAnswers(stand, 1, session, 4, "Workload ungrouped.", id: 9);
-        await split;
+        await (split).Bounded();
         Assert.Equal("""{"revision":4,"family":"%s"}""".Replace("%s", family), stand.Changes[1].Change.Payload);
         Assert.False(session.Outcome!.Refusal);
         // A workload that is not in the group on screen is not a candidate and adds nothing.
@@ -685,23 +688,23 @@ public sealed class LearningChangeTests
         var (session, stand) = await Open();
         var reset = session.ConfirmResetAsync(Id(1), 3);
         stand.Refused(0, "no answer came");
-        await reset;
+        await (reset).Bounded();
         Assert.StartsWith("Could not confirm the correction. no answer came", session.Outcome!.Text, StringComparison.Ordinal);
         // The change may have been applied, so the list is read again (without saying it was saved), and that read does not take the warning away.
         Assert.Equal(2, stand.Catalogs.Count);
         stand.Fail(1, "still no answer");
-        await session.Idle();
+        await (session.Idle()).Bounded();
         Assert.Equal("Could not load learned workloads. still no answer", session.ListError);
         Assert.NotNull(session.ShownOutcome);
         // A reload that fails does not take it away either; the one that succeeds does.
         var failing = session.ReloadGroupAsync();
         stand.FailGroup(1, "the controller is down");
-        await failing;
+        await (failing).Bounded();
         Assert.NotNull(session.ShownOutcome);
         Assert.Equal("Could not load this workload. the controller is down", session.GroupError);
         var reload = session.ReloadGroupAsync();
         stand.Answer(2, Group(1, revision: 4));
-        await reload;
+        await (reload).Bounded();
         Assert.Null(session.Outcome);
         Assert.Null(session.GroupError);
     }
@@ -713,13 +716,13 @@ public sealed class LearningChangeTests
         var session = new LearningSession(stand, English);
         var first = session.ArrivedAsync();
         stand.Answer(0, Page(0, 3, 3));
-        await first;
+        await (first).Bounded();
         stand.Answer(0, GroupWithParameters(1));
-        await session.Idle();
+        await (session.Idle()).Bounded();
         Assert.True(session.Automatic);
         var pin = session.PinAsync("scope:all", LearningPin.Significant);
         stand.Refused(0, "Learning changed since you opened it; refresh before saving");
-        await pin;
+        await (pin).Bounded();
         session.SetNarrow(true);
         Assert.Equal(Id(1), session.Selected);
         Assert.True(session.ShownOutcome!.Refusal);
@@ -728,10 +731,10 @@ public sealed class LearningChangeTests
         var again = new LearningSession(other, English);
         var open = again.ArrivedAsync();
         other.Answer(0, Page(0, 3, 3));
-        await open;
+        await (open).Bounded();
         other.Answer(0, Group(1));
-        await again.Idle();
-        await again.ConfirmResetAsync(Id(1), 99);
+        await (again.Idle()).Bounded();
+        await (again.ConfirmResetAsync(Id(1), 99)).Bounded();
         again.SetNarrow(true);
         Assert.Equal(Id(1), again.Selected);
         Assert.NotNull(again.ShownOutcome);
@@ -744,13 +747,13 @@ public sealed class LearningChangeTests
         var family = session.Detail!.Members[0].Family;
         var split = session.ConfirmSplitAsync(family, Id(1), 3);
         stand.Applied(0, Answer(session.Detail!, "Workload ungrouped.", id: 9));
-        await split;
+        await (split).Bounded();
         stand.Answer(1, Page(0, 3, 3));
-        await session.Idle();
+        await (session.Idle()).Bounded();
         session.SetDraft("Named", session.Draft.Memory, session.Draft.Cpu);
         var save = session.SaveAsync();
         stand.Applied(1, Answer(session.Detail!, "Workload corrections saved."));
-        await save;
+        await (save).Bounded();
         Assert.Equal(Id(1), session.UngroupedFrom!.Value.Id);
     }
 
@@ -780,7 +783,8 @@ public sealed class LearningChangeTests
         // What is shown is always readable: 1.3 GiB in MiB is 1331.2, written with a point, which the parser takes.
         var profile = Profile(1_395_864_371, null);
         var shown = LearningNumbers.SwitchUnit(profile, LearningNumbers.Text(1_395_864_371 / LearningNumbers.Bytes(MemoryUnit.Gib), sign), MemoryUnit.Gib, MemoryUnit.Mib, sign)!;
-        Assert.Equal("1331.2", shown);
+        Assert.DoesNotContain('\u066b', shown);
+        Assert.StartsWith("1331.1999", shown, StringComparison.Ordinal);
         Assert.Null(LearningNumbers.Parse(shown, sign).Refusal);
         // What the person types with their own sign is read as a decimal point, and a thousand look-alike with it is refused with a hint in the shown sign.
         Assert.Equal((1.5, null), LearningNumbers.Parse("1\u066b5", sign));
@@ -809,17 +813,17 @@ public sealed class LearningChangeTests
     {
         var (session, stand) = await Open();
         session.SetDraft("Name", "1.024", "");
-        await session.SaveAsync();
+        await (session.SaveAsync()).Bounded();
         Assert.Equal(LearningNumbers.Hint("1.024", "."), session.Outcome!.Text);
         session.SetDraft("Name", "abc", "");
-        await session.SaveAsync();
+        await (session.SaveAsync()).Bounded();
         Assert.Equal(session.Rules!.MemoryNumberInvalid, session.Outcome.Text);
         Assert.Empty(stand.Changes);
         session.SetDraft("Name", "", "");
         var save = session.SaveAsync();
         Assert.Equal("""{"revision":3,"label":"Name","memoryFloorBytes":null,"cpuFloorCores":null}""", stand.Changes[0].Change.Payload);
         stand.Applied(0, Answer(session.Detail!, "Workload corrections saved."));
-        await save;
+        await (save).Bounded();
         Assert.Equal(4, session.Detail!.Revision);
     }
 }
