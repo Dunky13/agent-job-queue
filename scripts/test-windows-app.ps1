@@ -694,8 +694,10 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           Assert-That ($learning.group -eq '' -and $learning.pageLabel -eq 'No learned workloads') "the empty page shows the group '$($learning.group)' and the label '$($learning.pageLabel)'."
         }
         default {
-          Assert-That ($groups.Count -eq 7 -and $groups[0] -like 'Edited tests / Unknown confidence / big,Go,tests / 4 runs · 2 incomplete · peak 1 GiB · 1 CPU core · last run *') "the Learning page shows $($groups.Count) groups, the first '$($groups[0])'."
-          Assert-That ($learning.pageLabel -eq '1–7 of 7') "the page label is '$($learning.pageLabel)'."
+          # The proof changes a recorded copy of the groups (a merge takes one away and two splits add two), so it ends with eight.
+          $count = if ($Prove -eq 'learning-proof') { 8 } else { 7 }
+          Assert-That ($groups.Count -eq $count -and $groups[0] -like 'Edited tests / Unknown confidence / big,Go,tests / 4 runs · 2 incomplete · peak 1 GiB · 1 CPU core · last run *') "the Learning page shows $($groups.Count) groups, the first '$($groups[0])'."
+          Assert-That ($learning.pageLabel -eq "1–$count of $count") "the page label is '$($learning.pageLabel)'."
         }
       }
       switch ($Prove) {
