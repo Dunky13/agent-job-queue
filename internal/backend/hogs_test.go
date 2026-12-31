@@ -278,6 +278,23 @@ func TestHogSuggestionsNameTheAction(t *testing.T) {
 	}
 }
 
+// TestNoPlatformSuggestsAnotherPlatformsTools: an emulator is a hog on every platform, and only the Mac has Apple's tools.
+func TestNoPlatformSuggestsAnotherPlatformsTools(t *testing.T) {
+	for goos, command := range map[string]string{
+		"darwin":  "/opt/user/Library/Android/sdk/emulator/emulator",
+		"linux":   "/opt/user/Android/Sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64",
+		"windows": "C:/Android/Sdk/emulator/qemu/windows-x86_64/qemu-system-x86_64",
+	} {
+		hogs := groupOn(goos, []census.AppProcess{{PID: 1, UID: 501, RSSBytes: 2 * GiB, Command: command, Name: "qemu"}}, nil, 16*GiB)
+		if len(hogs) != 1 || hogs[0].Category != "simulators" || !strings.Contains(hogs[0].Suggestion, "adb emu kill") {
+			t.Fatalf("%s: %+v", goos, hogs)
+		}
+		if apple := strings.Contains(hogs[0].Suggestion, "xcrun"); apple != (goos == "darwin") {
+			t.Errorf("%s suggests %q", goos, hogs[0].Suggestion)
+		}
+	}
+}
+
 func TestAppListingsRunConcurrently(t *testing.T) {
 	started := make(chan struct{}, 2)
 	both := make(chan struct{})

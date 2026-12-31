@@ -97,7 +97,7 @@ func TestAssistAndSystemReadTheQueue(t *testing.T) {
 		t.Fatalf("report: %v %s", e, out.String())
 	}
 	out.Reset()
-	if e := AssistMain(g, []string{"report"}, &out); e != nil || !strings.HasPrefix(out.String(), "Mac: ") {
+	if e := AssistMain(g, []string{"report"}, &out); e != nil || !strings.HasPrefix(out.String(), "Machine: ") {
 		t.Fatalf("text report: %v %s", e, out.String())
 	}
 	// Prepare offers only runners whose harness exists, and refuses a runner without one.
