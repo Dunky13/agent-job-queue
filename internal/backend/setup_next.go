@@ -50,6 +50,8 @@ type setupNextResult struct {
 type setupFacts struct {
 	// record is the paths record's state; nil when it loaded.
 	record error
+	// recordPath is where the record is (Linux), shown with its issue and revealed by its recovery; empty when unknown.
+	recordPath string
 	// incomplete is whether setup's marker for an unfinished installation exists.
 	incomplete bool
 	// preflight is the existing preflight report, or nil where there is no preflight.
@@ -70,7 +72,11 @@ func decideSetupNext(ctx context.Context, f setupFacts) (setupNextResult, error)
 	case f.record != nil:
 		// A record that exists but is unsafe or malformed is the operator's to look at; setup never rewrites it.
 		result.Action, result.Reason = setupAsk, f.record.Error()
-		result.Issues = []installPreflightIssue{{ID: "paths-record", Title: "Review the paths record", Detail: f.record.Error(), Actions: []installRecoveryAction{}}}
+		issue := installPreflightIssue{ID: "paths-record", Title: "Review the paths record", Detail: f.record.Error(), Path: f.recordPath, Actions: []installRecoveryAction{}}
+		if f.recordPath != "" {
+			issue.Actions = []installRecoveryAction{{ID: "reveal", Title: "Show in Files"}}
+		}
+		result.Issues = []installPreflightIssue{issue}
 		return result, nil
 	case f.incomplete:
 		result.Action, result.Reason = setupInstall, "Finishing an incomplete installation…"
@@ -126,6 +132,9 @@ func setupNext(args []string) int {
 	facts := setupFacts{account: map[string]string{"darwin": "macOS", "linux": "Linux"}[runtime.GOOS]}
 	location, err := paths.Load()
 	facts.record = err
+	if home, homeErr := paths.Home(); homeErr == nil && runtime.GOOS == "linux" {
+		facts.recordPath = paths.RecordPath(home)
+	}
 	if err == nil {
 		_, statErr := os.Lstat(filepath.Join(location.Data, "install-in-progress.json"))
 		facts.incomplete = statErr == nil

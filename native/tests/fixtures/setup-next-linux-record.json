@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "action": "ask",
+  "reason": "Agent Queue has no valid paths record; open Agent Queue to finish setup: the record is writable by others",
+  "issues": [
+    {
+      "id": "paths-record",
+      "title": "Review the paths record",
+      "detail": "Agent Queue has no valid paths record; open Agent Queue to finish setup: the record is writable by others",
+      "path": "/srv/queue-home/.local/state/agent-heavy/paths.json",
+      "actions": [
+        {
+          "id": "reveal",
+          "title": "Show in Files",
+          "destructive": false
+        }
+      ]
+    }
+  ]
+}

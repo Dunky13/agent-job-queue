@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "action": "ask",
+  "reason": "An unowned queue process holds queue-daemon.lock; setup refused: process 7 (agent-heavy) is not the app's own. Quit that process (pgrep -a agent- lists the queue's programs), then check again.",
+  "issues": [
+    {
+      "id": "queue-holder",
+      "title": "Review the running queue process",
+      "detail": "An unowned queue process holds queue-daemon.lock; setup refused: process 7 (agent-heavy) is not the app's own. Quit that process (pgrep -a agent- lists the queue's programs), then check again.",
+      "actions": []
+    }
+  ]
+}
