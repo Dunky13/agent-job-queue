@@ -92,7 +92,10 @@ internal sealed partial class TrayFlyouts
         await ProofKit.Bounded(Panel.FocusSettled, "the keyboard wish of the panel (" + Panel.FocusWishState + ")");
         seen["keyboard"] = $"{ProofKit.Describe(view.Focused)}; wish {Panel.FocusWishState}";
         check("the keyboard starts on the first running job", view.Rows.Count > 0 && ReferenceEquals(view.Focused, view.Rows[0]));
-        var order = ProofKit.TabOrder(view, view.SettingsButton);
+        // The walk wraps round from the last stop to the first: one lap is the order.
+        var lap = ProofKit.TabOrder(view, view.SettingsButton);
+        var wrapped = lap.IndexOf(lap[0], 1);
+        var order = wrapped > 0 ? lap.Take(wrapped).ToList() : lap;
         var expected = new List<string> { "button " + PanelWords.Settings };
         if (model.Notes.Count > 0) expected.Add("link " + string.Join(" · ", model.Notes.Select(n => n.Text)));
         expected.Add(nameof(PanelRow));

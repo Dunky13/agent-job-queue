@@ -150,8 +150,12 @@ internal sealed partial class TrayMenuHost
         {
             // A menu that was replaced by the next opening has nothing left to close.
             if (!ReferenceEquals(flyout, menu)) return;
+            // Read before the host is hidden: hiding it lets Windows pick another window to activate.
+            var foreground = PanelNative.GetForegroundWindow();
+            lostActivation = foreground != IntPtr.Zero && foreground != handle && !PanelNative.IsOwnedBy(foreground, handle);
             window?.AppWindow.Hide();
-            // After Escape the keyboard goes back to where it was, as after a native menu; after another window took the activation, or a choice that opens one, it stays there.
+            // After Escape the keyboard goes back to where it was, as after a native menu; after another window took the activation (a click elsewhere closes the flyout by itself, so the
+            // foreground window says which it was), or a choice that opens one, it stays there.
             if (chosen is null && !lostActivation && previous != IntPtr.Zero && PanelNative.IsWindow(previous)) _ = NativeMethods.SetForegroundWindow(previous);
             previous = IntPtr.Zero;
 #if TEST_HOOKS
