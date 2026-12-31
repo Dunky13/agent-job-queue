@@ -30,6 +30,7 @@ import (
 type integrationIdentity struct {
 	regular, directory bool
 	owned              bool // the owner is the current user
+	installOwner       bool // the owner is the current user, Administrators or SYSTEM (installOwnerSID)
 	trustedOwner       bool // the owner is the current user, SYSTEM, Administrators or TrustedInstaller
 	writable           bool // winsec's reading: another principal may change it (the Unix group/world-writable bits)
 	foreignWrite       bool // the access list gives another principal a write, add, delete or rewrite-access right here
@@ -139,7 +140,7 @@ func integrationInspect(file *os.File) (integrationIdentity, error) {
 		return integrationIdentity{}, err
 	}
 	return integrationIdentity{
-		regular: info.Mode().IsRegular(), directory: info.IsDir(), owned: inspected.Owned, trustedOwner: integrationTrustedSID(owner, me),
+		regular: info.Mode().IsRegular(), directory: info.IsDir(), owned: inspected.Owned, trustedOwner: integrationTrustedSID(owner, me), installOwner: installOwnerSID(owner, me),
 		writable: info.Mode().Perm()&0o022 != 0, foreignWrite: foreign, foreignReplace: replace, links: inspected.Links, size: info.Size(),
 		modified: info.ModTime().UnixNano(), changed: basic.ChangeTime, volume: id.VolumeSerialNumber, id: id.FileID, access: descriptor.String(),
 	}, nil
