@@ -121,6 +121,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [WP10, Linux: notifications for failures and attention in background mode](wp10-linux-background-notifications.md)
 - [WP10, Linux: Phone access and Permissions](wp10-linux-phone-access.md)
 - [WP10, Linux: Assist (Ask agent)](wp10-linux-assist.md)
+- [WP10, Linux: first-launch setup and the setup window](wp10-linux-setup.md)
 - [Linux Assist: the Stop test's race on a child that is not ours](linux-assist-stop-test-race.md)
 - [Linux app: zbus 6.9 for RUSTSEC-2026-0724 and Rust 1.89](linux-zbus-rustsec-2026-0724.md)
 - [Linux app: zbus 6.11 for RUSTSEC-2026-0740](linux-zbus-rustsec-2026-0740.md)

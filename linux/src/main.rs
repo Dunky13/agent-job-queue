@@ -159,6 +159,21 @@ fn main() -> ExitCode {
             let window = Shell::new(app, source.clone());
             if let Some((width, height)) = options.size {
                 window.window.set_default_size(width, height);
+                window.setup_window().window.set_default_size(width, height);
+            }
+            // A login launch shows no page by itself; opening the app does (`Presenter`).
+            window.setup_window().set_windowed(options.shows_window());
+            if let (Some(path), Source::Fixture(..)) = (&options.setup_answer, &source) {
+                let recorded = std::fs::read(path)
+                    .map_err(|error| format!("cannot read {path}: {error}"))
+                    .and_then(|bytes| agent_queue::setup::recorded(&bytes));
+                match recorded {
+                    Ok(outcome) => window.setup_window().set_recording(outcome),
+                    Err(error) => {
+                        eprintln!("agent-queue: {error}");
+                        std::process::exit(1);
+                    }
+                }
             }
             if let (Some(path), Source::Fixture(..)) = (&options.agents, &source) {
                 match std::fs::read(path) {
@@ -265,6 +280,10 @@ fn main() -> ExitCode {
                     },
                     updates.clone(),
                 );
+                // Check again, and `--setup`, ask the supervisor's thread; the answer comes back as `Update::Setup`.
+                let asker = supervisor.clone();
+                *window.setup_window().on_check.borrow_mut() =
+                    Some(Box::new(move || asker.check_setup()));
                 *ctx.supervisor.borrow_mut() = Some(supervisor);
                 // Go has recorded the choice on the Phone access page: the helper supervisor starts or stops the service, as the
                 // Mac's store does with `supervisor?.start(.remote)` and `stop`.
@@ -334,11 +353,16 @@ fn main() -> ExitCode {
                     }
                     quit_app.quit();
                 };
-                // The shortcuts window is the picture when it was asked for; otherwise the main window is.
+                // The shortcuts window is the picture when it was asked for, and so is the setup window; otherwise the main window is.
                 let shortcuts = app
                     .windows()
                     .into_iter()
-                    .find(|w| w.is::<gtk::ShortcutsWindow>());
+                    .find(|w| w.is::<gtk::ShortcutsWindow>())
+                    .or_else(|| {
+                        options
+                            .setup
+                            .then(|| window.setup_window().window.clone().upcast())
+                    });
                 match shortcuts {
                     Some(shortcuts) => {
                         agent_queue::capture::window_when_ready(shortcuts, path, done)
@@ -421,6 +445,11 @@ fn main() -> ExitCode {
                     Update::Error(text) => {
                         if let Some(shell) = ctx.shell.borrow().as_ref() {
                             shell.toast(&text);
+                        }
+                    }
+                    Update::Setup(outcome) => {
+                        if let Some(shell) = ctx.shell.borrow().as_ref() {
+                            shell.setup_window().result(outcome);
                         }
                     }
                     Update::Stopped => app_handle.quit(),

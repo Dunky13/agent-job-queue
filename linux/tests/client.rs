@@ -94,6 +94,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ),
     ("contract", "echo '{\"jobs\":[]}'"),
     ("deadline", "sleep 30"),
+    ("inside", "echo inside > \"$(dirname \"$0\")/at\"\nsleep 30"),
     ("overflow", "head -c 3000000 /dev/zero | tr '\\0' 'x'"),
     ("build", "echo 412"),
     ("nobuild", "echo 0"),
@@ -251,6 +252,46 @@ fn the_deadline_ends_the_child_and_says_jobs_continue() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn quit_ends_a_question_that_is_in_flight() {
+    // The stand-in says it is inside the question, then would run for thirty seconds: only the flag can end it before that, and
+    // the answer says so (a deadline would be a different error).
+    let dir = scripts().join("inside");
+    let at = std::ffi::CString::new(dir.join("at").to_str().unwrap()).unwrap();
+    let _ = std::fs::remove_file(dir.join("at"));
+    // SAFETY: the path is a valid C string and mkfifo only creates the file.
+    assert_eq!(unsafe { libc::mkfifo(at.as_ptr(), 0o600) }, 0);
+    let client = controller("inside");
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let asked = {
+        let cancel = cancel.clone();
+        std::thread::spawn(move || {
+            let mut command = Command::status();
+            command.timeout = Duration::from_secs(30);
+            client.run_cancellable(&command, &[], &cancel)
+        })
+    };
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(std::fs::File::open(dir.join("at")).unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    assert_eq!(line.trim(), "inside");
+    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    match asked.join().unwrap() {
+        Err(ClientError::Unavailable(text)) => assert!(text.contains("Cancelled"), "{text}"),
+        other => panic!("{other:?}"),
+    }
+    // A flag that is never set changes nothing about an ordinary read.
+    let status = controller("status");
+    let quiet = std::sync::atomic::AtomicBool::new(false);
+    let out = status
+        .run_cancellable(&Command::status(), &[], &quiet)
+        .unwrap();
+    assert!(!out.is_empty());
 }
 
 #[test]

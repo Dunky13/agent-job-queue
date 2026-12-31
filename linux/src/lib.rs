@@ -24,6 +24,7 @@ pub mod phone;
 pub mod rows;
 pub mod scheduling;
 pub mod setup;
+pub mod setup_page;
 pub mod style;
 pub mod supervisor;
 pub mod system;

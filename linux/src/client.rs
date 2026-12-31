@@ -10,9 +10,10 @@ use crate::updates::{self, Report};
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command as Process, Stdio};
+use std::process::{Child, Command as Process, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wait_timeout::ChildExt;
 
 /// The macOS client's bounds: 2 MiB of output, 16 KiB of input.
@@ -311,6 +312,26 @@ impl Client {
         command: &Command,
         env: &[(String, String)],
     ) -> Result<Vec<u8>, ClientError> {
+        self.run_until(command, env, None)
+    }
+
+    /// Like `run_with`, and ends the child as soon as `cancel` is set (Quit): the answer is then `Unavailable`. The flag is
+    /// looked at between short waits, so the end comes within `CANCEL_SLICE`, never after the whole deadline.
+    pub fn run_cancellable(
+        &self,
+        command: &Command,
+        env: &[(String, String)],
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, ClientError> {
+        self.run_until(command, env, Some(cancel))
+    }
+
+    fn run_until(
+        &self,
+        command: &Command,
+        env: &[(String, String)],
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<u8>, ClientError> {
         if command
             .input
             .as_ref()
@@ -358,9 +379,17 @@ impl Client {
         }
         let out = drain(child.stdout.take());
         let err = drain(child.stderr.take());
-        let status = match child.wait_timeout(command.timeout) {
-            Ok(Some(status)) => status,
-            Ok(None) => return Err(stop(child, ClientError::Deadline(command.timeout))),
+        let status = match wait(&mut child, command.timeout, cancel) {
+            Ok(Waited::Exited(status)) => status,
+            Ok(Waited::Deadline) => {
+                return Err(stop(child, ClientError::Deadline(command.timeout)));
+            }
+            Ok(Waited::Cancelled) => {
+                return Err(stop(
+                    child,
+                    ClientError::Unavailable("Cancelled: Agent Queue is quitting.".into()),
+                ));
+            }
             Err(e) => {
                 return Err(stop(
                     child,
@@ -519,6 +548,41 @@ pub fn parse_status(bytes: &[u8]) -> Result<Snapshot, ClientError> {
         )));
     }
     Ok(snapshot)
+}
+
+/// How often a cancellable wait looks at its flag.
+const CANCEL_SLICE: Duration = Duration::from_millis(100);
+
+enum Waited {
+    Exited(ExitStatus),
+    Deadline,
+    Cancelled,
+}
+
+/// Waits for the child up to `timeout`; with a flag, in slices, so setting it ends the wait at once.
+fn wait(
+    child: &mut Child,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> std::io::Result<Waited> {
+    let Some(cancel) = cancel else {
+        return Ok(child
+            .wait_timeout(timeout)?
+            .map_or(Waited::Deadline, Waited::Exited));
+    };
+    let started = Instant::now();
+    loop {
+        let left = timeout.saturating_sub(started.elapsed());
+        if let Some(status) = child.wait_timeout(left.min(CANCEL_SLICE))? {
+            return Ok(Waited::Exited(status));
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(Waited::Cancelled);
+        }
+        if left <= CANCEL_SLICE {
+            return Ok(Waited::Deadline);
+        }
+    }
 }
 
 /// Reads a pipe to its end on its own thread, keeping at most the limit and draining the rest so

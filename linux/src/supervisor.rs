@@ -14,6 +14,7 @@
 
 use crate::buildinfo::{self, Pinned};
 use crate::client::{Client, ClientError};
+use crate::setup::{self, Outcome, Report};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -437,12 +438,16 @@ pub enum Update {
     View(View),
     /// An `error` line: a command `supervise` refused.
     Error(String),
+    /// What the last question to Go found, when it is news or the person asked: the setup page renders it.
+    Setup(Outcome),
     /// Quit finished: helpers are stopped and nothing will launch again.
     Stopped,
 }
 
 enum Msg {
     Control(Control),
+    /// The setup page asks again (Check again, `--setup`).
+    CheckSetup,
     Quit,
     Line(u64, Result<Line, String>),
     Exited(u64),
@@ -453,6 +458,8 @@ pub struct Handle {
     messages: mpsc::Sender<Msg>,
     /// Set before Quit is sent, so a launch that is mid-check when Quit arrives still sees it.
     quitting: Arc<AtomicBool>,
+    /// A check is queued and not yet begun: asking again meanwhile adds nothing, so one question is never asked twice at once.
+    check_queued: Arc<AtomicBool>,
 }
 
 impl Handle {
@@ -461,6 +468,13 @@ impl Handle {
     }
     pub fn stop_waiting(&self) {
         let _ = self.messages.send(Msg::Control(Control::StopWaiting));
+    }
+    /// Asks the setup question now and publishes the answer as an `Update::Setup`, even when it is the one already shown.
+    /// With the helpers down this is the launch attempt itself; with them up, only the question.
+    pub fn check_setup(&self) {
+        if !self.check_queued.swap(true, Ordering::SeqCst) {
+            let _ = self.messages.send(Msg::CheckSetup);
+        }
     }
     pub fn phone_access(&self, enabled: bool) {
         let _ = self
@@ -492,6 +506,10 @@ struct Manager {
     failure: Option<String>,
     state: State,
     last_view: Option<View>,
+    /// What the setup page was last told, and whether the person asked for an answer that is still to come.
+    last_setup: Option<Outcome>,
+    asked: bool,
+    check_queued: Arc<AtomicBool>,
 }
 
 /// Starts the manager on its own thread. Every blocking step (the build check, reading the status
@@ -502,9 +520,11 @@ pub fn start(
 ) -> (Handle, thread::JoinHandle<()>) {
     let (outbox, inbox) = mpsc::channel();
     let quitting = Arc::new(AtomicBool::new(false));
+    let check_queued = Arc::new(AtomicBool::new(false));
     let handle = Handle {
         messages: outbox.clone(),
         quitting: quitting.clone(),
+        check_queued: check_queued.clone(),
     };
     let mut manager = Manager {
         settings,
@@ -520,6 +540,9 @@ pub fn start(
         failure: None,
         state: State::default(),
         last_view: None,
+        last_setup: None,
+        asked: false,
+        check_queued,
     };
     let thread = thread::spawn(move || manager.run());
     (handle, thread)
@@ -552,6 +575,7 @@ impl Manager {
                     return;
                 }
                 Some(Msg::Control(control)) => self.control(control),
+                Some(Msg::CheckSetup) => self.check_setup(),
                 Some(Msg::Line(generation, line)) if generation == self.generation => {
                     self.line(line)
                 }
@@ -626,12 +650,14 @@ impl Manager {
             Gate::Unreadable => {
                 self.last_start = Some(Instant::now());
                 self.failure = Some(UNREADABLE_BUILD.to_string());
+                self.answer_the_person();
                 self.schedule();
             }
             Gate::Changed { on_disk, own } => {
                 // A real mismatch waits for the update to finish: Retry, or the next launch, tries again.
                 self.wanted = false;
                 self.failure = Some(changed_build(on_disk, own));
+                self.answer_the_person();
             }
             Gate::Launch => self.launch(),
         }
@@ -641,13 +667,14 @@ impl Manager {
     fn launch(&mut self) {
         self.last_start = Some(Instant::now());
         // Setup runs before every start of `supervise`, as on the Mac: Go says when there is anything to do.
-        let setup = crate::setup::ensure(&self.settings.client, &self.settings.env);
+        let outcome = setup::check(&self.settings.client, &self.settings.env, &self.quitting);
         // Setup can take a while, and Quit can arrive meanwhile: nothing launches after it.
         if self.quitting.load(Ordering::SeqCst) {
             return;
         }
-        if let Err(text) = setup {
-            self.failure = Some(text);
+        self.publish_setup(outcome.clone());
+        if let Outcome::Needs(report) = outcome {
+            self.failure = Some(report.status_line());
             self.schedule();
             return;
         }
@@ -674,6 +701,45 @@ impl Manager {
                     let _ = outbox.send(Msg::Exited(generation));
                 });
             }
+        }
+    }
+
+    /// The setup page's question while helpers run: nothing is launched, only asked, and the answer published.
+    fn check_setup(&mut self) {
+        self.check_queued.store(false, Ordering::SeqCst);
+        self.asked = true;
+        if self.running.is_none() && !self.quitting.load(Ordering::SeqCst) {
+            // The launch attempt is the question: it is made now, not at the throttle.
+            self.wanted = true;
+            self.due = Some(Instant::now());
+            return;
+        }
+        let outcome = setup::check(&self.settings.client, &self.settings.env, &self.quitting);
+        if !self.quitting.load(Ordering::SeqCst) {
+            self.publish_setup(outcome);
+        }
+    }
+
+    /// Tells the setup page what was found, when it is news or when the person is waiting for it.
+    fn publish_setup(&mut self, outcome: Outcome) {
+        let asked = std::mem::take(&mut self.asked);
+        if asked || self.last_setup.as_ref() != Some(&outcome) {
+            self.last_setup = Some(outcome.clone());
+            let _ = self.updates.send_blocking(Update::Setup(outcome));
+        }
+    }
+
+    /// A launch attempt that stopped before the question (the build gate) still answers a person who is waiting, with its words.
+    fn answer_the_person(&mut self) {
+        if self.asked
+            && let Some(text) = self.failure.clone()
+        {
+            self.publish_setup(Outcome::Needs(Report {
+                kind: setup::Kind::Unavailable,
+                reason: text,
+                issues: Vec::new(),
+                reinstall: false,
+            }));
         }
     }
 

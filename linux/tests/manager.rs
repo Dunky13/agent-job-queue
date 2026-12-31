@@ -3,6 +3,7 @@
 //! (The real Go `supervise` is exercised in tests/supervise.rs.)
 
 use agent_queue::client::Client;
+use agent_queue::setup::{Kind, Outcome};
 use agent_queue::supervisor::{
     self, Handle, STOPPED_UNEXPECTEDLY, Settings, UNREADABLE_BUILD, Update, View, changed_build,
 };
@@ -116,6 +117,48 @@ case "$1" in
 esac
 "#;
 
+/// Setup refuses (a requirement) until the test creates `cleared`. Every question is counted, and one whose number has a FIFO pair
+/// (`at-N`, `release-N`) made by the test waits on it, so the test can be exactly inside that question.
+const SETUP_ASKS: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup)
+    echo q >> "$dir/asks"
+    n=$(wc -l < "$dir/asks")
+    if [ -p "$dir/at-$n" ]; then echo inside > "$dir/at-$n"; read go < "$dir/release-$n"; fi
+    if [ -e "$dir/cleared" ]; then
+      echo '{"schemaVersion":1,"action":"none"}'
+    else
+      echo '{"schemaVersion":1,"action":"ask","reason":"Review it","issues":[{"id":"queue-holder","title":"Review the running queue process","detail":"Quit that process.","actions":[]}]}'
+    fi ;;
+  version) cat "$dir/build" ;;
+  supervise)
+    echo launched >> "$dir/launches"
+    echo '{"type":"startup","state":"starting"}'
+    echo '{"type":"startup","state":"ready"}'
+    cat > /dev/null
+    ;;
+esac
+"#;
+
+/// Setup is sound, and the first question waits on two FIFOs the test owns: the manager is busy while the test asks again.
+const SETUP_BUSY: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup)
+    echo q >> "$dir/asks"
+    if [ "$(wc -l < "$dir/asks")" -eq 1 ]; then echo busy > "$dir/at-first"; read go < "$dir/release-first"; fi
+    echo '{"schemaVersion":1,"action":"none"}' ;;
+  version) cat "$dir/build" ;;
+  supervise)
+    echo launched >> "$dir/launches"
+    echo '{"type":"startup","state":"starting"}'
+    echo '{"type":"startup","state":"ready"}'
+    cat > /dev/null
+    ;;
+esac
+"#;
+
 /// Every stand-in is written once, before any test spawns anything: a script written while another
 /// thread forks leaks its open file into that child, and Linux then refuses to run it.
 const SCENARIOS: &[(&str, &str)] = &[
@@ -126,8 +169,12 @@ const SCENARIOS: &[(&str, &str)] = &[
     ("pending", ALWAYS_EXITS),
     ("slow", BLOCKED_BUILD_CHECK),
     ("setup", SETUP_THEN_LAUNCH),
+    ("setup-check", SETUP_THEN_LAUNCH),
     ("setup-wait", SETUP_WAITS),
     ("setup-slow", BLOCKED_SETUP),
+    ("setup-asks", SETUP_ASKS),
+    ("setup-pace", SETUP_ASKS),
+    ("setup-busy", SETUP_BUSY),
 ];
 
 fn scenario(name: &str) -> PathBuf {
@@ -215,6 +262,20 @@ impl Run {
                 None => panic!("gave up waiting for {what}; updates seen: {seen:#?}"),
             }
         }
+    }
+
+    /// The next answer for the setup page, whatever it says.
+    fn next_setup(&self) -> Outcome {
+        let found = std::cell::RefCell::new(None);
+        self.until("an answer for the setup page", |update| {
+            let outcome = setup_update(update).cloned();
+            let is_one = outcome.is_some();
+            if is_one {
+                *found.borrow_mut() = outcome;
+            }
+            is_one
+        });
+        found.into_inner().expect("an answer was found")
     }
 
     /// A launch that reached ready: its "Starting…" line, then no status at all. (The view published at
@@ -423,16 +484,9 @@ fn quit_during_setup_launches_nothing() {
     )
     .unwrap();
     assert_eq!(line.trim(), "checking");
+    // The stand-in is never released: Quit itself ends the question in flight, so the manager stops without waiting out
+    // the question's deadline, and nothing is launched.
     assert!(run.handle.quit());
-    // Only now does setup finish: the flag, not luck, keeps the launch from happening.
-    std::io::Write::write_all(
-        &mut std::fs::OpenOptions::new()
-            .write(true)
-            .open(dir.join("release-setup"))
-            .unwrap(),
-        b"go\n",
-    )
-    .unwrap();
     run.until("quit", |u| *u == Update::Stopped);
     run.thread.join().expect("the manager thread ends cleanly");
     assert_eq!(
@@ -441,4 +495,144 @@ fn quit_during_setup_launches_nothing() {
         "a launch must not follow the setup that Quit interrupted"
     );
     drop(done);
+}
+
+fn fifo(dir: &Path, names: &[&str]) {
+    for name in names {
+        let path = std::ffi::CString::new(dir.join(name).to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(dir.join(name));
+        // SAFETY: path is a valid C string and mkfifo only creates the file.
+        assert_eq!(
+            unsafe { libc::mkfifo(path.as_ptr(), 0o600) },
+            0,
+            "mkfifo {name}"
+        );
+    }
+}
+
+/// Lets a stand-in that waits on this FIFO go on.
+fn release(dir: &Path, name: &str) {
+    std::io::Write::write_all(
+        &mut std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join(name))
+            .unwrap(),
+        b"go\n",
+    )
+    .unwrap();
+}
+
+/// Waits for the stand-in to say something on a FIFO, which the stand-in does only when it reaches that point.
+fn rendezvous(dir: &Path, name: &str) {
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(std::fs::File::open(dir.join(name)).unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    assert!(!line.trim().is_empty(), "{name} said nothing");
+}
+
+fn setup_update(update: &Update) -> Option<&Outcome> {
+    match update {
+        Update::Setup(outcome) => Some(outcome),
+        _ => None,
+    }
+}
+
+/// A refusal is news once: the supervisor asks again and gets the same answer, which is not told again, and the person's own Check
+/// again is answered even then.
+#[test]
+fn a_refusal_is_told_once_and_the_persons_ask_is_answered_even_then() {
+    let dir = scenario("setup-asks");
+    fifo(&dir, &["at-3", "release-3", "at-4", "release-4"]);
+    let run = manager("setup-asks", 7, "7\n", Duration::from_secs(600));
+    let first = run.next_setup();
+    let Outcome::Needs(report) = &first else {
+        panic!("a requirement: {first:?}")
+    };
+    assert_eq!(report.kind, Kind::Attention);
+    assert_eq!(report.issues[0].id, "queue-holder");
+    assert_eq!(launches(&dir), 0, "nothing starts while it stands");
+    // The person asks: the same answer, told again.
+    run.handle.check_setup();
+    assert_eq!(run.next_setup(), first);
+    // Asked again by the supervisor (Retry stands in for its throttle) with the same answer: nothing is told. The manager is held inside
+    // each question, so what is in the channel by then is everything that question published.
+    run.handle.retry();
+    rendezvous(&dir, "at-3");
+    run.handle.check_setup();
+    release(&dir, "release-3");
+    rendezvous(&dir, "at-4");
+    while let Ok(update) = run.updates.try_recv() {
+        assert!(
+            setup_update(&update).is_none(),
+            "the repeated refusal was told again: {update:?}"
+        );
+    }
+    release(&dir, "release-4");
+    assert_eq!(
+        run.next_setup(),
+        first,
+        "the ask during the question is answered"
+    );
+    run.finish();
+}
+
+/// Asked again at the supervisor's own pace, a refusal clears by itself once its cause is gone, and `supervise` then starts.
+#[test]
+fn a_refusal_clears_by_itself_at_the_supervisors_pace() {
+    let dir = scenario("setup-pace");
+    let run = manager("setup-pace", 7, "7\n", Duration::from_millis(20));
+    assert!(matches!(run.next_setup(), Outcome::Needs(_)));
+    assert_eq!(launches(&dir), 0);
+    std::fs::write(dir.join("cleared"), "").unwrap();
+    assert_eq!(run.next_setup(), Outcome::Clear);
+    run.ready("the launch once it cleared");
+    assert_eq!(run.finish(), 1);
+}
+
+/// With the helpers up, Check again only asks: the answer is published even though it is the one shown, and nothing is relaunched.
+#[test]
+fn checking_again_with_helpers_running_asks_and_launches_nothing() {
+    let run = manager("setup-check", 7, "7\n", Duration::from_secs(600));
+    run.until("the first answer", |u| {
+        setup_update(u) == Some(&Outcome::Clear)
+    });
+    run.ready("the launch");
+    run.handle.check_setup();
+    run.until("the answer to Check again", |u| {
+        setup_update(u) == Some(&Outcome::Clear)
+    });
+    assert_eq!(run.finish(), 1, "the helpers were not launched again");
+}
+
+/// One question is never asked twice at once: while the manager is inside a question, any number of asks add one more, afterwards.
+#[test]
+fn asks_while_a_question_is_in_flight_are_one_more_question() {
+    let dir = scenario("setup-busy");
+    fifo(&dir, &["at-first", "release-first"]);
+    let run = manager("setup-busy", 7, "7\n", Duration::from_secs(600));
+    rendezvous(&dir, "at-first");
+    run.handle.check_setup();
+    run.handle.check_setup();
+    run.handle.check_setup();
+    release(&dir, "release-first");
+    run.until("the first answer", |u| {
+        setup_update(u) == Some(&Outcome::Clear)
+    });
+    // Asked: the same answer, published again for the person who is waiting.
+    run.until("the answer to the asks", |u| {
+        setup_update(u) == Some(&Outcome::Clear)
+    });
+    run.ready("the launch");
+    assert_eq!(run.finish(), 1);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("asks"))
+            .unwrap()
+            .lines()
+            .count(),
+        2,
+        "the question in flight and one for all the asks that came meanwhile"
+    );
 }

@@ -157,6 +157,19 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     capture assist-before-wide 1400x900 "$appearance" --fixture "$linux_status" --page System
     capture assist-before-narrow 500x900 "$appearance" --fixture "$linux_status" --page System
   done
+  # The setup row group (WP10): the setup window (`--setup`) from Go's own answers (`setup next`, recorded as `--setup-answer`: the capture
+  # asks no controller and changes no file), a requirement with a file and its recovery, a process that holds the queue's lock, and a
+  # sound installation, light and dark, wide and narrow (360 px is the narrowest the window allows). The "before" is the main window,
+  # which is what `--setup` showed until this page existed.
+  for appearance in light dark; do
+    capture setup-record-wide 900x700 "$appearance" --fixture "$linux_status" --setup --setup-answer "$fixtures/setup-next-linux-record.json"
+    capture setup-record-narrow 360x700 "$appearance" --fixture "$linux_status" --setup --setup-answer "$fixtures/setup-next-linux-record.json"
+    capture setup-holder-wide 900x700 "$appearance" --fixture "$linux_status" --setup --setup-answer "$fixtures/setup-next-linux-holder.json"
+    capture setup-holder-narrow 360x700 "$appearance" --fixture "$linux_status" --setup --setup-answer "$fixtures/setup-next-linux-holder.json"
+    capture setup-ready-wide 900x700 "$appearance" --fixture "$linux_status" --setup --setup-answer "$fixtures/setup-next-linux-none.json"
+    capture setup-ready-narrow 360x700 "$appearance" --fixture "$linux_status" --setup --setup-answer "$fixtures/setup-next-linux-none.json"
+    capture setup-before-wide 1400x800 "$appearance" --fixture "$linux_status"
+  done
   # The states the happy captures do not show: the advice hint beside the Parallel picker (the limit at 2, as the advice is
   # about), a refused headroom (text typed past Go's range, with Go's sentence), and a login item that is turned off elsewhere,
   # broken, or that this copy cannot write.
