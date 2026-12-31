@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -56,7 +57,7 @@ func (w progressWait) run() error {
 		}
 		reason := ""
 		if w.ended != nil {
-			reason = w.ended() // once: a client's end can be read only once
+			reason = w.ended()
 		}
 		switch {
 		case reason != "":
@@ -66,6 +67,11 @@ func (w progressWait) run() error {
 			reason = fmt.Sprintf("still advancing after the overall limit of %s", w.limit)
 		}
 		if reason != "" {
+			// The condition can become true, and the caller end, between the observation
+			// and the check above: a result reached that way is a success.
+			if _, holds = w.observe(); holds {
+				return nil
+			}
 			message := fmt.Sprintf("%s; stopped at %q after %s; steps (elapsed: state):\n\t%s", reason, last, at.Sub(began).Round(time.Millisecond), strings.Join(steps, "\n\t"))
 			if w.detail != nil {
 				message += "\n" + w.detail()
@@ -132,16 +138,16 @@ func (f *daemonFixture) progressState() string {
 	return state.String()
 }
 
-// clientEnded says why a client that ended cannot go on, or is empty. It reads the
-// client's end only when the condition did not hold, as untilClientRuns does.
+// clientEnded says why a client that ended cannot go on, or is empty. It only
+// looks: the client's result stays readable through done for client.wait.
 func clientEnded(c *queueClient) func() string {
 	if c == nil {
 		return nil
 	}
 	return func() string {
 		select {
-		case err := <-c.done:
-			return fmt.Sprintf("the caller ended first: %v out=%q err=%q", err, tail([]byte(c.out.String()), 2000), tail([]byte(c.errors.String()), 2000))
+		case <-c.exited:
+			return fmt.Sprintf("the caller ended first: %v out=%q err=%q", c.exitErr, tail([]byte(c.out.String()), 2000), tail([]byte(c.errors.String()), 2000))
 		default:
 			return ""
 		}
@@ -222,6 +228,38 @@ func TestProgressWaitFollowsProgressNotTheClock(t *testing.T) {
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("the failure lacks %q:\n%v", want, err)
 			}
+		}
+	})
+	t.Run("the condition and the caller's end between the two reads is a success", func(t *testing.T) {
+		clock := &stepClock{at: time.Unix(1_000_000, 0), tick: time.Second}
+		client := &queueClient{done: make(chan error, 1), exited: make(chan struct{})}
+		reads := 0
+		// The first read finds nothing. The marker then appears and the client ends,
+		// as on a stalled runner, before the wait asks whether the client ended.
+		observe := func() (string, bool) {
+			reads++
+			if reads == 1 {
+				return "row running with a worker", false
+			}
+			return "row running with a worker", true
+		}
+		err := progressWait{stall: progressStall, limit: progressLimit, now: clock.now, pause: clock.pause, observe: func() (string, bool) {
+			state, holds := observe()
+			if reads == 1 {
+				client.end(errors.New("exit status 7"))
+			}
+			return state, holds
+		}, ended: clientEnded(client)}.run()
+		if err != nil {
+			t.Fatalf("a result reached before the caller ended failed: %v", err)
+		}
+		select {
+		case result := <-client.done:
+			if result == nil || result.Error() != "exit status 7" {
+				t.Fatalf("the client's result was lost: %v", result)
+			}
+		default:
+			t.Fatal("the client's result is no longer readable")
 		}
 	})
 	t.Run("a caller that ended fails at once", func(t *testing.T) {

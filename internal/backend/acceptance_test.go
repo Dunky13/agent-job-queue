@@ -48,6 +48,24 @@ type queueClient struct {
 	command     *exec.Cmd
 	out, errors lockedBuffer
 	done        chan error
+	// exited closes when the process has ended, with exitErr set: a way to see the
+	// end without taking the result from done, which wait reads once.
+	exited  chan struct{}
+	exitErr error
+}
+
+// watch has the client's process reported through exited and done once it ends.
+func (c *queueClient) watch() {
+	c.exited = make(chan struct{})
+	go func() { c.end(c.command.Wait()) }()
+}
+
+// end records how the process ended: visible through exited, readable once on done.
+func (c *queueClient) end(err error) {
+	c.exitErr = err
+	close(c.exited)
+	c.done <- err
+	close(c.done)
 }
 
 // stderrHas waits until the client's stderr contains text, which proves the
@@ -112,8 +130,11 @@ func (f *daemonFixture) untilClientRuns(c *queueClient, timeout time.Duration, p
 			return
 		}
 		select {
-		case err := <-c.done:
-			f.t.Fatalf("caller ended before the condition held: %v out=%q err=%q", err, tail([]byte(c.out.String()), 2000), tail([]byte(c.errors.String()), 2000))
+		case <-c.exited:
+			if predicate() { // it can hold and the caller end between the two reads
+				return
+			}
+			f.t.Fatalf("caller ended before the condition held: %v out=%q err=%q", c.exitErr, tail([]byte(c.out.String()), 2000), tail([]byte(c.errors.String()), 2000))
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -409,7 +430,7 @@ func (f *daemonFixture) cliWithStdin(stdin *os.File, args ...string) *queueClien
 	if err = client.command.Start(); err != nil {
 		f.t.Fatal(err)
 	}
-	go func() { client.done <- client.command.Wait(); close(client.done) }()
+	client.watch()
 	f.clients = append(f.clients, client)
 	return client
 }
