@@ -831,6 +831,58 @@ public sealed class SetupTests
         Assert.False(first.Same(null));
     }
 
+    // ---- the keyboard on arrival
+
+    [Fact]
+    public void AWishThatArrivesBeforeTheWindowIsActiveIsGrantedOnceItIsAndOnlyOnce()
+    {
+        // The losing order: the page asks for the keyboard, then the window activates (and the framework puts focus on the title bar), then the page is laid out.
+        var wish = new FocusWish();
+        var gave = 0;
+        bool Give() { gave++; return true; }
+        wish.Wish();
+        wish.Try(FocusHolder.Default, Give);
+        Assert.True(wish.Pending);
+        Assert.Equal("pending: the window is not active", wish.State);
+        wish.WindowActive = true;
+        wish.Try(FocusHolder.Default, Give);
+        Assert.Equal("pending: the page is not laid out", wish.State);
+        wish.PageReady = true;
+        wish.Try(FocusHolder.Default, Give);
+        Assert.False(wish.Pending);
+        Assert.Equal("given", wish.State);
+        Assert.True(wish.Settled.IsCompleted);
+        wish.Try(FocusHolder.Default, Give); // exactly once per arrival: a later event does not take it back
+        Assert.Equal(1, gave);
+    }
+
+    [Fact]
+    public void AWishNeverTakesTheKeyboardFromWhereThePersonPutIt()
+    {
+        var wish = new FocusWish { WindowActive = true, PageReady = true };
+        wish.Wish();
+        wish.Try(FocusHolder.Other, () => throw new InvalidOperationException("the keyboard was taken"));
+        Assert.False(wish.Pending);
+        Assert.Equal("dropped: the keyboard was moved elsewhere", wish.State);
+        // A page that already has it needs nothing given.
+        wish.Wish();
+        wish.Try(FocusHolder.Page, () => throw new InvalidOperationException("the keyboard was taken"));
+        Assert.Equal("given", wish.State);
+    }
+
+    [Fact]
+    public void AControlThatCannotTakeTheKeyboardYetIsAskedAgainAtTheNextEvent()
+    {
+        var wish = new FocusWish { WindowActive = true, PageReady = true };
+        var ready = false;
+        wish.Wish();
+        wish.Try(FocusHolder.Default, () => ready);
+        Assert.Equal("pending: the control could not take it", wish.State);
+        ready = true;
+        wish.Try(FocusHolder.Default, () => ready);
+        Assert.Equal("given", wish.State);
+    }
+
     // ---- the words
 
     [Fact]

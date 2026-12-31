@@ -763,13 +763,13 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           Assert-That ($setup.kind -eq 'Attention' -and $setup.headline -eq 'Review these requirements before continuing.') "the setup page says '$($setup.headline)' ($($setup.kind))."
           Assert-That (@($setup.issues).Count -eq 1 -and @($setup.issues)[0] -like 'Agent Queue has a file that cannot be verified. agent-remote.exe:*') "the requirements are named $(@($setup.issues) -join ' | ')."
           Assert-That ((@($setup.buttons) -join '|') -eq 'Download current release|Show affected file|Quit|Check again') "the buttons are $(@($setup.buttons) -join '|'), expected the recoveries, Quit and Check again."
-          Assert-That ($setup.focus -eq 'button Check again') "the keyboard is on '$($setup.focus)' when the page arrives, expected Check again."
+          Assert-That ($setup.focus -eq 'button Check again') "the keyboard is on '$($setup.focus)' when the page arrives, expected Check again ($($setup.focusWish))."
           $expectedControls = @('Download current release', 'Show affected file', 'Quit', 'Check again')
         } else {
           Assert-That ($setup.kind -eq 'Ready' -and $setup.headline -eq 'Agent Queue is set up.' -and $setup.note -eq 'The installation is sound and nothing is waiting.') "the setup page says '$($setup.headline)' / '$($setup.note)' ($($setup.kind))."
           Assert-That (@($setup.issues).Count -eq 0) 'the all-good page lists a requirement.'
           Assert-That ((@($setup.buttons) -join '|') -eq 'Quit|Check again|Done') "the buttons are $(@($setup.buttons) -join '|'), expected Quit, Check again and Done."
-          Assert-That ($setup.focus -eq 'button Done') "the keyboard is on '$($setup.focus)' when the page arrives, expected Done."
+          Assert-That ($setup.focus -eq 'button Done') "the keyboard is on '$($setup.focus)' when the page arrives, expected Done ($($setup.focusWish))."
           # The page is mostly one colour by design, so it proves it is drawn through its parts: the capture below must show each of them, with real bounds, not one colour.
           $named = @($setup.regions | ForEach-Object { $_.name })
           foreach ($part in 'headline', 'note', 'Quit', 'Check again', 'Done') { Assert-That ($named -contains $part) "the page reports no bounds for '$part': $($named -join ', ')." }

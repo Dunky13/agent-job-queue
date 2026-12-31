@@ -61,7 +61,12 @@ public sealed partial class MainWindow : Window
         // The sign-in entry may have been changed by another tool while the window was behind others: General reads it again on coming back.
         Activated += (_, args) =>
         {
-            if (args.WindowActivationState != WindowActivationState.Deactivated) generalPage?.Reactivated();
+            focusWish.WindowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+            if (focusWish.WindowActive)
+            {
+                generalPage?.Reactivated();
+                TrySetupFocusLater(); // after the framework has put the keyboard where it starts
+            }
         };
         // The commands that belong to the window (Refresh belongs to each page's button, Done to the detail), once each from the shared table.
         Commands.Bind(Root, AppCommands.Settings, () => { ShowSettings(); return true; });
@@ -91,6 +96,7 @@ public sealed partial class MainWindow : Window
     private SetupView? setupView;
     private SetupState? lastSetup;
     private readonly SetupPageState setupPage = new();
+    private readonly FocusWish focusWish = new();
     private Func<Task>? checkSetupAgain;
 
     /// <summary>What the setup page's Quit does: the app's own quit, set by the app.</summary>
@@ -120,15 +126,48 @@ public sealed partial class MainWindow : Window
             }, () => QuitRequested(), setupPage.Press);
             Grid.SetRow(setupView, 3);
             Root.Children.Add(setupView);
+            setupView.Loaded += (_, _) => TrySetupFocusLater();
+            Root.GotFocus += (_, _) => { if (focusWish.Pending) TrySetupFocusLater(); };
         }
         Navigation.Visibility = Visibility.Collapsed;
         StartupBar.Visibility = Visibility.Collapsed;
         OverflowHint.Visibility = Visibility.Collapsed;
         setupView.Visibility = Visibility.Visible;
         setupView.Show(state, canDismiss);
-        // The keyboard goes to Check again, or Done, once the page is laid out and the window is in front: before that it has nothing to take it.
-        if (arriving) _ = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { if (setupPage.Visible) _ = setupView.FocusPrimary(); });
+        // The keyboard goes to Check again, or Done, once the page is laid out and the window is active: asked once at arrival it can lose to either, so the wish is held and
+        // tried at every event that can change that (see FocusWish).
+        if (arriving)
+        {
+            focusWish.Wish();
+            TrySetupFocus();
+            TrySetupFocusLater();
+        }
     }
+
+    private void TrySetupFocusLater() => _ = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, TrySetupFocus);
+
+    private void TrySetupFocus()
+    {
+        if (setupView is not { } page || !setupPage.Visible) return;
+        focusWish.PageReady = page.IsLoaded && page.XamlRoot is not null;
+        focusWish.Try(KeyboardHolder(page), page.FocusPrimary);
+    }
+
+    // The keyboard is where it starts (nothing, or the title bar), on the page, or somewhere a person put it.
+    private FocusHolder KeyboardHolder(SetupView page)
+    {
+        if (page.XamlRoot is null) return FocusHolder.Default;
+        var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot) as DependencyObject;
+        for (var at = focused; at is not null; at = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(at))
+        {
+            if (ReferenceEquals(at, page)) return FocusHolder.Page;
+            if (ReferenceEquals(at, AppTitleBar)) return FocusHolder.Default;
+        }
+        return focused is null ? FocusHolder.Default : FocusHolder.Other;
+    }
+
+    /// <summary>Whether the page is up and has not had the keyboard it wished for yet: a report waits for this to settle, and says why when it does not.</summary>
+    internal bool SetupFocusPending => setupPage.Visible && focusWish.Pending;
 
     /// <summary>Whether the setup page has been up at any time in this run: a start with a sound install never shows it.</summary>
     internal bool SetupEverShown => setupPage.EverShown;
@@ -220,7 +259,7 @@ public sealed partial class MainWindow : Window
         Activate();
         _ = Tray.NativeMethods.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
         // A sign-in start shows the window later than the page arrived, when its first try at the keyboard had nothing to land on: try again, if it is not on the page already.
-        if (setupPage.Visible && setupView is { } page) _ = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { if (setupPage.Visible) page.FocusPrimaryIfLost(); });
+        TrySetupFocusLater();
     }
 
     /// <summary>Shows the first-run hint about the overflow area, once per user.</summary>
@@ -275,7 +314,7 @@ public sealed partial class MainWindow : Window
     internal Action<string>? SwapRecordedSetup { get; set; }
 
     internal Task<PageProof>? ProveSetupAsync() => setupView is { } view && SwapRecordedSetup is { } swap
-        ? view.ProveAsync(options.SetupFixture!, swap, () => setupPage.Visible, () => { setupPage.Request(); ShowSetup(lastSetup); })
+        ? view.ProveAsync(options.SetupFixture!, swap, () => setupPage.Visible, () => { setupPage.Request(); ShowSetup(lastSetup); }, () => focusWish.Settled)
         : null;
 
     /// <summary>The setup page and the check behind it, for the report: whether it was ever up, what it says, and what the supervisor's question cost.</summary>
@@ -284,6 +323,7 @@ public sealed partial class MainWindow : Window
         var shown = setupView?.Shown() ?? [];
         shown["kind"] = lastSetup?.Kind.ToString();
         shown["pageShown"] = setupPage.Visible;
+        shown["focusWish"] = focusWish.State;
         shown["everShown"] = SetupEverShown;
         shown["navigationShown"] = Navigation.Visibility == Visibility.Visible;
         shown["asked"] = supervisor?.Setup?.Kind.ToString();

@@ -301,7 +301,7 @@ function Invoke-SetupScenario([string]$Name, [string]$Kind) {
       Assert-That ($result.startupMessage -like 'Setup needs attention: Agent Queue has a file that cannot be verified*') "the startup line says '$($result.startupMessage)'."
       Assert-That ([bool]$result.setup.pageShown -and $result.setup.kind -eq 'Attention') "the setup page is not up for the requirement: $($result.setup | ConvertTo-Json -Compress)."
       Assert-That ((@($result.setup.buttons) -join '|') -eq 'Download current release|Show affected file|Quit|Check again') "the setup page's buttons are $(@($result.setup.buttons) -join '|')."
-      Assert-That ($result.setup.focus -eq 'button Check again') "the keyboard is on '$($result.setup.focus)' when the page arrives."
+      Assert-That ($result.setup.focus -eq 'button Check again') "the keyboard is on '$($result.setup.focus)' when the page arrives ($($result.setup.focusWish))."
       # Its buttons are in the control view of a screen reader while it is up (the check that they are not, elsewhere, would pass for a page that never shows).
       Assert-That (Test-SetupPage $app.Id) 'the setup page is up and its buttons are not in the control view.'
       Assert-That (-not $result.superviseProcessId) 'supervise started although setup refused.'

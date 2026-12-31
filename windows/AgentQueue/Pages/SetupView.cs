@@ -101,19 +101,8 @@ internal sealed partial class SetupView : UserControl
     // The launch check's proof waits for answers on the page; a release build has no such hook.
     partial void Seen(SetupState next);
 
-    /// <summary>Puts the keyboard on the button the page expects next: Done once all is well, else Check again. False when the page is not loaded; the caller may try again when the window is shown.</summary>
+    /// <summary>Puts the keyboard on the button the page expects next: Done once all is well, else Check again. False when it could not (the page is not loaded yet); the caller's wish holds and tries again.</summary>
     public bool FocusPrimary() => (answer?.Kind == SetupKind.Ready ? doneButton : againButton).Focus(FocusState.Programmatic);
-
-    /// <summary>FocusPrimary, unless the keyboard is already on the page (where the person put it).</summary>
-    public bool FocusPrimaryIfLost()
-    {
-        if (XamlRoot is null) return false; // not in a window yet (a sign-in start has none to show)
-        for (DependencyObject? at = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject; at is not null; at = VisualTreeHelper.GetParent(at))
-        {
-            if (ReferenceEquals(at, this)) return true;
-        }
-        return FocusPrimary();
-    }
 
     private void CheckAgain()
     {

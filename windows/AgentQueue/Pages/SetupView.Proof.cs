@@ -45,14 +45,14 @@ internal sealed partial class SetupView
     /// under the recorded check: the Mac's title, line and headline, each requirement's words, the keyboard's order and where it starts, the recoveries (and a
     /// refused one told once), Check again between the two answers with the result announced and the keyboard left where it was, Done, and the contrast of what is read.
     /// </summary>
-    internal async Task<PageProof> ProveAsync(string start, Action<string> use, Func<bool> visible, Action reopen)
+    internal async Task<PageProof> ProveAsync(string start, Action<string> use, Func<bool> visible, Action reopen, Func<Task> keyboardSettled)
     {
         var checks = new Dictionary<string, bool>();
         var seen = new Dictionary<string, string>();
         string? error = null;
         try
         {
-            await ProveStepsAsync(start, use, visible, reopen, checks, seen);
+            await ProveStepsAsync(start, use, visible, reopen, keyboardSettled, checks, seen);
         }
         catch (Exception failureOfProof)
         {
@@ -73,7 +73,7 @@ internal sealed partial class SetupView
         return state;
     }
 
-    private async Task ProveStepsAsync(string start, Action<string> use, Func<bool> visible, Action reopen, Dictionary<string, bool> checks, Dictionary<string, string> seen)
+    private async Task ProveStepsAsync(string start, Action<string> use, Func<bool> visible, Action reopen, Func<Task> keyboardSettled, Dictionary<string, bool> checks, Dictionary<string, string> seen)
     {
         void Check(string what, bool ok) => checks[what] = ok;
         var directory = Path.GetDirectoryName(start)!;
@@ -83,10 +83,8 @@ internal sealed partial class SetupView
         var recorded = (RecordingDesktop)desktop;
         var wanted = SetupAnswer.Parse(File.ReadAllText(askFile)).Issues![0];
         await Bounded(firstResult.Task, "the first answer");
-        // The keyboard goes to the page when it arrives, after it is laid out: let what the window queued for that run, then look. Nothing here moves it.
-        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _ = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => settled.SetResult());
-        await Bounded(settled.Task, "the arrival focus to be set");
+        // The keyboard is given to the page when it arrives, once the window is active and the page laid out (FocusWish): wait for that to settle, bounded, and look.
+        await Bounded(keyboardSettled(), "the keyboard to be given to the page");
         UpdateLayout();
         Check("the page is up for the answer it was started with", visible());
         var arrivalWanted = state.Kind == SetupKind.Ready ? doneButton : againButton;
