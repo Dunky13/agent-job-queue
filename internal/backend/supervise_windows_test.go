@@ -18,6 +18,7 @@ import (
 
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
+	"github.com/Dunky13/agent-job-queue/internal/wintest"
 )
 
 // fixtureSupervisingApp stands in for the Windows app: it joins a kill-on-close Job Object as the app does, starts
@@ -202,7 +203,7 @@ func TestWindowsSuperviseAdoptsADaemonRunningFromARenamedImage(t *testing.T) {
 	old := q.startDaemon(heavy)
 	// The installer's step: rename the running image, then write the new build under the original name.
 	renamed := filepath.Join(directory, "agent-heavy.old-5d41402a.exe")
-	if err := os.Rename(heavy, renamed); err != nil {
+	if err := wintest.RenameImage(heavy, renamed); err != nil {
 		t.Fatalf("the running daemon's image was not renamable: %v", err)
 	}
 	buildAgentHeavy(t, heavy, 2)
