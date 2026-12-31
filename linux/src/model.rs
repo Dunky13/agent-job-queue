@@ -181,6 +181,9 @@ pub struct Job {
     pub can_cancel: bool,
     pub can_reorder: bool,
     pub can_start: bool,
+    /// The command line as submitted; absent for a lease and for a job from before commands were recorded.
+    #[serde(default)]
+    pub command: Option<String>,
     /// Go's answer to whether the job is its command's own failure, as `queue.recent_failures` counts it (a kill or a stop is
     /// not one, whatever its tone): what a notification of a failure is told for.
     pub counts_as_failure: bool,

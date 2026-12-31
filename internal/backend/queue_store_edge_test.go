@@ -162,6 +162,58 @@ func TestQueueEdgeSubmitRetrySurvivesConsumedPayloadAndPausedQueue(t *testing.T)
 	}
 }
 
+func TestSubmittedCommandOutlivesItsPayload(t *testing.T) {
+	g, s := edgeQueueStore(t)
+	value := strings.Repeat("e", 32)
+	path, _ := g.PayloadPath(value)
+	mustWrite(t, path, Object{"token": value, "argv": []string{"go", "test", "-run", "it's $HOME", ""}, "cwd": g.State, "label": "command", "env": Object{}})
+	d := queueDaemon{g: g, store: s}
+	if _, err := d.submit(Object{"token": value}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	g.queueControl = func(string, Object) (Object, error) { return s.snapshot() }
+	data, err := StatusData(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `go test -run 'it'"'"'s $HOME' ''`; len(data.Jobs) != 1 || data.Jobs[0].Command != want {
+		t.Fatalf("got %+v, want the command %s", data.Jobs, want)
+	}
+	// A finished job keeps its command while it is recent, and gives it up later.
+	done, err := queueJSON(Object{"Done": Object{"result": "Success", "start": queueNow(), "end": queueNow()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := data.Jobs[0].ID
+	if _, err = s.db.Exec("UPDATE queue_jobs SET phase='done',outcome=0,task=json_set(task,'$.status',json(?)) WHERE id=?", done, finished); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		id   int
+		kept bool
+	}{{finished + queueCommandsKept - 1, true}, {finished + queueCommandsKept, false}} {
+		if err = s.enqueue(step.id, fmt.Sprintf("%032x", step.id), Object{"status": Object{"Queued": Object{}}, "command_line": "later"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		jobs, err := s.jobs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, job := range jobs {
+			if _, kept := job.task["command_line"]; job.id == finished && kept != step.kept || job.id != finished && !kept {
+				t.Fatalf("after job %d was submitted, job %d has its command: %v", step.id, job.id, kept)
+			}
+		}
+	}
+	long := []rune(commandText([]string{"sh", "-c", strings.Repeat("é", commandLimit)}))
+	if len(long) != commandLimit || long[len(long)-1] != '…' {
+		t.Fatalf("a long command has %d characters", len(long))
+	}
+}
+
 func TestQueueEdgeLostSubmitResponseRetainsCommittedPayload(t *testing.T) {
 	g, s := edgeQueueStore(t)
 	d := queueDaemon{g: g, store: s}

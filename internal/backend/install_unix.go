@@ -88,13 +88,6 @@ type installCleanupPendingError struct{ path string }
 func (err *installCleanupPendingError) Error() string { return errInstallPendingCleanup.Error() }
 func (err *installCleanupPendingError) Unwrap() error { return errInstallPendingCleanup }
 
-func installQuote(value string) string {
-	if integrationShellSafe.MatchString(value) {
-		return value
-	}
-	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
-}
-
 func installDirectory(directory string) error {
 	parent, err := integrationParent(filepath.Join(directory, ".installer-probe"), true)
 	if err != nil {

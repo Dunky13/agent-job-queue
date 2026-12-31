@@ -106,6 +106,7 @@ struct JobDetail: View {
                 detail("Branch", job.branch)
                 detail("Directory", job.directory)
                 detail("Executable", job.executable)
+                detail("Command", job.command ?? "", lines: nil)
                 // The phase only when it says more than the status above.
                 if !job.phaseText.isEmpty { detail("Phase", job.phaseText) }
                 if let value = job.submittedAt { detail("Submitted", formatted(value)) }
@@ -153,10 +154,10 @@ struct JobDetail: View {
             .background { Button("Done", action: onClose).keyboardShortcut(.cancelAction).opacity(0).accessibilityHidden(true) }
     }
 
-    private func detail(_ label: String, _ value: String) -> some View {
+    private func detail(_ label: String, _ value: String, lines: Int? = 3) -> some View {
         GridRow {
             Text(label).foregroundStyle(Theme.secondary)
-            Text(value.isEmpty ? "Not provided" : value).textSelection(.enabled).lineLimit(3)
+            Text(value.isEmpty ? "Not provided" : value).textSelection(.enabled).lineLimit(lines)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

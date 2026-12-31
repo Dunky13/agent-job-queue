@@ -47,7 +47,7 @@
     "copyCommand": "Copy command",
     "detail": {
       "heading": "Job #{} · {}",
-      "labels": ["Project", "Branch", "Directory", "Executable", "Phase", "Submitted", "Started", "Finished", "Prediction", "Expected duration", "Measured usage", "CPU cost", "Admission", "Learning", "Resources"],
+      "labels": ["Project", "Branch", "Directory", "Executable", "Command", "Phase", "Submitted", "Started", "Finished", "Prediction", "Expected duration", "Measured usage", "CPU cost", "Admission", "Learning", "Resources"],
       "done": "Done", "refresh": "Refresh", "openLog": "Open log", "output": "Output", "tail": "Latest 64 KB",
       "notProvided": "Not provided",
       "noMeasurements": "No measurements available.",

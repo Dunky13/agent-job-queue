@@ -54,6 +54,8 @@ const choiceActionSchema = (value) => actionBase.extend({ choices: choicesSchema
 export const jobSchema = z.object({
   id: integer.nonnegative(), state: z.string().min(1), title: z.string(),
   project: z.string(), branch: z.string(), directory: z.string(),
+  // In the controller's status only: phone access removes it.
+  command: z.string().optional(),
   executable: z.string(), priority: integer, queuePosition: integer.positive().nullable(),
   submittedAt: timestamp.nullable(), startedAt: timestamp.nullable(),
   finishedAt: timestamp.nullable(), exitCode: integer.nullable(),

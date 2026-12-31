@@ -117,6 +117,8 @@ public sealed class Job
     public required bool CanCancel { get; init; }
     public required bool CanReorder { get; init; }
     public required bool CanStart { get; init; }
+    /// <summary>The command line as submitted; absent for a lease and for a job from before commands were recorded.</summary>
+    public string? Command { get; init; }
     public required string Directory { get; init; }
     /// <summary>Go's tone for a running job's elapsed time: caution once it passes its estimate.</summary>
     public required Tone ElapsedTone { get; init; }

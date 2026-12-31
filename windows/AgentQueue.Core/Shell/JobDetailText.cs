@@ -25,6 +25,7 @@ public static class JobDetailText
             new(DetailWords.Branch, job.Branch),
             new(DetailWords.Directory, job.Directory),
             new(DetailWords.Executable, job.Executable),
+            new(DetailWords.Command, job.Command ?? ""),
         };
         // The phase only when it says more than the status above.
         if (job.PhaseText.Length > 0) rows.Add(new(DetailWords.Phase, job.PhaseText));

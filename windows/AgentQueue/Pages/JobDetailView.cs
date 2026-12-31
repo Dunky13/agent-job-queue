@@ -224,8 +224,15 @@ internal sealed class JobDetailView : UserControl
         {
             var value = Ui.Text(JobDetailText.Shown(row), "CaptionTextBlockStyle");
             value.IsTextSelectionEnabled = true;
-            value.MaxLines = 3;
-            value.TextTrimming = TextTrimming.CharacterEllipsis;
+            if (row.Label == DetailWords.Command)
+            {
+                value.TextWrapping = TextWrapping.Wrap; // The whole command shows, and a word wider than the column breaks.
+            }
+            else
+            {
+                value.MaxLines = 3;
+                value.TextTrimming = TextTrimming.CharacterEllipsis;
+            }
             AddRow(row.Label, value);
         }
         if (learning is not null)

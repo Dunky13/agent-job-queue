@@ -26,6 +26,13 @@ const (
 
 var integrationShellSafe = regexp.MustCompile(`^[a-zA-Z0-9_/@%+=:,.-]+$`)
 
+func shellQuote(value string) string {
+	if integrationShellSafe.MatchString(value) {
+		return value
+	}
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
 func integrationHome() string { home, _ := homeDirectory(); return home }
 
 // installedCLIPath is where the CLI lives for agents: the wrapper under
