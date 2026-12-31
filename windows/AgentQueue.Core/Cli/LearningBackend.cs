@@ -1,4 +1,5 @@
 using AgentQueue.Core.Contract;
+using AgentQueue.Core.Shell;
 
 namespace AgentQueue.Core.Cli;
 
@@ -13,6 +14,9 @@ public interface ILearningBackend
 
     /// <summary>One group and, with <paramref name="members"/>, that page of its workloads.</summary>
     Task<LearningDetail> DetailAsync(string id, (string Query, int Offset)? members, CancellationToken cancellation);
+
+    /// <summary>Sends one change with the revision it was made on, and reads Go's answer: the group after the change. A change made elsewhere since is refused by Go in its own words, never overwritten.</summary>
+    Task<LearningDetail> ChangeAsync(LearningChange change, CancellationToken cancellation);
 }
 
 /// <summary>Learning over the controller: <c>profiles list</c> and <c>profiles show</c>, each answer read strictly.</summary>
@@ -37,4 +41,7 @@ public sealed class LearningBackend(QueueClient client) : ILearningBackend
         // Go answers for the group asked for; an answer for another group is not shown as this one.
         return detail.Profile.Id == id ? detail : throw new ClientException(OtherWorkload);
     }
+
+    public async Task<LearningDetail> ChangeAsync(LearningChange change, CancellationToken cancellation) =>
+        LearningReader.Detail(await client.RunAsync(QueueCommand.ProfilesChange(change.Operation, change.Id, change.Payload), cancellation).ConfigureAwait(false));
 }

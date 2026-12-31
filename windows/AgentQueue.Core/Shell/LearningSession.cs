@@ -1,3 +1,4 @@
+using System.Globalization;
 using AgentQueue.Core.Cli;
 using AgentQueue.Core.Contract;
 
@@ -19,12 +20,12 @@ public enum LearningView { Loading, Failed, Nothing, NoMatch, List }
 /// </list>
 /// Everything runs on the window's thread: the backend's tasks are the only thing that waits for a process.
 /// </summary>
-public sealed class LearningSession(ILearningBackend backend)
+public sealed class LearningSession(ILearningBackend backend, CultureInfo? culture = null)
 {
     /// <summary>One read of the list: the page, the search and the filters it is for, and whether an open group stays open.</summary>
-    internal sealed record ListRequest(int Offset, string Query, LearningFilter Filter, bool Keep, int Generation);
+    internal sealed record ListRequest(int Offset, string Query, LearningFilter Filter, bool Keep, int Generation, bool After = false);
 
-    private sealed record GroupRequest(string Id, int Generation);
+    private sealed record GroupRequest(string Id, int Generation, int Epoch);
 
     // The list.
     private ListRequest? asked, queued;
@@ -36,7 +37,7 @@ public sealed class LearningSession(ILearningBackend backend)
 
     // The group.
     private GroupRequest? queuedGroup;
-    private int selectGeneration, memberGeneration;
+    private int selectGeneration, memberGeneration, changeEpoch;
 
     /// <summary>Raised after every change of what the page shows; the page draws from the properties below.</summary>
     public event Action? Changed;
@@ -76,6 +77,38 @@ public sealed class LearningSession(ILearningBackend backend)
 
     /// <summary>The workload search the open group's list answers.</summary>
     public string MemberQuery { get; private set; } = "";
+
+    /// <summary>The culture the numbers are worded in, and the decimal sign the person writes.</summary>
+    public CultureInfo Culture { get; } = culture ?? CultureInfo.CurrentCulture;
+
+    /// <summary>What a merge will take, across pages, filters and groups.</summary>
+    public LearningSelection Merge { get; } = new();
+
+    /// <summary>A change is on its way to Go: nothing that would replace what it is about is taken meanwhile.</summary>
+    public bool Changing { get; private set; }
+
+    /// <summary>What the last change said, apart from what a read said: its result or Go's refusal. Only the person or a later applied change takes it away; a read never does.</summary>
+    public LearningOutcome? Outcome { get; private set; }
+
+    /// <summary>Counts each new outcome, so it is announced once whatever redraws it.</summary>
+    public int OutcomeEvent { get; private set; }
+
+    /// <summary>The outcome as the person looks at it: one that belongs to the group on screen, or to no group.</summary>
+    public LearningOutcome? ShownOutcome => Outcome is { } outcome && (outcome.Group is null || outcome.Group == Selected) ? outcome : null;
+
+    /// <summary>The group a workload was split out of, so the new group offers the way back.</summary>
+    public (string Id, string Label)? UngroupedFrom { get; private set; }
+
+    /// <summary>The corrections fields, as the page last reported them (or as the session set them): the page's text boxes show them and nothing else holds them.</summary>
+    public LearningDraft Draft { get; private set; } = new("", "", "", MemoryUnit.Gib);
+
+    /// <summary>Counts each time the session itself sets the fields (a group read, a change, a unit), so the page copies them into its boxes then and never over what is being typed.</summary>
+    public int DraftEvent { get; private set; }
+
+    private string Sign => LearningNumbers.Sign(Culture);
+
+    /// <summary>Whether the fields hold something the open group does not.</summary>
+    public bool HasUnsavedCorrections => Detail is { } detail && LearningChange.IsUnsaved(detail, Draft, Sign);
 
     /// <summary>Whether a read of the list, a group or workloads is on its way or waits for one that is.</summary>
     public bool InFlight => listRunning || groupRunning || MembersLoading;
@@ -160,9 +193,11 @@ public sealed class LearningSession(ILearningBackend backend)
         return AskAsync(Math.Max(0, offset + (direction * (Catalog?.Limit ?? LearningReader.PageSize))), query, filter, keep: false);
     }
 
-    private Task AskAsync(int offset, string query, LearningFilter filter, bool keep)
+    private Task AskAsync(int offset, string query, LearningFilter filter, bool keep, bool after = false)
     {
-        var request = new ListRequest(offset, query, filter, keep, selectGeneration);
+        // The list is not replaced under a change that is being made, as on the Mac; the controls are off then.
+        if (Changing) return listTask;
+        var request = new ListRequest(offset, query, filter, keep, selectGeneration, after);
         asked = request;
         if (listRunning)
         {
@@ -226,7 +261,8 @@ public sealed class LearningSession(ILearningBackend backend)
             // A group opened while this read ran stays open. A list that is read again (Refresh) leaves the group open or closed as the person has it; a first list or
             // a page opens one, and so does a new search or filter when none is open, as on the Mac.
             var newAsk = request.Query != Submitted || request.Filter != Filter;
-            opens = (!request.Keep || Catalog is null || (newAsk && Selected is null)) && selectGeneration == request.Generation;
+            // Nothing opens or closes while a change runs, or for the read that only shows what a change did: the group on screen is the one the change is about.
+            opens = !Changing && !request.After && (!request.Keep || Catalog is null || (newAsk && Selected is null)) && selectGeneration == request.Generation;
             open = answer.Profiles.FirstOrDefault()?.Id;
             Catalog = answer;
             Submitted = request.Query;
@@ -234,7 +270,8 @@ public sealed class LearningSession(ILearningBackend backend)
         }
         else
         {
-            ListError = Words.Fill(LearningWords.LoadFailed, failure ?? "");
+            // After a change that was applied, the list is "saved, but could not refresh".
+            ListError = Words.Fill(request.After ? LearningWords.RefreshFailed : LearningWords.LoadFailed, failure ?? "");
             ListEvent++;
         }
         Raise();
@@ -256,6 +293,12 @@ public sealed class LearningSession(ILearningBackend backend)
     /// <summary>Opens a group beside the list and reads it. The newest selection waits for a read on its way, and an answer for an earlier one is dropped.</summary>
     public Task OpenAsync(string id, bool automatic = false)
     {
+        // A group asked for while a change is being made is not opened, and says so.
+        if (Changing && Selected != id)
+        {
+            Tell(null, LearningWords.OpenWhenDone, refusal: true);
+            return groupTask;
+        }
         if (Selected == id && (Detail?.Profile.Id == id || GroupLoading))
         {
             // The same group again: it stays as it is, and the person has now chosen it.
@@ -270,22 +313,29 @@ public sealed class LearningSession(ILearningBackend backend)
         Automatic = automatic;
         Detail = null;
         GroupError = null;
+        ClearDraft();
+        UngroupedFrom = null;
+        // The person choosing another group takes away what the last change said; the page choosing one does not.
+        if (!automatic) Outcome = null;
         return ReadGroupAsync();
     }
 
     /// <summary>Reload Group: the open group read again. It stays on screen while it is read.</summary>
     public Task ReloadGroupAsync()
     {
+        if (Changing) return groupTask;
         if (Selected is null) return RefreshAsync();
         CancelMemberRead();
         selectGeneration++;
         GroupError = null;
+        // Reload Group discards what was typed and what the last change said: the person asked to start again.
+        Outcome = null;
         return ReadGroupAsync();
     }
 
     private Task ReadGroupAsync()
     {
-        var request = new GroupRequest(Selected!, selectGeneration);
+        var request = new GroupRequest(Selected!, selectGeneration, changeEpoch);
         GroupLoading = true;
         if (groupRunning)
         {
@@ -336,13 +386,14 @@ public sealed class LearningSession(ILearningBackend backend)
     {
         GroupLoading = false;
         // An answer for a group that is no longer the one asked for is dropped; so is a failure.
-        if (request.Generation == selectGeneration && Selected == request.Id)
+        if (request.Generation == selectGeneration && request.Epoch == changeEpoch && Selected == request.Id)
         {
             if (answer is not null)
             {
                 Detail = answer;
                 MemberQuery = answer.MemberPage.Query;
                 GroupError = null;
+                RestoreDraft(answer);
             }
             else
             {
@@ -356,7 +407,9 @@ public sealed class LearningSession(ILearningBackend backend)
     /// <summary>Closes the group beside the list.</summary>
     public void Close()
     {
+        if (Changing) return;
         CancelMemberRead();
+        Outcome = null;
         ClearSelection();
     }
 
@@ -370,6 +423,8 @@ public sealed class LearningSession(ILearningBackend backend)
         GroupLoading = false;
         GroupError = null;
         Automatic = false;
+        UngroupedFrom = null;
+        ClearDraft();
         Raise();
     }
 
@@ -378,8 +433,193 @@ public sealed class LearningSession(ILearningBackend backend)
     {
         if (Narrow == narrow) return;
         Narrow = narrow;
-        if (narrow && Automatic) ClearSelection();
+        if (narrow && Automatic && !Changing) ClearSelection();
         else Raise();
+    }
+
+    // ---- Changes ----
+
+    /// <summary>
+    /// What each button that acts on the page may do, from the state as it is now and nowhere else, so it is right whatever order answers arrived in: a change needs a group
+    /// that is on screen and no read or change on its way (the Mac's <c>canSave</c>); the selection is not touched while the list is read or a change runs; a merge needs the
+    /// selection and nothing on its way.
+    /// </summary>
+    public LearningGates Gates => new(
+        CanChange: Detail is not null && !Changing && !InFlight,
+        CanPick: !listRunning && !Changing,
+        CanMerge: !InFlight && !Changing && !Merge.IsEmpty,
+        CanClear: !Changing,
+        CanReload: !Changing && Selected is not null);
+
+    private void Tell(string? group, string text, bool refusal)
+    {
+        Outcome = new LearningOutcome(group, text, refusal);
+        OutcomeEvent++;
+        Raise();
+    }
+
+    /// <summary>The person closes what the last change said.</summary>
+    public void DismissOutcome()
+    {
+        if (Outcome is null) return;
+        Outcome = null;
+        Raise();
+    }
+
+    private void ClearDraft()
+    {
+        Draft = new LearningDraft("", "", "", Draft.Unit);
+        DraftEvent++;
+    }
+
+    private void RestoreDraft(LearningDetail detail)
+    {
+        Draft = LearningChange.DraftOf(detail, Draft.Unit, Sign);
+        DraftEvent++;
+    }
+
+    /// <summary>The fields as the person typed them. A group with a correction typed is one the person chose, so a narrow window keeps it.</summary>
+    public void SetDraft(string label, string memory, string cpu)
+    {
+        Draft = new LearningDraft(label, memory, cpu, Draft.Unit);
+        if (HasUnsavedCorrections) Automatic = false;
+    }
+
+    /// <summary>The unit of the memory minimum: the number is converted, an untouched one from Go's exact number, and text that is no number is left as it is.</summary>
+    public void SetUnit(MemoryUnit unit)
+    {
+        if (unit == Draft.Unit) return;
+        var memory = Detail is { } detail ? LearningNumbers.SwitchUnit(detail.Profile, Draft.Memory, Draft.Unit, unit, Sign) : null;
+        Draft = Draft with { Unit = unit, Memory = memory ?? Draft.Memory };
+        DraftEvent++;
+        Raise();
+    }
+
+    /// <summary>Adds the group or workload to the merge selection, or takes it out; Go's sentence says why one cannot be added.</summary>
+    public void ToggleMerge(LearningItem item)
+    {
+        if (!Gates.CanPick || Rules is not { } rules) return;
+        if (Merge.Toggle(item, rules) is { } refusal) Tell(null, refusal, refusal: true);
+        else Raise();
+    }
+
+    public void ClearMerge()
+    {
+        if (!Gates.CanClear) return;
+        Merge.Clear();
+        Raise();
+    }
+
+    // What every confirmed question does first: say why it cannot be sent, instead of closing and doing nothing.
+    private bool Refuse(string? text)
+    {
+        if (text is null) return false;
+        Tell(Selected, text, refusal: true);
+        return true;
+    }
+
+    /// <summary>The merge the person confirmed: the selection as it was reviewed, into the group chosen to keep. It sends, or says why not.</summary>
+    public Task ConfirmMergeAsync(string target, IReadOnlyList<LearningItem> reviewed)
+    {
+        if (Rules is not { } rules || Changing || InFlight) return Said(LearningWords.Busy);
+        if (!reviewed.SequenceEqual(Merge.Items)) return Said(rules.SelectionChanged);
+        if (HasUnsavedCorrections) return Said(rules.DraftUnsaved);
+        var (change, refusal) = LearningChange.Merge(Merge, target, rules);
+        return change is null ? Said(refusal!) : RunAsync(change);
+    }
+
+    /// <summary>The split the person confirmed, for the group and revision the question was asked on.</summary>
+    public Task ConfirmSplitAsync(string family, string sourceId, int revision)
+    {
+        if (!Gates.CanChange || Detail is not { } detail) return Said(LearningWords.Busy);
+        if (Selected != sourceId || detail.Revision != revision || LearningChange.SplitOut(detail, family) is not { } change) return Said(detail.Rules.WorkloadChanged);
+        return RunAsync(change);
+    }
+
+    /// <summary>The reset the person confirmed, for the group and revision the question was asked on.</summary>
+    public Task ConfirmResetAsync(string sourceId, int revision)
+    {
+        if (!Gates.CanChange || Detail is not { } detail) return Said(LearningWords.Busy);
+        return Selected != sourceId || detail.Revision != revision ? Said(detail.Rules.WorkloadChanged) : RunAsync(LearningChange.ResetOf(detail));
+    }
+
+    /// <summary>Save Corrections: the fields as Go takes them, or Go's sentence for what is wrong with one, which is never sent.</summary>
+    public Task SaveAsync()
+    {
+        if (!Gates.CanChange || Detail is not { } detail) return Said(LearningWords.Busy);
+        var (change, refusal) = LearningChange.EditOf(detail, Draft, Sign);
+        return change is null ? Said(refusal!) : RunAsync(change);
+    }
+
+    /// <summary>Pins a parameter as significant or ignored, or clears the pin with null.</summary>
+    public Task PinAsync(string feature, LearningPin? pin)
+    {
+        if (!Gates.CanChange || Detail is not { } detail) return Said(LearningWords.Busy);
+        return LearningChange.PinOf(detail, feature, pin) is { } change ? RunAsync(change) : Said(detail.Rules.WorkloadChanged);
+    }
+
+    private Task Said(string text)
+    {
+        _ = Refuse(text);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Sends one change with the revision of the group the person was looking at, and shows what Go answered where the person is looking: its sentence, or its refusal in its own
+    /// words with what to do. Nothing that is read meanwhile replaces it, and a read of the list afterwards only shows what the change did.
+    /// </summary>
+    private async Task RunAsync(LearningChange change)
+    {
+        var original = Selected;
+        var generation = selectGeneration;
+        var from = Detail is { } before ? (before.Profile.Id, before.Profile.Label) : default((string, string)?);
+        CancelMemberRead();
+        changeEpoch++;
+        Changing = true;
+        Outcome = null;
+        Raise();
+        LearningDetail? answer = null;
+        string? failure = null;
+        try
+        {
+            answer = await backend.ChangeAsync(change, CancellationToken.None);
+            if (!change.Accepts(answer))
+            {
+                answer = null;
+                failure = LearningBackend.OtherWorkload;
+            }
+        }
+        catch (Exception error) when (error is ClientException or ContractException or IOException or UnauthorizedAccessException)
+        {
+            failure = error.Message;
+        }
+        changeEpoch++;
+        Changing = false;
+        if (answer is null)
+        {
+            Tell(original, Words.Fill(LearningWords.ConfirmFailed, failure ?? ""), refusal: true);
+            return;
+        }
+        Merge.Clear();
+        // The group on screen is the one the change is about unless the person went elsewhere meanwhile.
+        if (Selected == original && selectGeneration == generation)
+        {
+            if (change.MovesSelection)
+            {
+                selectGeneration++;
+                Selected = answer.Profile.Id;
+            }
+            Detail = answer;
+            MemberQuery = answer.MemberPage.Query;
+            GroupError = null;
+            Automatic = false;
+            RestoreDraft(answer);
+            UngroupedFrom = change.Operation == "split" ? from : null;
+        }
+        Tell(answer.Profile.Id, answer.Message ?? "", refusal: false);
+        // The list is read again to show what the change did; it opens and closes nothing.
+        var (offset, query, filter) = Wanted;
+        _ = AskAsync(offset, query, filter, keep: true, after: true);
     }
 
     // ---- The open group's workloads ----
@@ -397,7 +637,7 @@ public sealed class LearningSession(ILearningBackend backend)
     /// </summary>
     public async Task MembersAsync(string text, int offset)
     {
-        if (Detail is not { } detail || MembersLoading || listRunning || groupRunning) return;
+        if (Detail is not { } detail || MembersLoading || listRunning || groupRunning || Changing) return;
         var query = LearningWords.SearchText(text);
         offset = Math.Max(0, offset);
         if (!LearningWords.SearchIsValid(query, detail.Rules))
@@ -445,3 +685,9 @@ public sealed class LearningSession(ILearningBackend backend)
     /// <summary>"Reload Group" is offered while a group is open or its read failed.</summary>
     public bool CanReload => Selected is not null;
 }
+
+/// <summary>What the last change said: its result or Go's refusal, and the group it belongs to (null for none), shown only while that group is on screen.</summary>
+public sealed record LearningOutcome(string? Group, string Text, bool Refusal);
+
+/// <summary>What each control that acts on the page may do now.</summary>
+public sealed record LearningGates(bool CanChange, bool CanPick, bool CanMerge, bool CanClear, bool CanReload);

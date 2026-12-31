@@ -34,6 +34,21 @@ public sealed class LearningSessionTests
             return show.Answer.Task;
         }
 
+        public sealed record Sent(LearningChange Change, TaskCompletionSource<LearningDetail> Answer);
+
+        public List<Sent> Changes { get; } = [];
+
+        public Task<LearningDetail> ChangeAsync(LearningChange change, CancellationToken cancellation)
+        {
+            var sent = new Sent(change, new TaskCompletionSource<LearningDetail>());
+            Changes.Add(sent);
+            return sent.Answer.Task;
+        }
+
+        public void Applied(int index, LearningDetail answer) => Changes[index].Answer.SetResult(answer);
+
+        public void Refused(int index, string why) => Changes[index].Answer.SetException(new ClientException(why));
+
         public void Answer(int index, LearningCatalog catalog) => Catalogs[index].Answer.SetResult(catalog);
 
         public void Fail(int index, string why) => Catalogs[index].Answer.SetException(new ClientException(why));
@@ -43,7 +58,7 @@ public sealed class LearningSessionTests
         public void FailGroup(int index, string why) => Groups[index].Answer.SetException(new ClientException(why));
     }
 
-    private static string Id(int number) => number.ToString("x", System.Globalization.CultureInfo.InvariantCulture).PadLeft(64, '0');
+    internal static string Id(int number) => number.ToString("x", System.Globalization.CultureInfo.InvariantCulture).PadLeft(64, '0');
 
     /// <summary>A page of Go's catalog: <paramref name="count"/> groups from <paramref name="offset"/> of <paramref name="total"/>.</summary>
     internal static LearningCatalog Page(int offset, int total, int count, bool empty = false)

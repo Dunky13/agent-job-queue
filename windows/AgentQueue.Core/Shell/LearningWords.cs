@@ -45,9 +45,37 @@ public static class LearningWords
     public const string MembersChanged = "This group changed. Reload it to review the latest members; your draft is preserved.";
     public const string MembersWrongPage = "The backend did not return the requested member page. Update the app and reload the group.";
 
+    // ---- The changes: the selection, the questions and what a refused or failed change says (the Mac's words, but for the ones marked Windows) ----
+    public const string Clear = "Clear", MergeButton = "Merge…", Merge = "Merge", Keep = "Keep", AddToMerge = "Add to merge selection", RemoveFromMerge = "Remove from merge selection";
+    public const string Kept = " (kept)", MovesWithGroup = " (moves with its group)", ToMerge = "To merge: ", Group = "Group", Workload = "Workload";
+    public const string SplitOut = "Split into its own group", SplitTitle = "Split this workload out?", Split = "Split", ResetButton = "Reset Measurements…", ResetTitle = "Reset measured runs?", Reset = "Reset", Cancel = "Cancel";
+    public const string Corrections = "Corrections", Name = "Name", MinimumRam = "Minimum RAM", MinimumCpu = "Minimum CPU", Cores = "cores", AutomaticField = "Automatic", GroupNameField = "Group name", Save = "Save Corrections";
+    public const string MinimumsNote = "Minimums only raise the learned reservation. Leave a field blank for automatic.";
+    public const string MergeTitle = "Merge {}?", MergeEffect = "Everything else selected moves into ‘{}’ with its history, keeping that name and the highest minimums. Future runs share one estimate. Active jobs continue.";
+    public const string SplitBody = "Move ‘{}’ to its own group with all of its variants and runs. It stays out of automatic grouping, and active jobs continue.";
+    public const string ResetBody = "Remove this group's measured runs and return it to cautious first-run estimates. Its name, grouping and minimums stay, and active jobs continue.";
+    public const string Back = "Back to {}", PinWord = "Pin", Ignore = "Ignore", Unpin = "Unpin", StopIgnoring = "Stop Ignoring";
+    public const string PinHelp = "Always estimate jobs with this parameter separately", IgnoreHelp = "Never estimate jobs with this parameter separately", UnpinHelp = "Let the measured runs decide again";
+    public const string ShowGroupItem = "Show Group", AddItem = "Add to Merge Selection", RemoveItem = "Remove from Merge Selection", MergeIntoItem = "Merge Selection into This Group…", SplitItem = "Split into Its Own Group…";
+    public const string RamUnit = "RAM unit";
+    public const string ConfirmFailed = "Could not confirm the correction. {} Reload to check whether it was applied before retrying. Your edits are preserved.";
+    public const string RefreshFailed = "The correction was saved, but the list could not refresh. {}";
+
     // ---- Windows only: names and sentences the Mac does not have (pinned by the words test, kept out of ui-copy.json) ----
     public const string ListName = "Learned workload groups", Loading = "Loading learned workloads…", Dismiss = "Dismiss", TryAgain = "Use Refresh to read the learned workloads again.";
     public const string DetailName = "Learned workload group";
+
+    /// <summary>Windows: the Mac's sentence names Command-click, which has no meaning here.</summary>
+    public const string MergeNeedsTarget = "Add the group to keep to the selection first: use its add button.";
+
+    /// <summary>Windows: the line under the list that says how a merge starts (the Mac's names Command-click and dragging).</summary>
+    public const string MergeHint = "Add groups to the selection to merge them.";
+
+    /// <summary>Windows: what a confirmed question says when the page cannot act on it yet; it never closes without saying why.</summary>
+    public const string Busy = "Agent Queue is still reading. Confirm again when it has finished.";
+
+    /// <summary>Windows: what a recorded queue says to a change.</summary>
+    public const string Recorded = "A recorded status cannot change what is learned.";
 
     /// <summary>What is shown instead of a group while a change is being made and a group is asked for (a click, a job's link): it is not opened, and says so.</summary>
     public const string OpenWhenDone = "A change is being made. Open the group again when it has finished.";
