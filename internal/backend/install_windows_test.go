@@ -158,15 +158,221 @@ func TestWindowsInstallLocationIgnoresTheEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := installLocation(home)
-	if err != nil || got != filepath.Join(local, "Programs", "Agent Queue") {
+	if err != nil || !samePath(got, filepath.Join(local, "Programs", "Agent Queue")) {
 		t.Fatalf("installLocation = %q, %v", got, err)
 	}
 	if err := installValidateAppPath(home, filepath.Join(decoy, "Programs", "Agent Queue")); err == nil {
 		t.Fatal("a location named by the environment was accepted")
 	}
-	// A local application data folder that is not in the profile cannot be anchored.
-	if _, err := installLocation(filepath.Join(decoy, "elsewhere")); err == nil {
-		t.Fatal("a local application data folder outside the profile was accepted")
+}
+
+// A profile or Local AppData folder that was moved (another drive, a junction) is the installer's folder all the same: Inno installs into the known folder, and the
+// check follows it to where it really is and checks that chain, owner and write access of every folder in it, with no reparse point below the install folder.
+func TestWindowsInstallFollowsAMovedLocalAppData(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "h")
+	moved := filepath.Join(root, "moved", "Local")
+	app := filepath.Join(moved, "Programs", "Agent Queue")
+	for _, directory := range []string{app, filepath.Join(home, "AppData")} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	windowsInstallLink(t, filepath.Join(home, "AppData", "Local"), moved)
+	t.Setenv("AGENT_HEAVY_TEST_HOME", home)
+	windowsInstallPrograms(t, app)
+	through := filepath.Join(home, "AppData", "Local", "Programs", "Agent Queue")
+	state := t.TempDir()
+	for name, spelling := range map[string]string{"as it really is": app, "through the junction": through} {
+		if report := installPreflight(spelling); len(report.Issues) != 0 {
+			t.Errorf("%s: a sound installation in a moved Local AppData reports %+v", name, report.Issues)
+		}
+		if got := windowsSetupJSON(t, windowsSetupAnswer(spelling, state)); got != `{"schemaVersion":1,"action":"none"}` {
+			t.Errorf("%s: setup answers %s", name, got)
+		}
+	}
+	// Somewhere else is still somewhere else, however it is reached.
+	elsewhere := filepath.Join(root, "Apps", "Agent Queue")
+	windowsInstallPrograms(t, elsewhere)
+	if report := installPreflight(elsewhere); len(report.Issues) != 1 || report.Issues[0].ID != "app-location" {
+		t.Errorf("a copy outside the installer's folder reports %+v", report.Issues)
+	}
+	// And the rules for a safe owner and for write access apply to the real chain: a program others may write is refused.
+	if err := wintest.SetMode(filepath.Join(app, "agent-heavy.exe"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if report := installPreflight(through); len(report.Issues) != 1 || report.Issues[0].ID != "app-file" {
+		t.Errorf("a writable program in a moved Local AppData reports %+v", report.Issues)
+	}
+}
+
+// windowsInstallEveryoneMay gives everyone full control of a directory: others may replace what is in it.
+func windowsInstallEveryoneMay(t *testing.T, directory string) {
+	t.Helper()
+	me, err := winsec.CurrentSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + me.String() + ")(A;OICI;FA;;;WD)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := descriptor.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(directory, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The installer puts the app where the known folders say, and the folders are the person's to arrange: the profile can be a junction (C:\Users\me to another drive), so
+// can Programs or Agent Queue itself. Each is the installer's folder all the same, reached either way, and the walk checks the real chain. What holds the junction is
+// checked too: a folder that others can replace is no safe place for a link that says where the programs are.
+func TestWindowsInstallFollowsEveryJunctionLayout(t *testing.T) {
+	layouts := map[string]func(root string) (home, app, through string){
+		"the profile folder": func(root string) (string, string, string) {
+			real := filepath.Join(root, "real")
+			app := filepath.Join(real, "AppData", "Local", "Programs", "Agent Queue")
+			windowsInstallPrograms(t, app)
+			windowsInstallLink(t, filepath.Join(root, "h"), real)
+			return filepath.Join(root, "h"), app, filepath.Join(root, "h", "AppData", "Local", "Programs", "Agent Queue")
+		},
+		"Local Programs": func(root string) (string, string, string) {
+			app := filepath.Join(root, "elsewhere", "Programs", "Agent Queue")
+			windowsInstallPrograms(t, app)
+			local := filepath.Join(root, "h", "AppData", "Local")
+			if err := os.MkdirAll(local, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			windowsInstallLink(t, filepath.Join(local, "Programs"), filepath.Join(root, "elsewhere", "Programs"))
+			return filepath.Join(root, "h"), app, filepath.Join(local, "Programs", "Agent Queue")
+		},
+		"Programs and Agent Queue inside it": func(root string) (string, string, string) {
+			app := filepath.Join(root, "elsewhere", "AQ")
+			windowsInstallPrograms(t, app)
+			target := filepath.Join(root, "elsewhere", "Programs")
+			if err := os.MkdirAll(target, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			windowsInstallLink(t, filepath.Join(target, "Agent Queue"), app)
+			local := filepath.Join(root, "h", "AppData", "Local")
+			if err := os.MkdirAll(local, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			windowsInstallLink(t, filepath.Join(local, "Programs"), target)
+			return filepath.Join(root, "h"), app, filepath.Join(local, "Programs", "Agent Queue")
+		},
+		"Agent Queue itself": func(root string) (string, string, string) {
+			app := filepath.Join(root, "elsewhere", "AQ")
+			windowsInstallPrograms(t, app)
+			programs := filepath.Join(root, "h", "AppData", "Local", "Programs")
+			if err := os.MkdirAll(programs, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			windowsInstallLink(t, filepath.Join(programs, "Agent Queue"), app)
+			return filepath.Join(root, "h"), app, filepath.Join(programs, "Agent Queue")
+		},
+	}
+	for name, build := range layouts {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			home, app, through := build(root)
+			t.Setenv("AGENT_HEAVY_TEST_HOME", home)
+			state := t.TempDir()
+			for how, spelling := range map[string]string{"as it really is": app, "through the junction": through} {
+				if report := installPreflight(spelling); len(report.Issues) != 0 {
+					t.Errorf("%s: a sound installation behind a junction reports %+v", how, report.Issues)
+				}
+				if got := windowsSetupJSON(t, windowsSetupAnswer(spelling, state)); got != `{"schemaVersion":1,"action":"none"}` {
+					t.Errorf("%s: setup answers %s", how, got)
+				}
+			}
+			// The real chain keeps its rules.
+			if err := wintest.SetMode(filepath.Join(app, "agent-heavy.exe"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			if report := installPreflight(through); len(report.Issues) != 1 || report.Issues[0].ID != "app-file" {
+				t.Errorf("a writable program reports %+v", report.Issues)
+			}
+		})
+	}
+	t.Run("a folder that holds the junction and others can replace", func(t *testing.T) {
+		root := t.TempDir()
+		home, app, through := layouts["Local Programs"](root)
+		t.Setenv("AGENT_HEAVY_TEST_HOME", home)
+		windowsInstallEveryoneMay(t, filepath.Join(home, "AppData", "Local"))
+		for how, spelling := range map[string]string{"as it really is": app, "through the junction": through} {
+			report := installPreflight(spelling)
+			if len(report.Issues) != 1 || report.Issues[0].ID != "app-location" || !strings.Contains(report.Issues[0].Detail, "Programs") {
+				t.Errorf("%s: a junction held by a folder others can change reports %+v", how, report.Issues)
+			}
+			// The installation check says so, as it always did; the start is not stopped by it.
+			answer := windowsSetupAnswer(spelling, t.TempDir())
+			if answer.Action != setupNone || !strings.Contains(answer.Reason, "Agent Queue starts, though ") {
+				t.Errorf("%s: setup answers %+v for a folder above that others can change", how, answer)
+			}
+		}
+	})
+}
+
+// The default access list of a data drive's root gives Authenticated Users Modify, so a profile or Local AppData moved to one has a folder above the install that others may
+// replace, and starts today. The installation check says so as it always did (#250), and the start is not stopped by it; what is wrong with the install folder or its files still is.
+func TestWindowsSetupStartsBehindAFolderOthersMayReplace(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "h")
+	data := filepath.Join(root, "data") // stands for D:\, whose root grants Authenticated Users Modify
+	app := filepath.Join(data, "Local", "Programs", "Agent Queue")
+	if err := os.MkdirAll(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	me, err := winsec.CurrentSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + me.String() + ")(A;;0x1301bf;;;AU)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := descriptor.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(data, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+	windowsInstallPrograms(t, app)
+	if err := os.MkdirAll(filepath.Join(home, "AppData"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	windowsInstallLink(t, filepath.Join(home, "AppData", "Local"), filepath.Join(data, "Local"))
+	t.Setenv("AGENT_HEAVY_TEST_HOME", home)
+	state := t.TempDir()
+	through := filepath.Join(home, "AppData", "Local", "Programs", "Agent Queue")
+
+	// As merged: the installation check reports it, once for each program it cannot clear.
+	if report := installPreflight(app); len(report.Issues) != 3 || report.Issues[0].ID != "app-file" {
+		t.Fatalf("the installation check reports %+v", report.Issues)
+	}
+	// And the start goes on, saying so.
+	for how, spelling := range map[string]string{"as it really is": app, "through the junction": through} {
+		answer := windowsSetupAnswer(spelling, state)
+		if answer.Action != setupNone || len(answer.Issues) != 0 || !strings.Contains(answer.Reason, "Agent Queue starts, though others can write or replace ") {
+			t.Errorf("%s: setup answers %+v", how, answer)
+		}
+	}
+	// What is wrong with the install folder or its files is refused all the same, and for its own reason: first a program others may write, under the folder that is passed
+	// over, which is that program alone; then the install folder itself.
+	if err := wintest.SetMode(filepath.Join(app, "agent-heavy.exe"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	answer := windowsSetupAnswer(app, state)
+	if answer.Action != setupAsk || len(answer.Issues) != 1 || !strings.HasPrefix(answer.Issues[0].Detail, "agent-heavy.exe:") {
+		t.Errorf("a program others may write: setup answers %+v", answer)
+	}
+	windowsInstallAllowOthers(t, app)
+	if answer := windowsSetupAnswer(app, state); answer.Action != setupAsk || len(answer.Issues) != 3 {
+		t.Errorf("an install folder others may write: setup answers %+v", answer)
 	}
 }
 

@@ -17,7 +17,11 @@ use crate::words;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
+
+mod changes;
+pub use changes::ChangeControls;
 
 /// What a read that ended in a panic says.
 const READER_STOPPED: &str = "The reader stopped unexpectedly.";
@@ -31,6 +35,9 @@ struct Listing {
     query: String,
     filter: Filter,
     keep_selection: bool,
+    /// Set when the read only shows what a change did (whether it was applied): no group opens or closes for it, and what the
+    /// change said stays.
+    after: Option<bool>,
     /// The group selections made so far: a group opened while the read ran stays open.
     generation: u64,
 }
@@ -65,6 +72,15 @@ struct State {
     /// Each selection and each read of workloads takes the next number, so an answer for an earlier one is dropped.
     select_generation: u64,
     member_generation: u64,
+    /// What a merge will take, a change on its way, what the last one said (a refusal stays until the person acts or a later
+    /// change is applied; a read never clears it), and the group a workload was split out of.
+    merge: crate::learning_change::Selection,
+    mutating: bool,
+    change_error: Option<String>,
+    change_events: u64,
+    ok: Option<String>,
+    ok_events: u64,
+    ungrouped_from: Option<(String, String)>,
 }
 
 pub struct LearningPage {
@@ -79,6 +95,10 @@ pub struct LearningPage {
     error: Notice,
     list: gtk::ListBox,
     rows: RefCell<Vec<(String, gtk::ListBoxRow)>>,
+    /// What each row was last drawn from, so a row is drawn again only when its group changed, and each row's add button.
+    shown: RefCell<HashMap<String, Profile>>,
+    toggles: RefCell<Vec<(String, gtk::ToggleButton)>>,
+    changes: changes::Changes,
     empty: adw::StatusPage,
     spinner: gtk::Spinner,
     previous: gtk::Button,
@@ -118,8 +138,11 @@ pub struct LearningPage {
     wants_focus: Cell<bool>,
     announced: RefCell<Vec<String>>,
     failures: RefCell<Vec<String>>,
-    /// The newest failure of each kind (list, group, workloads) that was told to a screen reader.
-    told: [Cell<u64>; 3],
+    successes: RefCell<Vec<String>>,
+    /// The newest failure of each kind (list, group, workloads, change, result) that was told to a screen reader.
+    told: [Cell<u64>; 5],
+    /// The buttons that act on the group on screen: on while a change can be made, off otherwise, set in one place.
+    gated: RefCell<Vec<gtk::Widget>>,
     reads: Cell<u32>,
 }
 
@@ -296,6 +319,7 @@ impl LearningPage {
         filters.append(&first);
         filters.append(&second);
 
+        let changes = changes::Changes::new();
         let error = Notice::new(Tone::Critical, None);
         error.root.set_margin_start(12);
         error.root.set_margin_end(12);
@@ -339,6 +363,7 @@ impl LearningPage {
         rows_box.set_margin_bottom(12);
         rows_box.append(&list);
         rows_box.append(&empty);
+        rows_box.append(&changes.hint);
         let scroll = gtk::ScrolledWindow::builder()
             .child(
                 &adw::Clamp::builder()
@@ -362,7 +387,10 @@ impl LearningPage {
                 .child(&filters)
                 .build(),
         );
+        content.append(&changes.bar);
         content.append(&error.root);
+        content.append(&changes.change_error.root);
+        content.append(&changes.ok.root);
         content.append(&scroll);
         content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         content.append(
@@ -458,8 +486,10 @@ impl LearningPage {
             section(copy::RUNS, runs.upcast_ref()).upcast_ref(),
             section(copy::PARAMETERS, parameters.upcast_ref()).upcast_ref(),
             workloads.upcast_ref(),
+            changes.corrections.upcast_ref(),
             variants.upcast_ref(),
             recent.upcast_ref(),
+            changes.footer.upcast_ref(),
         ] {
             body.append(widget);
         }
@@ -487,7 +517,10 @@ impl LearningPage {
         side.set_accessible_role(gtk::AccessibleRole::Group);
         for widget in [
             top.upcast_ref::<gtk::Widget>(),
+            changes.back.upcast_ref(),
             group_notice.root.upcast_ref(),
+            changes.group_change_error.root.upcast_ref(),
+            changes.group_ok.root.upcast_ref(),
             status.upcast_ref(),
             scrolled.upcast_ref(),
             reload.upcast_ref(),
@@ -520,6 +553,9 @@ impl LearningPage {
             error,
             list,
             rows: RefCell::default(),
+            shown: RefCell::default(),
+            toggles: RefCell::default(),
+            changes,
             empty,
             spinner,
             previous,
@@ -556,16 +592,21 @@ impl LearningPage {
             wants_focus: Cell::new(false),
             announced: RefCell::default(),
             failures: RefCell::default(),
-            told: [Cell::new(0), Cell::new(0), Cell::new(0)],
+            successes: RefCell::default(),
+            told: std::array::from_fn(|_| Cell::new(0)),
+            gated: RefCell::default(),
             reads: Cell::new(0),
         });
         me.connect();
         me.render_detail();
         me.render_list();
+        me.render_changes();
         me
     }
 
     fn connect(self: &Rc<Self>) {
+        self.connect_changes();
+        self.install_actions();
         let weak = Rc::downgrade(self);
         let with = move |f: fn(&Rc<LearningPage>)| {
             let weak = weak.clone();
@@ -672,12 +713,19 @@ impl LearningPage {
             let weak = Rc::downgrade(self);
             move |split| {
                 if let Some(page) = weak.upgrade() {
-                    let automatic = {
+                    let (automatic, busy) = {
                         let state = page.state.borrow();
-                        state.automatic && state.selected.is_some()
+                        (state.automatic && state.selected.is_some(), state.mutating)
                     };
                     if split.is_collapsed() && automatic {
-                        page.clear_selection();
+                        // Typed corrections and a change on its way are the person's: the group stays open over the list.
+                        if busy || page.has_unsaved() {
+                            page.state.borrow_mut().automatic = false;
+                        } else {
+                            let kept = page.notices();
+                            page.clear_selection();
+                            page.keep_notices(kept);
+                        }
                     }
                 }
             }
@@ -693,10 +741,10 @@ impl LearningPage {
     pub fn arrived(self: &Rc<Self>) {
         let first = {
             let state = self.state.borrow();
-            state.catalog.is_none() && !state.loading
+            state.catalog.is_none() && !state.loading && !state.mutating
         };
         if first {
-            self.list_read(0, String::new(), Filter::default(), false);
+            self.list_read(0, String::new(), Filter::default(), false, None);
         }
     }
 
@@ -704,7 +752,7 @@ impl LearningPage {
     /// Group reads that).
     pub fn reload(self: &Rc<Self>) {
         let (offset, query, filter) = self.wanted();
-        self.list_read(offset, query, filter, true);
+        self.list_read(offset, query, filter, true, None);
     }
 
     /// Shows this group, as a job's link asks (the Mac's `show(.learning, profileID:)`).
@@ -722,6 +770,7 @@ impl LearningPage {
             || state.detail_loading
             || state.members_loading
             || state.group_reading
+            || state.mutating
             || state.queued.is_some()
     }
 
@@ -747,7 +796,7 @@ impl LearningPage {
     fn submit_search(self: &Rc<Self>) {
         let query = learning::search_text(self.search.text().as_str());
         let (_, _, filter) = self.wanted();
-        self.list_read(0, query, filter, true);
+        self.list_read(0, query, filter, true, None);
     }
 
     fn current_filter(&self) -> Filter {
@@ -777,7 +826,7 @@ impl LearningPage {
         let next = self.current_filter();
         let (_, query, filter) = self.wanted();
         if next != filter {
-            self.list_read(0, query, next, true);
+            self.list_read(0, query, next, true, None);
         }
     }
 
@@ -792,15 +841,28 @@ impl LearningPage {
             query,
             filter,
             false,
+            None,
         );
     }
 
-    fn list_read(self: &Rc<Self>, offset: i64, query: String, filter: Filter, keep: bool) {
+    fn list_read(
+        self: &Rc<Self>,
+        offset: i64,
+        query: String,
+        filter: Filter,
+        keep: bool,
+        after: Option<bool>,
+    ) {
+        // Reads that would replace the page are not available while a change runs, as on the Mac; the controls are off then.
+        if self.state.borrow().mutating {
+            return;
+        }
         let request = Listing {
             offset,
             query,
             filter,
             keep_selection: keep,
+            after,
             generation: self.state.borrow().select_generation,
         };
         {
@@ -850,7 +912,16 @@ impl LearningPage {
                     Ok(Ok(catalog)) => {
                         // A group opened while this read ran stays open.
                         let first = catalog.profiles.first().map(|p| p.id.clone());
-                        if (!request.keep_selection || state.selected.is_none())
+                        // A list that is read again (Refresh) leaves the group open or closed as the person has it; a first list
+                        // or a page opens one, and so does a new search or filter when no group is open, as on the Mac. Nothing
+                        // opens or closes while a change runs: the group on screen is the one it is about.
+                        let new_ask =
+                            request.query != state.submitted || request.filter != state.filter;
+                        if request.after.is_none()
+                            && !state.mutating
+                            && (!request.keep_selection
+                                || state.catalog.is_none()
+                                || (new_ask && state.selected.is_none()))
                             && state.select_generation == request.generation
                         {
                             open = Some(first);
@@ -861,14 +932,18 @@ impl LearningPage {
                         // The page on screen is the page Go answered (it may be an earlier one), so steps count from it.
                         state.asked = None;
                     }
-                    Ok(Err(error)) => {
-                        state.list_error =
-                            Some(copy::LOAD_FAILED.replace("{}", &error.to_string()));
-                        state.list_events += 1;
-                        state.asked = None;
-                    }
-                    Err(_) => {
-                        state.list_error = Some(copy::LOAD_FAILED.replace("{}", READER_STOPPED));
+                    failed => {
+                        // After a change that was applied the list is "saved, but could not refresh".
+                        let words = if request.after == Some(true) {
+                            copy::REFRESH_FAILED
+                        } else {
+                            copy::LOAD_FAILED
+                        };
+                        let why = match failed {
+                            Ok(Err(error)) => error.to_string(),
+                            _ => READER_STOPPED.to_string(),
+                        };
+                        state.list_error = Some(words.replace("{}", &why));
                         state.list_events += 1;
                         state.asked = None;
                     }
@@ -877,7 +952,13 @@ impl LearningPage {
             newer
         };
         if let Some(next) = newer {
-            self.list_read(next.offset, next.query, next.filter, next.keep_selection);
+            self.list_read(
+                next.offset,
+                next.query,
+                next.filter,
+                next.keep_selection,
+                next.after,
+            );
             return;
         }
         self.sync_controls();
@@ -887,10 +968,18 @@ impl LearningPage {
         match open {
             // A wide window shows the first group beside the list, as the Mac does; a narrow one would cover the list with it.
             Some(Some(id)) if !self.collapsed() => {
-                self.select(&id, false);
-                self.state.borrow_mut().automatic = true;
+                // A read does not take away what a change said, unless another group replaces the one it was about.
+                let kept = self.kept_notices();
+                if self.select(&id, false) {
+                    self.state.borrow_mut().automatic = true;
+                }
+                self.keep_notices(kept);
             }
-            Some(_) => self.clear_selection(),
+            Some(_) => {
+                let kept = self.kept_notices();
+                self.clear_selection();
+                self.keep_notices(kept);
+            }
             None => {}
         }
     }
@@ -966,10 +1055,17 @@ impl LearningPage {
                 && rows.iter().zip(&profiles).all(|((id, _), p)| *id == p.id)
         };
         if same {
-            for ((_, row), profile) in self.rows.borrow().iter().zip(&profiles) {
-                Self::fill_row(row, profile);
+            let rows = self.rows.borrow().clone();
+            for ((_, row), profile) in rows.iter().zip(&profiles) {
+                if self.shown.borrow().get(&profile.id) != Some(profile) {
+                    self.fill_row(row, profile);
+                    self.shown
+                        .borrow_mut()
+                        .insert(profile.id.clone(), profile.clone());
+                }
             }
         } else {
+            self.shown.borrow_mut().clear();
             self.list.remove_all();
             let mut rows = Vec::new();
             for profile in &profiles {
@@ -978,8 +1074,12 @@ impl LearningPage {
                     .tooltip_text(copy::SHOW_GROUP)
                     .css_classes(["aq-group-row"])
                     .build();
-                Self::fill_row(&row, profile);
+                self.fill_row(&row, profile);
+                self.shown
+                    .borrow_mut()
+                    .insert(profile.id.clone(), profile.clone());
                 row.set_widget_name(&profile.id);
+                self.row_menu(&row);
                 self.list.append(&row);
                 rows.push((profile.id.clone(), row));
             }
@@ -1001,7 +1101,7 @@ impl LearningPage {
         }
     }
 
-    fn fill_row(row: &gtk::ListBoxRow, profile: &Profile) {
+    fn fill_row(self: &Rc<Self>, row: &gtk::ListBoxRow, profile: &Profile) {
         let name = gtk::Label::builder()
             .label(&profile.label)
             .xalign(0.0)
@@ -1026,14 +1126,21 @@ impl LearningPage {
         let line = caption();
         line.set_label(&learning::group_line(profile, words::Style::platform()));
         let column = vertical(4);
-        column.set_margin_top(10);
-        column.set_margin_bottom(10);
-        column.set_margin_start(12);
-        column.set_margin_end(12);
+        column.set_hexpand(true);
         column.append(&top);
         column.append(&tags);
         column.append(&line);
-        row.set_child(Some(&column));
+        // The add button trails the row: the Mac's way into a merge, which a click on the row does not take.
+        let content = gtk::Box::builder()
+            .spacing(8)
+            .margin_top(10)
+            .margin_bottom(10)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        content.append(&column);
+        content.append(&self.group_toggle(profile));
+        row.set_child(Some(&content));
         let mut spoken = vec![profile.label.clone(), profile.confidence_text.clone()];
         spoken.extend(profile.tags());
         spoken.extend(
@@ -1075,7 +1182,7 @@ impl LearningPage {
         }
     }
 
-    fn render_status(&self) {
+    fn render_status(self: &Rc<Self>) {
         let state = self.state.borrow();
         let empty = state.catalog.as_ref().is_none_or(|c| c.profiles.is_empty());
         let filtered = !state.submitted.is_empty() || !state.filter.is_empty();
@@ -1140,6 +1247,7 @@ impl LearningPage {
                 self.tell(&self.error.root, &text, 0, event);
             }
         }
+        self.render_changes();
     }
 
     fn announce_list(&self) {
@@ -1174,7 +1282,12 @@ impl LearningPage {
 
     /// Opens a group. The group already open stays on screen while it is read again, so refreshing it does not take the person's
     /// place from them.
-    fn select(self: &Rc<Self>, id: &str, focus: bool) {
+    fn select(self: &Rc<Self>, id: &str, focus: bool) -> bool {
+        // Not while a change runs: the group on screen is the one the change is about. The person is told, not left to wonder.
+        if self.state.borrow().mutating {
+            self.refuse(copy::OPEN_WHEN_DONE.into());
+            return false;
+        }
         {
             let mut state = self.state.borrow_mut();
             let same = state.selected.as_deref() == Some(id) && state.detail.is_some();
@@ -1189,6 +1302,10 @@ impl LearningPage {
             state.group_error = None;
             state.member_error = None;
             state.automatic = false;
+            // The person chose: what the last change said is theirs to have read.
+            state.change_error = None;
+            state.ok = None;
+            state.ungrouped_from = None;
         }
         self.member_search.set_text("");
         self.widget.set_show_sidebar(true);
@@ -1196,6 +1313,32 @@ impl LearningPage {
         self.render_list();
         self.render_detail();
         self.read_group();
+        true
+    }
+
+    /// What the last change said, to be put back after something that a read did and that would clear it.
+    fn notices(&self) -> (Option<String>, Option<String>) {
+        let state = self.state.borrow();
+        (state.change_error.clone(), state.ok.clone())
+    }
+
+    /// What to put back after a read changed the group on screen: what a change asked from the list said (no group was open), and
+    /// nothing when a group was, because a sentence about its edits does not go with another group.
+    fn kept_notices(&self) -> (Option<String>, Option<String>) {
+        if self.is_open() {
+            (None, None)
+        } else {
+            self.notices()
+        }
+    }
+
+    fn keep_notices(&self, (error, ok): (Option<String>, Option<String>)) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.change_error = error;
+            state.ok = ok;
+        }
+        self.render_changes();
     }
 
     /// Puts focus on Close because the person opened the group: at once when it is on screen, else on its first map.
@@ -1237,6 +1380,7 @@ impl LearningPage {
     }
 
     fn group_arrived(self: &Rc<Self>, generation: u64, result: Answer<Detail>) {
+        let mut fresh = false;
         {
             let mut state = self.state.borrow_mut();
             state.group_reading = false;
@@ -1249,6 +1393,7 @@ impl LearningPage {
                 Ok(Ok(detail)) => {
                     state.group_error = None;
                     state.detail = Some(detail);
+                    fresh = true;
                 }
                 Ok(Err(error)) => {
                     state.group_error = Some(copy::GROUP_FAILED.replace("{}", &error.to_string()));
@@ -1259,6 +1404,10 @@ impl LearningPage {
                     state.group_events += 1;
                 }
             }
+        }
+        // The fields take the group's name and minimums, as on the Mac whenever a group is read.
+        if fresh && let Some(detail) = self.state.borrow().detail.clone() {
+            self.restore_draft(&detail);
         }
         self.render_detail();
         if let Some(detail) = self.state.borrow().detail.as_ref() {
@@ -1278,8 +1427,18 @@ impl LearningPage {
     /// Closes the group: Escape, its Close button, or a click on the dimmed list. Whether one was open tells the shortcut to
     /// stop there.
     pub fn close(self: &Rc<Self>) -> bool {
-        if self.state.borrow().selected.is_none() {
+        let (open, mutating) = {
+            let state = self.state.borrow();
+            (state.selected.is_some(), state.mutating)
+        };
+        if !open {
             return false;
+        }
+        // The group a change is about stays until the change is answered (the Mac's Close does nothing then); a pane that
+        // libadwaita hid on a click on the list comes back.
+        if mutating {
+            self.widget.set_show_sidebar(true);
+            return true;
         }
         let opener = self.opener.borrow().clone();
         self.clear_selection();
@@ -1317,7 +1476,11 @@ impl LearningPage {
             state.members_loading = false;
             state.group_error = None;
             state.automatic = false;
+            state.change_error = None;
+            state.ok = None;
+            state.ungrouped_from = None;
         }
+        self.clear_draft();
         self.wants_focus.set(false);
         *self.opener.borrow_mut() = None;
         self.widget.set_show_sidebar(false);
@@ -1326,6 +1489,13 @@ impl LearningPage {
     }
 
     fn render_detail(self: &Rc<Self>) {
+        let focus = self.focus_name();
+        self.draw_detail();
+        self.render_changes();
+        self.restore_focus(focus.as_deref());
+    }
+
+    fn draw_detail(self: &Rc<Self>) {
         let state = self.state.borrow();
         let selected = state.selected.is_some();
         self.reload.set_visible(selected);
@@ -1468,8 +1638,9 @@ impl LearningPage {
         }
     }
 
-    fn fill_parameters(&self, detail: &Detail) {
+    fn fill_parameters(self: &Rc<Self>, detail: &Detail) {
         clear(&self.parameters);
+        self.gated.borrow_mut().clear();
         let help = label(&["caption", secondary().as_str()]);
         help.set_label(copy::PARAMETERS_HELP);
         self.parameters.append(&help);
@@ -1488,6 +1659,7 @@ impl LearningPage {
             let sentence = label(&["caption", secondary().as_str()]);
             sentence.set_label(&learning::finding(finding));
             let cell = vertical(4);
+            cell.set_hexpand(true);
             cell.append(&top);
             cell.append(&sentence);
             // One thing to a screen reader: the parameter, its state and what it does.
@@ -1501,11 +1673,14 @@ impl LearningPage {
                     learning::finding(finding)
                 ),
             );
-            self.parameters.append(&cell);
+            let line = gtk::Box::builder().spacing(8).build();
+            line.append(&cell);
+            line.append(&self.pin_buttons(finding));
+            self.parameters.append(&line);
         }
     }
 
-    fn fill_members(&self, detail: &Detail, error: Option<&str>) {
+    fn fill_members(self: &Rc<Self>, detail: &Detail, error: Option<&str>) {
         let page = &detail.member_page;
         self.workloads_count
             .set_label(&learning::workloads_count(detail));
@@ -1528,9 +1703,12 @@ impl LearningPage {
             self.member_next.grab_focus();
         }
         self.member_notice.show(error);
+        // Each redraw makes its own add buttons; the old ones are gone with their rows.
+        self.changes.member_toggles.borrow_mut().clear();
         clear(&self.members);
         for member in &detail.members {
             let cell = vertical(2);
+            cell.set_hexpand(true);
             let name = label(&["callout"]);
             name.set_label(&member.label);
             cell.append(&name);
@@ -1567,7 +1745,12 @@ impl LearningPage {
                     learning::member_line(member)
                 ),
             );
-            self.members.append(&cell);
+            // A workload opens nothing further, so it is not a button: its actions trail it, and its menu says the same.
+            let row = gtk::Box::builder().spacing(4).build();
+            row.append(&cell);
+            row.append(&self.member_actions(detail, member));
+            self.member_row_menu(&row, &member.family);
+            self.members.append(&row);
         }
         if detail.members.is_empty() {
             let none = label(&["caption", secondary().as_str()]);

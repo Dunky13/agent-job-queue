@@ -15,8 +15,8 @@ public partial class App
 {
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, revisited, elapsedStarted;
-    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof, phoneProof, permissionsProof, assistProof;
-    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted, phoneStarted, permissionsStarted, assistStarted;
+    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof, phoneProof, permissionsProof, setupProof, assistProof;
+    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted, phoneStarted, permissionsStarted, setupStarted, assistStarted;
 
     private void ShowRecordedStartup(string state)
     {
@@ -107,11 +107,12 @@ public partial class App
             if (options.ProvePhone && !RunPageProof(window.ProvePhoneAsync, ref phoneStarted, phoneProof, proof => phoneProof = proof)) return;
             if (options.Page == "permissions" && !window.PermissionsRead) return;
             if (options.ProvePermissions && !RunPageProof(window.ProvePermissionsAsync, ref permissionsStarted, permissionsProof, proof => permissionsProof = proof)) return;
+            if (options.ProveSetup && !RunPageProof(window.ProveSetupAsync, ref setupStarted, setupProof, proof => setupProof = proof)) return;
             if (options.AwaitStartup && supervisor is not { Startup: Startup.Ready or Startup.Failed }) return;
             if (PanelOptions.Prove && !RunPageProof(ProvePanelAsync, ref panelStarted, panelProof, proof => panelProof = proof)) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
-            var waiting = bounds is null || (options.Confirm is not null && popups == 0) || (options.AssistOpen && popups == 0) || !window.DetailReady;
+            var waiting = bounds is null || (options.Confirm is not null && popups == 0) || (options.AssistOpen && popups == 0) || !window.DetailReady || window.SetupFocusPending;
             if (waiting && DateTime.UtcNow - started < TimeSpan.FromSeconds(20)) return;
             reported = true;
             if (!options.QuitWhenJobRuns) smokeTimer.Stop();
@@ -158,6 +159,8 @@ public partial class App
                 ["assistProof"] = assistProof,
                 ["permissions"] = window.PermissionsShown(),
                 ["permissionsProof"] = permissionsProof,
+                ["setup"] = window.SetupShown(supervisor),
+                ["setupProof"] = setupProof,
                 ["queueNotes"] = window.QueueNotes(),
                 ["queueMeters"] = window.QueueMeters(),
                 ["queueHint"] = window.QueueHint(),

@@ -14,6 +14,7 @@ const TOKENS: &str = include_str!("../data/tokens.css");
 /// platform's palette and high contrast apply. Tone colors come from the token classes.
 const CHROME: &str = "
 .aq-tag { padding: 1px 7px; border-radius: 999px; background-color: alpha(currentColor, 0.1); }
+.aq-selection-bar { background-color: alpha(@accent_bg_color, 0.08); border-radius: 6px; padding: 6px 8px; }
 .aq-pane-head { padding: 18px 18px 0 18px; }
 .aq-pane-notice { padding: 8px 18px 0 18px; }
 .aq-pane-body { padding: 12px 18px 18px 18px; }

@@ -215,6 +215,16 @@ func TestWindowsSuperviseAdoptsADaemonRunningFromARenamedImage(t *testing.T) {
 			t.Fatalf("%s is build %q, %v; want %s", path, out, err, want)
 		}
 	}
+	// Setup does not stand in the way of the adoption below: the old daemon answers, so supervise adopts it, and `setup next` has nothing to say about its lock
+	// (ADR 0014). Were it not adoptable, the same holder (its image renamed, its parent alive here) would be a holder that is not ours.
+	windowsInstallHook(t, &daemonServes, func() bool { _, err := q.gate.QueueControl("build", nil); return err == nil })
+	if locks := windowsSetupLocks(directory, q.gate.State); len(locks) != 0 {
+		t.Fatalf("setup stands in the way of adopting a daemon that answers: %+v", locks)
+	}
+	windowsInstallHook(t, &daemonServes, func() bool { return false })
+	if locks := windowsSetupLocks(directory, q.gate.State); len(locks) != 1 || locks[0].refusal == nil {
+		t.Fatalf("the same holder with nothing answering gives %+v", locks)
+	}
 	q.exe = heavy // the new app's supervise runs the new image
 	s := q.supervise()
 	s.until(helperPhase(helperQueue, phaseAdopted), "adoption of the old daemon")
@@ -305,7 +315,8 @@ func TestWindowsSuperviseNeverLaunchesAPhoneServiceWhoseBuildChanged(t *testing.
 	winUntil(t, 20*time.Second, "the phone service launching", func() bool { return launches() == 1 })
 }
 
-// With no daemon the gate does not wait for one, and setup next says it is not available instead of "none".
+// With no daemon the gate does not wait for one, and setup next, run from a copy that is not in the installer's folder, asks
+// about that instead of saying "none".
 func TestWindowsUpdateGateWithNoDaemonAndSetupNext(t *testing.T) {
 	q := newWinQueue(t, false)
 	cmd := exec.Command(q.exe, "update-gate", "run", "--json")
@@ -323,9 +334,11 @@ func TestWindowsUpdateGateWithNoDaemonAndSetupNext(t *testing.T) {
 	next.Env = q.environment
 	var nextOut, nextErr bytes.Buffer
 	next.Stdout, next.Stderr = &nextOut, &nextErr
-	err := next.Run()
-	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 125 || nextOut.Len() != 0 || !strings.Contains(nextErr.String(), "not available on Windows") {
-		t.Fatalf("setup next on Windows: %v %q %q", err, nextOut.String(), nextErr.String())
+	if err := next.Run(); err != nil || nextErr.Len() != 0 {
+		t.Fatalf("setup next on Windows: %v %q", err, nextErr.String())
+	}
+	if !strings.HasPrefix(nextOut.String(), `{"schemaVersion":1,"action":"ask","reason":"Agent Queue is not where its installer puts it","issues":[{"id":"app-location"`) {
+		t.Fatalf("setup next from a copy outside the installer's folder: %q", nextOut.String())
 	}
 }
 
