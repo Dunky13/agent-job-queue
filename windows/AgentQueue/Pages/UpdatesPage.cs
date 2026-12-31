@@ -163,6 +163,6 @@ internal sealed partial class UpdatesPage : UserControl
         if (outcome.Length > 0 && outcome != lastAnnounced) Announce.Say(failure.Label, outcome, refusal: true);
         lastAnnounced = outcome;
         // The focus does not stay on a button that has just gone: the keyboard moves to the one that took its place.
-        if (!check.IsEnabled && FocusManager.GetFocusedElement(XamlRoot) is Button { Visibility: Visibility.Collapsed } && cancel.Visibility == Visibility.Visible) _ = cancel.Focus(FocusState.Programmatic);
+        if (XamlRoot is not null && cancel.Visibility == Visibility.Visible && FocusManager.GetFocusedElement(XamlRoot) is Button { Visibility: Visibility.Collapsed }) _ = cancel.Focus(FocusState.Programmatic);
     }
 }

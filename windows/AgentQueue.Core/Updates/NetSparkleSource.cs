@@ -93,6 +93,9 @@ public sealed class NetSparkleSource(UpdateBuild build, string folder, Func<Http
         }
         catch
         {
+            // The download is ended and let go of its temporary file before the file is removed (Windows refuses to delete one that is open).
+            downloader.CancelDownload();
+            await downloader.Finished.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false);
             UpdateFolder.Remove(path);
             throw;
         }
@@ -265,6 +268,10 @@ internal sealed class StrictAppCastHelper(int installed, string feedHost) : AppC
 internal sealed class FileDownloader(UpdateHttp http, long expected, IProgress<UpdateProgress> progress) : IUpdateDownloader, IDisposable
 {
     private CancellationTokenSource? cancelling;
+    private readonly TaskCompletionSource finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes when a download has ended, with its temporary file closed; completes at once for one that never started.</summary>
+    public Task Finished => cancelling is null ? Task.CompletedTask : finished.Task;
 
     public bool IsDownloading { get; private set; }
     public event DownloadFromPathToPathEvent? DownloadStarted;
@@ -306,6 +313,7 @@ internal sealed class FileDownloader(UpdateHttp http, long expected, IProgress<U
             IsDownloading = false;
         }
         if (failure is not null) TryDelete(part);
+        finished.TrySetResult();
         var cancelled = failure is OperationCanceledException;
         DownloadFileCompleted?.Invoke(this, new AsyncCompletedEventArgs(cancelled ? null : failure, cancelled, null));
     }
