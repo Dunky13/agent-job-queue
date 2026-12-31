@@ -36,7 +36,7 @@ internal sealed class QueueMonitor(IQueueBackend backend)
     /// <summary>True once a read has ended, in either a snapshot or an error; the launch check waits for it.</summary>
     public bool HasOutcome => Latest is not null || Error is not null;
 
-    private bool windowVisible;
+    private bool windowVisible, panelVisible;
 
     /// <summary>Whether the main window is showing; it sets how often the queue is read and lets the page stop its own timers while hidden.</summary>
     public bool WindowVisible
@@ -45,10 +45,20 @@ internal sealed class QueueMonitor(IQueueBackend backend)
         set
         {
             windowVisible = value;
-            timer.Interval = value ? VisibleInterval : HiddenInterval;
+            timer.Interval = windowVisible || panelVisible ? VisibleInterval : HiddenInterval;
             VisibilityChanged?.Invoke();
         }
     }
+
+    /// <summary>Whether the quick panel is open: it is read as often as for the window, by this same timer (the panel has none), and slows down again when it closes.</summary>
+    public bool PanelVisible
+    {
+        get => panelVisible;
+        set => timer.Interval = (panelVisible = value) || windowVisible ? VisibleInterval : HiddenInterval;
+    }
+
+    /// <summary>The time between reads now, which the launch check reads to see that a hidden panel does not make the queue be read faster.</summary>
+    public TimeSpan Interval => timer.Interval;
 
     public event Action? VisibilityChanged;
 

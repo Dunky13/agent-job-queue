@@ -71,6 +71,7 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
                 case "--quit-when-job-runs": quitWhenJobRuns = true; break;
                 case "--quit-grace-ms": quitGrace = int.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--open-tray-menu": openTrayMenu = true; break;
+                case Flyouts.PanelOptions.OpenFlag or Flyouts.PanelOptions.ProveFlag: break; // read apart, by PanelOptions
                 case "--culture": culture = Value(); break;
                 case "--window-width": windowWidth = int.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--open-job": openJob = int.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;

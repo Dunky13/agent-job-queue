@@ -102,6 +102,7 @@ internal sealed partial class SystemPage
         Check("the exact text is the report as Go prepared it, with its size", Plain(d.PromptText) == Plain(prepared.Prompt) && d.ExactHeading == AssistWords.Exact(AssistWords.Size(Encoding.UTF8.GetByteCount(prepared.Prompt), System.Globalization.CultureInfo.CurrentCulture)));
         Check("the command and the text are read-only, selectable and named for a screen reader", d.CommandAndTextAreReadOnly);
         Check("Send can be pressed and is the default, and there is no Stop", d.SendEnabled && d.SendIsDefault && !d.StopShown && d.ButtonNamed(AssistWords.Send) is not null && d.ButtonNamed(AssistWords.Close) is not null);
+        Check("Send has the accent fill before it is pressed", d.SendHasAccentFill);
         Check("there is no answer and no failure", assist.Result is null && d.FailureText.Length == 0 && d.RawText.Length == 0);
         Check("the wording is the Mac's, in this computer's (no sentence names the Mac)", !text.Any(t => t.Contains("This Mac", StringComparison.Ordinal) || t.Contains("the Mac", StringComparison.Ordinal)));
 
@@ -132,6 +133,8 @@ internal sealed partial class SystemPage
         await d.Until(() => assist.Phase == AssistPhase.Idle, "Stop to end the run");
         Check("Stop reached the harness", stand.HarnessStopped);
         Check("Stop leaves no answer, no failure and nothing decoded, and Send can be pressed again", assist.Result is null && d.FailureText.Length == 0 && d.RawText.Length == 0 && stand.Parses == 0 && d.SendEnabled && !d.StopShown && d.WaitingText.Length == 0);
+        // Found on a real PC: after Stop, Send came back without its accent fill.
+        Check("Send has the accent fill again after Stop", d.SendHasAccentFill);
         stand.HoldHarness = null;
 
         // ---- The answer --------------------------------------------------------------------------------------------------------------------

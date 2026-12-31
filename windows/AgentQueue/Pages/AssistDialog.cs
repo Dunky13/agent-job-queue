@@ -197,6 +197,9 @@ internal sealed partial class AssistDialog
             // Send is the main action until an answer shows; after that Return must not ask again, and it is not the way to anything else either.
             dialog.IsPrimaryButtonEnabled = phase == AssistPhase.Idle && prepared is not null;
             dialog.DefaultButton = answered ? ContentDialogButton.None : ContentDialogButton.Primary;
+            // The accent fill is Send's own until an answer shows. Left to the dialog's default-button state alone it is lost for good once Stop (which shares the row) has been
+            // pressed and has gone, so the style carries it too.
+            dialog.PrimaryButtonStyle = answered ? null : Ui.Style("AccentButtonStyle");
             dialog.SecondaryButtonText = phase == AssistPhase.Running ? AssistWords.Stop : "";
 
             // A failure is said once, as the outcome of what the person just did.

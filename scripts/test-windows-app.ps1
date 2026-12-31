@@ -532,6 +532,29 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       $journal = "$report.journal"
       $saved = 'said Instructions saved. Start a new agent session to load them.'
       $uiaScript = Join-Path $PSScriptRoot 'test-windows-app-uia.ps1'
+$VK.Down = 0x28; $VK.Up = 0x26; $VK.Tab = 0x09; $VK.Shift = 0x10
+# Real mouse input, and the contrast theme: the quick panel and the icon menu are captured in High Contrast too, which the script turns on for those cases and puts back.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class Flyouts {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+  // A click as the mouse makes it: the pointer moves there, the left button goes down and comes up.
+  public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); mouse_event(0x4, 0, 0, 0, UIntPtr.Zero); }
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct HIGHCONTRAST { public uint cbSize; public uint dwFlags; public string lpszDefaultScheme; }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SystemParametersInfoW")] private static extern bool SystemParametersInfo(uint action, uint param, ref HIGHCONTRAST value, uint flags);
+  // HCF_AVAILABLE (0x2) with or without HCF_HIGHCONTRASTON (0x1); SPIF_SENDCHANGE (0x2) tells every app, and nothing is written to the profile.
+  public static bool HighContrast(bool on) {
+    HIGHCONTRAST value = new HIGHCONTRAST();
+    value.cbSize = (uint)Marshal.SizeOf(typeof(HIGHCONTRAST));
+    value.dwFlags = on ? 0x3u : 0x2u;
+    value.lpszDefaultScheme = "High Contrast Black";
+    return SystemParametersInfo(0x43, value.cbSize, ref value, 0x2);
+  }
+}
+'@
       function Read-Journal { if (Test-Path $journal) { @(Get-Content $journal) } else { @() } }
       function Count-Journal([string]$Line) { @(Read-Journal | Where-Object { $_ -eq $Line }).Count }
       function Read-Controls { (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uiaScript -ProcessId $process.Id -Controls) | ConvertFrom-Json }
@@ -617,6 +640,20 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ($byName.ContainsKey($copyName) -eq ($phone.address -ne '')) "UI Automation's $copyName button is $($byName.ContainsKey($copyName)), the page shows the address '$($phone.address)'."
       Assert-That ($byName.ContainsKey('Show in Explorer') -eq ($phone.reveal -eq 'yes')) "UI Automation's Show in Explorer button is $($byName.ContainsKey('Show in Explorer')), the page shows it: $($phone.reveal)."
       Assert-That (-not $byName.ContainsKey('Show in Finder') -and -not $byName.ContainsKey('Share certificate')) 'the page offers the Mac''s Finder or share sheet.'
+    }
+    if ($Prove -eq 'panel') {
+      # The quick panel and the icon menu, proved in the process through their controls and UI Automation providers: what it did when it was hidden, how it was placed, what it
+      # shows, where the keyboard went, what the menu has. Escape and real clicks are proved below, from outside, with real input.
+      $proof = $result.panel
+      Assert-That ($null -ne $proof) 'the quick panel proof did not run.'
+      $checks = if ($proof.PSObject.Properties['Checks']) { @($proof.Checks.PSObject.Properties) } else { @() }
+      if ($proof.PSObject.Properties['Error'] -and $proof.Error) {
+        $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
+        throw "${Name}: the quick panel proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$($proof.Seen | ConvertTo-Json -Compress)"
+      }
+      Assert-That ($checks.Count -ge 35) "the quick panel proof ran $($checks.Count) checks, expected at least 35."
+      $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
+      if ($failed.Count -gt 0) { throw "${Name}: the quick panel failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)" }
     }
     if ($Prove -in 'assist-consent', 'assist-answer', 'assist') {
       # Ask agent over the report and the answer Go wrote: what the dialog shows in the process, and the controls a screen reader meets, read from outside it.
@@ -739,8 +776,27 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ($meters.Name -eq 'Pressure high · 1.2 GiB available · CPU 2.5/8 cores · Collecting rates. Using the most: Containers and VMs 4 GiB. Fixture resource controller') "the meters are named '$($meters.Name)'."
     }
     if ($TrayMenu) {
-      # The menu is open and modal: capture the whole screen, where it stands over the taskbar.
-      Wait-Until { [Menus]::FindWindowW('#32768', $null) -ne [IntPtr]::Zero } 15 "${Name}: the notification-area menu never opened"
+      # The quick panel or the icon menu is open (a WinUI flyout, drawn in the theme the window has): capture the whole screen, where it stands over the taskbar. The app says it
+      # is open and drawn in <report>.flyout, which this waits on.
+      $flyoutFile = New-Object FileWaiter "$report.flyout"
+      try {
+        $flyoutFile.Watch($process)
+        $said = $flyoutFile.WaitForLines(1, 30, "${Name}: the flyout never reported itself open")
+      } finally { $flyoutFile.Dispose() }
+      $flyout = ($said -join "`n") | ConvertFrom-Json
+      Assert-That ([bool]$flyout.open) "the $($flyout.kind) is not open."
+      if ($flyout.kind -eq 'panel') {
+        if ($StartupBar) { Assert-That ($flyout.startup -eq $StartupBar) "the quick panel's startup line says '$($flyout.startup)', expected '$StartupBar'." }
+        Assert-That ($null -ne $flyout.frame -and $flyout.frame.Width -gt 0 -and $flyout.frame.Height -gt 0) 'the quick panel has no window frame.'
+        $work = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        Assert-That ($flyout.frame.X -ge $work.X -and $flyout.frame.Y -ge $work.Y -and ($flyout.frame.X + $flyout.frame.Width) -le ($work.X + $work.Width) -and ($flyout.frame.Y + $flyout.frame.Height) -le ($work.Y + $work.Height)) "the quick panel $($flyout.frame | ConvertTo-Json -Compress) is not inside the work area $work."
+      } else {
+        $expected = @('Open Agent Queue|enabled', 'Settings…|enabled', '-', 'Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.|disabled', 'Quit Agent Queue|enabled')
+        $got = @($flyout.rows | ForEach-Object { if ($_ -eq '-') { '-' } else { $parts = $_ -split '\|'; "$($parts[0])|$($parts[2])" } })
+        Assert-That ((@($got | Select-Object -Last $expected.Count) -join "`n") -eq ($expected -join "`n")) "the menu's rows are $($flyout.rows -join ' / ')."
+        # While the helpers start or could not, their line is above the items, disabled, with Retry for a failure.
+        if ($StartupBar) { Assert-That ($got.Count -eq ($expected.Count + 3) -and $got[0] -eq "$StartupBar|disabled" -and $got[1] -eq 'Retry|enabled' -and $got[2] -eq '-') "the menu's startup rows are $($got[0..2] -join ' / ')." }
+      }
       Save-SettledScreen $Name
       return
     }
@@ -1084,7 +1140,127 @@ function Invoke-DoneKeyCase {
 }
 Invoke-DoneKeyCase
 
+# ---- The quick panel and the icon menu (WP10) ------------------------------------------------------------------------------------------------
+# Both are WinUI flyout windows. What the process can prove of itself it proves in its report (--prove-panel, above); what only the outside can see is done here with real
+# input: the keyboard reaching a real window and moving through it, Escape, and a real click on a menu item (the first click must choose it). The waits are on files and
+# the process; the bounded polls only read what UI Automation says once the app has said it is there.
+function Get-FlyoutWindow($Ui, [string]$Title) { return @($Ui.windows | Where-Object { $_.window -eq $Title }) | Select-Object -First 1 }
+
+function Wait-Focus([int]$ProcessId, [string]$Name, [string]$What) {
+  Wait-Until { (Read-Uia $ProcessId 'Flyout').focused.name -eq $Name } 20 "$What (the keyboard never reached '$Name')"
+}
+
+function Invoke-PanelKeysCase {
+  $name = 'panel-keys'
+  $report = Join-Path $Output "$name.json"
+  Remove-Item -ErrorAction SilentlyContinue $report, "$report.panel", "$report.flyout"
+  $waiters = @((New-Object FileWaiter $report), (New-Object FileWaiter "$report.panel"), (New-Object FileWaiter "$report.flyout"))
+  $reports, $journal, $described = $waiters
+  $process = $null
+  try {
+    $process = Start-Process -FilePath $exe -ArgumentList @('--status-fixture', $windowsShifted, '--smoke-report', $report, '--fixed-now', $windowsNow, '--culture', 'en-US', '--open-panel') -PassThru
+    foreach ($waiter in $waiters) { $waiter.Watch($process) }
+    [void]$reports.WaitForLines(1, 90, "${name}: the app's report")
+    $lines = $journal.WaitForLines(1, 30, "${name}: the panel opening")
+    if ($lines[0].Trim() -ne 'panel opened mouse') { throw "${name}: the first thing the panel did was '$($lines[0].Trim())'." }
+    $flyout = ($described.WaitForLines(1, 30, "${name}: the panel's description") -join "`n") | ConvertFrom-Json
+    $ui = Read-Uia $process.Id 'Flyout'
+    $panel = Get-FlyoutWindow $ui 'Agent Queue quick panel'
+    if ($null -eq $panel) { throw "${name}: UI Automation has no window named 'Agent Queue quick panel'; it sees: $(@($ui.windows | ForEach-Object { $_.window }) -join ', ')" }
+    if ([bool]$panel.offscreen) { throw "${name}: UI Automation says the open panel is off screen." }
+    # What a screen reader meets: the gear and Open by name, the running jobs and the counts as two lists of named items.
+    $controls = @($panel.items | ForEach-Object { "$($_.type)|$($_.name)" })
+    foreach ($expected in 'ControlType.Button|Settings', 'ControlType.Button|Open Agent Queue', 'ControlType.List|Running jobs', 'ControlType.List|Waiting and failed jobs') {
+      if ($controls -notcontains $expected) { throw "${name}: UI Automation does not see $expected in the panel; it sees: $($controls -join '; ')" }
+    }
+    $items = @($panel.items | Where-Object { $_.type -eq 'ControlType.ListItem' })
+    if ($items.Count -ne 3 -or $items[0].name -notlike 'Fixture validation*' -or $items[1].name -notlike 'QA session*' -or $items[2].name -ne '1 job waiting') { throw "${name}: the list items are '$(@($items | ForEach-Object { $_.name }) -join "' '")'." }
+    # The keyboard: the panel holds it from the moment it opens, on the first job, and arrows, Tab and Shift+Tab move it through the panel in the order it is drawn.
+    $handle = [IntPtr][int64]$panel.handle
+    if ([Chords]::GetForegroundWindow() -ne $handle) { throw "${name}: the panel is not the foreground window, so a key would not reach it." }
+    if ($ui.focused.name -ne $items[0].name) { throw "${name}: the keyboard is on '$($ui.focused.name)' when the panel opens, not on '$($items[0].name)'." }
+    [Chords]::Chord($VK.Down)
+    Wait-Focus $process.Id $items[1].name 'Down did not move to the second job'
+    [Chords]::Chord($VK.Tab)
+    Wait-Focus $process.Id '1 job waiting' 'Tab did not move from the jobs to the counts'
+    [Chords]::Chord($VK.Tab)
+    Wait-Focus $process.Id 'Open Agent Queue' 'Tab did not move from the counts to Open Agent Queue'
+    [Chords]::Chord($VK.Shift, $VK.Tab)
+    Wait-Focus $process.Id '1 job waiting' 'Shift+Tab did not move back to the counts'
+    # Escape closes it and gives the keyboard back to the window that had it.
+    [Chords]::Chord($VK.Escape)
+    $lines = $journal.WaitForLines(2, 30, "${name}: Escape closing the panel")
+    if ($lines[1].Trim() -ne 'panel closed Escape') { throw "${name}: after Escape the panel says '$($lines[1].Trim())'." }
+    if ($flyout.previous -ne 0 -and [Chords]::GetForegroundWindow() -ne [IntPtr][int64]$flyout.previous) { throw "${name}: the keyboard did not go back to the window that had it ($($flyout.previous)); it is in $([Chords]::GetForegroundWindow())." }
+    $after = Get-FlyoutWindow (Read-Uia $process.Id 'Flyout') 'Agent Queue quick panel'
+    if ($null -ne $after -and -not [bool]$after.offscreen) { throw "${name}: the panel is still on screen after Escape." }
+    Write-Host 'The panel took the keyboard, arrows and Tab moved through it, and Escape closed it and gave the keyboard back.'
+  } catch {
+    Save-Screen $name
+    throw
+  } finally {
+    foreach ($waiter in $waiters) { $waiter.Dispose() }
+    if ($null -ne $process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
+  }
+}
+Invoke-PanelKeysCase
+
+function Invoke-MenuKeysCase([string]$How) {
+  $name = "menu-$How"
+  $report = Join-Path $Output "$name.json"
+  $log = Join-Path $Output "$name-commands.log"
+  Remove-Item -ErrorAction SilentlyContinue $report, "$report.panel", "$report.flyout", $log
+  $waiters = @((New-Object FileWaiter $report), (New-Object FileWaiter "$report.panel"), (New-Object FileWaiter "$report.flyout"), (New-Object FileWaiter $log))
+  $reports, $journal, $described, $commands = $waiters
+  $process = $null
+  try {
+    $process = Start-Process -FilePath $exe -ArgumentList @('--status-fixture', $windowsShifted, '--smoke-report', $report, '--fixed-now', $windowsNow, '--culture', 'en-US', '--command-log', $log, '--open-tray-menu') -PassThru
+    foreach ($waiter in $waiters) { $waiter.Watch($process) }
+    [void]$reports.WaitForLines(1, 90, "${name}: the app's report")
+    $lines = $journal.WaitForLines(1, 30, "${name}: the menu opening")
+    if ($lines[0].Trim() -ne 'menu opened') { throw "${name}: the first thing the menu did was '$($lines[0].Trim())'." }
+    [void]$described.WaitForLines(1, 30, "${name}: the menu's description")
+    $ui = Read-Uia $process.Id 'Flyout'
+    $rows = @($ui.windows | ForEach-Object { $_.items } | Where-Object { $_.type -eq 'ControlType.MenuItem' })
+    $quit = 'Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.'
+    $want = @('Open Agent Queue|True', 'Settings…|True', "$quit|False", 'Quit Agent Queue|True')
+    $got = @($rows | ForEach-Object { "$($_.name)|$($_.enabled)" })
+    if (($got -join "`n") -ne ($want -join "`n")) { throw "${name}: UI Automation reads the menu as '$($got -join "' '")', expected '$($want -join "' '")'." }
+    if ($How -eq 'escape') {
+      # A real Escape closes it, as it closes a native menu, and leaves nothing chosen.
+      [Chords]::Chord($VK.Escape)
+      $lines = $journal.WaitForLines(2, 30, "${name}: Escape closing the menu")
+      if ($lines[1].Trim() -ne 'menu closed dismissed') { throw "${name}: after Escape the menu says '$($lines[1].Trim())'." }
+      if ($commands.Exists -and @($commands.Lines()).Count -gt 0) { throw "${name}: Escape ran a command: $(@($commands.Lines()) -join ', ')." }
+      Write-Host 'Escape closed the menu and chose nothing.'
+    } else {
+      # A real click on Settings… with the pointer, the first click the menu gets: it must choose, as a native menu's first click does.
+      $settings = $rows | Where-Object { $_.name -eq 'Settings…' } | Select-Object -First 1
+      [Flyouts]::Click([int]($settings.x + ($settings.width / 2)), [int]($settings.y + ($settings.height / 2)))
+      $lines = $journal.WaitForLines(2, 30, "${name}: the click choosing Settings")
+      if ($lines[1].Trim() -ne 'menu closed chose Settings') { throw "${name}: after the click the menu says '$($lines[1].Trim())'." }
+      $ran = $commands.WaitForLines(1, 30, "${name}: Settings running")
+      if ($ran[0].Trim() -ne 'settings') { throw "${name}: the click ran '$($ran[0].Trim())', expected 'settings'." }
+      Write-Host 'The first click on Settings… chose it.'
+    }
+  } catch {
+    Save-Screen $name
+    throw
+  } finally {
+    foreach ($waiter in $waiters) { $waiter.Dispose() }
+    if ($null -ne $process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
+  }
+}
+Invoke-MenuKeysCase 'escape'
+Invoke-MenuKeysCase 'click'
+# The proof in the process: a hidden panel does no work, how it is placed, what it shows, the keyboard's way through it, the menu's rows and when it closes.
+Invoke-Case 'panel-proof' @('--prove-panel') $false $false '' $false $false 'panel' $windowsShifted $windowsNow 4 4
+
 foreach ($theme in 'light', 'dark') {
+  # The quick panel as a click on the icon opens it, the icon's menu as a right click does, and the panel while the helpers could not start (the menu's startup line, with Retry).
+  Invoke-Case "panel-$theme" @('--theme', $theme, '--open-panel') $false $false '' $false $true '' $windowsShifted $windowsNow 4 4
+  Invoke-Case "panel-menu-$theme" @('--theme', $theme, '--open-tray-menu') $false $false '' $false $true '' $windowsShifted $windowsNow 4 4
+  Invoke-Case "panel-startup-failed-$theme" @('--theme', $theme, '--startup-fixture', 'failed', '--open-panel') $false $false 'The helpers on disk are build 8 but this app is build 7. Quit and reopen Agent Queue so the update can finish.' $true $true
   Invoke-Case "queue-$theme" @('--theme', $theme, '--revisit') $false $true
   Invoke-Case "start-now-$theme" @('--theme', $theme, '--confirm', 'start') $true
   # The running job's detail beside the page, with its output: the Mac's inspector.
@@ -1166,4 +1342,14 @@ foreach ($theme in 'light', 'dark') {
   # The notification-area menu, open: the startup line, Retry, the quit explanation and Quit.
   Invoke-Case "tray-menu-failed-$theme" @('--theme', $theme, '--startup-fixture', 'failed', '--open-tray-menu') $false $false 'The helpers on disk are build 8 but this app is build 7. Quit and reopen Agent Queue so the update can finish.' $true $true
 }
+# The panel and the menu in High Contrast, which is turned on for these two captures and put back whatever happens. The contrast theme draws them in the system's own colors
+# (the panel is a solid window there, not Acrylic).
+if (-not [Flyouts]::HighContrast($true)) { throw 'Windows refused the High Contrast theme, so the panel and the menu cannot be captured in it.' }
+try {
+  Invoke-Case 'panel-high-contrast' @('--open-panel') $false $false '' $false $true '' $windowsShifted $windowsNow 4 4
+  Invoke-Case 'panel-menu-high-contrast' @('--open-tray-menu') $false $false '' $false $true '' $windowsShifted $windowsNow 4 4
+} finally {
+  [void][Flyouts]::HighContrast($false)
+}
+
 Write-Host "Launch checks passed; evidence in $Output."

@@ -24,7 +24,7 @@ namespace AgentQueue.Pages;
 /// trailing buttons and a context menu, as ADR 0008 requires, with the Mac's labels. Above the lists are the queue's
 /// controls (the parallel limit, the scheduling mode and Drain) and below them the last change, as on the Mac.
 /// </summary>
-internal sealed class QueuePage : UserControl
+internal sealed partial class QueuePage : UserControl
 {
     private const int WaitingPreview = 5;
     // The Mac's inspector column, and the page width below which the detail replaces the page, as the spec's narrow rule says.
@@ -819,34 +819,7 @@ internal sealed class QueuePage : UserControl
     }
 
     // The Mac's confirmation names the job it is about: its title, project and branch, and "Job #102 · Waiting".
-    private ContentDialog Dialog(Confirm confirm, bool destructive, Job? job)
-    {
-        var content = Ui.Column(Ui.Space(2));
-        if (job is not null)
-        {
-            content.Children.Add(Ui.Text(job.Title, "BodyStrongTextBlockStyle"));
-            var where = string.Join(" / ", new[] { job.Project, job.Branch }.Where(t => t.Length > 0));
-            if (where.Length > 0) content.Children.Add(Ui.Secondary(where, caption: false));
-            content.Children.Add(Ui.Text($"Job #{job.Id} · {job.StatusWord}", tone: Ui.ToneStyle(job.Tone)));
-        }
-        content.Children.Add(Ui.Text(confirm.Body));
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Title = confirm.Title,
-            Content = content,
-            PrimaryButtonText = confirm.Action,
-            CloseButtonText = confirm.Decline,
-            // A destructive button is never the default; Escape and Enter both keep the job.
-            DefaultButton = ContentDialogButton.Close,
-        };
-        if (destructive)
-        {
-            dialog.PrimaryButtonStyle = Ui.Style("AqDestructiveButtonStyle");
-            Ui.MakeDestructive(dialog);
-        }
-        return dialog;
-    }
+    private ContentDialog Dialog(Confirm confirm, bool destructive, Job? job) => ConfirmDialog.Create(XamlRoot, confirm, destructive, job);
 
     private async Task<bool> ConfirmAsync(Confirm confirm, bool destructive, Job? job)
     {

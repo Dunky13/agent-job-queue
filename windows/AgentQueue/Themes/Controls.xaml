@@ -107,4 +107,13 @@
     <Setter Property="BorderBrush" Value="{ThemeResource DividerStrokeColorDefaultBrush}" />
     <Setter Property="BorderThickness" Value="0,1,0,0" />
   </Style>
+  <!-- The quick panel and the icon menu's host: the outline of a flyout. Acrylic draws behind it on Windows 11; Windows 10 and the contrast themes get the page's own color. -->
+  <Style x:Key="AqPanelStyle" TargetType="Border">
+    <Setter Property="BorderBrush" Value="{ThemeResource SurfaceStrokeColorFlyoutBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource AqRadiusM}" />
+  </Style>
+  <Style x:Key="AqPanelSolidStyle" TargetType="Border" BasedOn="{StaticResource AqPanelStyle}">
+    <Setter Property="Background" Value="{ThemeResource ApplicationPageBackgroundThemeBrush}" />
+  </Style>
 </ResourceDictionary>

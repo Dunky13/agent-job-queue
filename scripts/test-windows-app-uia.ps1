@@ -1,7 +1,7 @@
 # Reads the running app's Queue page the way a screen reader does, through UI Automation, and prints what it
 # finds as JSON: each List with its name and the ListItems inside it, with their names and their place in the set.
 # Run with Windows PowerShell (powershell.exe), whose .NET Framework ships the UI Automation client.
-param([Parameter(Mandatory)][int]$ProcessId, [switch]$Meters, [switch]$Controls, [switch]$Dialog, [switch]$Selected, [switch]$Accelerators, [string]$Focus = '')
+param([Parameter(Mandatory)][int]$ProcessId, [switch]$Meters, [switch]$Controls, [switch]$Dialog, [switch]$Selected, [switch]$Accelerators, [string]$Focus = '', [switch]$Flyout)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $automation = [System.Windows.Automation.AutomationElement]
@@ -40,6 +40,24 @@ public static class DialogWaiter {
   $ok = $box.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)))
   $ok.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
   ConvertTo-Json -Compress -InputObject ([pscustomobject]@{ title = $caption; text = (@($text) -join "`n") })
+  exit 0
+}
+if ($Flyout) {
+  # The app's flyouts as a screen reader meets them: every top-level window of the process other than the main window (the quick panel, the icon menu's host and the
+  # popup its menu is drawn in), each with the controls in its control view (name, type, whether it can be used, whether it holds the keyboard, where it is), and the element
+  # that holds the keyboard on the desktop.
+  $own = New-Object System.Windows.Automation.PropertyCondition($automation::ProcessIdProperty, $ProcessId)
+  $tops = foreach ($top in $automation::RootElement.FindAll('Children', $own)) {
+    if ($top.Current.Name -eq 'Agent Queue') { continue }
+    $items = foreach ($element in $top.FindAll('Descendants', [System.Windows.Automation.Automation]::ControlViewCondition)) {
+      $box = $element.Current.BoundingRectangle
+      [pscustomobject]@{ name = $element.Current.Name; type = $element.Current.ControlType.ProgrammaticName; enabled = $element.Current.IsEnabled; focused = $element.Current.HasKeyboardFocus; x = [int]$box.X; y = [int]$box.Y; width = [int]$box.Width; height = [int]$box.Height }
+    }
+    $frame = $top.Current.BoundingRectangle
+    [pscustomobject]@{ window = $top.Current.Name; handle = $top.Current.NativeWindowHandle; offscreen = $top.Current.IsOffscreen; x = [int]$frame.X; y = [int]$frame.Y; width = [int]$frame.Width; height = [int]$frame.Height; items = @($items) }
+  }
+  $focused = $automation::FocusedElement
+  ConvertTo-Json -Depth 6 -Compress -InputObject ([pscustomobject]@{ windows = @($tops); focused = [pscustomobject]@{ name = $focused.Current.Name; type = $focused.Current.ControlType.ProgrammaticName; processId = $focused.Current.ProcessId } })
   exit 0
 }
 $window = $automation::FromHandle((Get-Process -Id $ProcessId).MainWindowHandle)

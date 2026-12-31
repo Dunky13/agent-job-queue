@@ -448,7 +448,7 @@ internal sealed class JobRowView : UserControl
         QueuePage.ReasonFor(button, state);
     }
 
-    private static string Glyph(JobIcon icon) => icon switch
+    internal static string Glyph(JobIcon icon) => icon switch
     {
         JobIcon.Running => "\uE768",
         JobIcon.Paused => "\uE769",
