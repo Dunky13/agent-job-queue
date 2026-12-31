@@ -97,6 +97,24 @@ public static class Frames {
       return bytes;
     } finally { bitmap.UnlockBits(data); }
   }
+  // The share of the most common colour inside a rectangle of the bitmap (clipped to it); 1 when nothing of it is inside, so a part that is not there is never drawn.
+  public static double DominantShareIn(Bitmap bitmap, int x, int y, int width, int height) {
+    var left = Math.Max(0, x); var top = Math.Max(0, y);
+    var right = Math.Min(bitmap.Width, x + width); var bottom = Math.Min(bitmap.Height, y + height);
+    if (right <= left || bottom <= top) return 1.0;
+    var bytes = Pixels(bitmap);
+    var stride = bytes.Length / bitmap.Height;
+    var keys = new int[(right - left) * (bottom - top)];
+    var n = 0;
+    for (var row = top; row < bottom; row++)
+      for (var column = left; column < right; column++) { var i = row * stride + column * 4; keys[n++] = bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16); }
+    Array.Sort(keys);
+    var best = 0;
+    for (int start = 0, i = 1; i <= keys.Length; i++) {
+      if (i == keys.Length || keys[i] != keys[start]) { if (i - start > best) best = i - start; start = i; }
+    }
+    return (double)best / keys.Length;
+  }
   public static double DominantShare(Bitmap bitmap) {
     var bytes = Pixels(bitmap);
     var keys = new int[bytes.Length / 4];
@@ -139,13 +157,27 @@ function Save-Screen([string]$Name) {
 # without the show animation in this mode, so the fade does not happen at all. A frame equal to another case's saved frame is not settled
 # either. Whatever the window is still doing is watched, not waited for by a fixed time; it fails, naming the case, when it never settles.
 $MaxDominantShare = 0.9
+# A page that is mostly one colour by design (the all-good setup page) proves it is drawn another way: the parts the report says are on screen, each with real bounds,
+# are not one colour inside them (text and a button's edge are drawn there; a blank window is one colour everywhere). No part may be more than this much one colour.
+$MaxPartShare = 0.98
 $savedFrames = @{}
-function Test-Settled([double]$Share, [string]$Hash, [string]$Previous, [hashtable]$Saved) {
-  return $Share -le $MaxDominantShare -and $Hash -eq $Previous -and -not $Saved.ContainsKey($Hash)
+function Test-Settled([double]$Share, [string]$Hash, [string]$Previous, [hashtable]$Saved, [bool]$PartsDrawn = $false) {
+  return ($Share -le $MaxDominantShare -or $PartsDrawn) -and $Hash -eq $Previous -and -not $Saved.ContainsKey($Hash)
+}
+
+# Whether every part is drawn inside the bitmap: there are parts, each has a real size, and none is one colour. A bitmap with no parts proves nothing.
+function Test-PartsDrawn($Bitmap, $Parts) {
+  $list = @($Parts)
+  if ($list.Count -eq 0) { return $false }
+  foreach ($part in $list) {
+    if ($part.width -le 0 -or $part.height -le 0) { return $false }
+    if ([Frames]::DominantShareIn($Bitmap, $part.x, $part.y, $part.width, $part.height) -gt $MaxPartShare) { return $false }
+  }
+  return $true
 }
 
 # Polls frames from $Grab (which returns a bitmap the caller disposes) until one has settled, saves it, and says how many it took.
-function Save-Settled([string]$Name, [scriptblock]$Grab) {
+function Save-Settled([string]$Name, [scriptblock]$Grab, $Parts = @()) {
   $deadline = (Get-Date).AddSeconds(30)
   $previous = $null
   $share = 1.0
@@ -158,7 +190,8 @@ function Save-Settled([string]$Name, [scriptblock]$Grab) {
         $hash = [BitConverter]::ToString($sha.ComputeHash([Frames]::Pixels($bitmap)))
         $share = [Frames]::DominantShare($bitmap)
         $frames++
-        if (Test-Settled $share $hash $previous $savedFrames) {
+        $partsDrawn = Test-PartsDrawn $bitmap $Parts
+        if (Test-Settled $share $hash $previous $savedFrames $partsDrawn) {
           $savedFrames[$hash] = $Name
           $bitmap.Save((Join-Path $Output "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
           Write-Host ('{0}: saved after {1} frames, dominant colour {2:P1}' -f $Name, $frames, $share)
@@ -167,7 +200,8 @@ function Save-Settled([string]$Name, [scriptblock]$Grab) {
         if ((Get-Date) -gt $deadline) {
           # Named apart from the whole-screen frame the failure handler saves.
           $bitmap.Save((Join-Path $Output "$Name-unsettled.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-          $why = if ($share -gt $MaxDominantShare) { "one colour covers {0:P1} of it (at most {1:P0} is a page)" -f $share, $MaxDominantShare }
+          $why = if (@($Parts).Count -gt 0 -and -not $partsDrawn) { "a part the page reports is not drawn (one colour covers more than {0:P0} of it): $((@($Parts) | ForEach-Object { $_.name }) -join ', ')" -f $MaxPartShare }
+                 elseif ($share -gt $MaxDominantShare) { "one colour covers {0:P1} of it (at most {1:P0} is a page)" -f $share, $MaxDominantShare }
                  elseif ($savedFrames.ContainsKey($hash)) { "it is pixel for pixel the frame saved for '$($savedFrames[$hash])'" }
                  else { 'it was still changing' }
           throw "${Name}: the capture never settled into a drawn page within 30 seconds: $why."
@@ -180,7 +214,7 @@ function Save-Settled([string]$Name, [scriptblock]$Grab) {
 }
 
 # The app's window, its bounds read again on every poll.
-function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process) {
+function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process, $Parts = @()) {
   Save-Settled $Name {
     $rect = New-Object Native+RECT
     $status = [Native]::DwmGetWindowAttribute($Process.MainWindowHandle, 9, [ref]$rect, [System.Runtime.InteropServices.Marshal]::SizeOf($rect))
@@ -192,7 +226,7 @@ function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process)
     $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
     try { $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size) } finally { $graphics.Dispose() }
     return $bitmap
-  }
+  } $Parts
 }
 
 # The whole primary screen, where an open notification-area menu stands over the taskbar.
@@ -222,7 +256,25 @@ try {
   if (Test-Settled $drawn 'a' 'b' @{}) { throw 'a frame that is still changing settles.' }
   if (Test-Settled $drawn 'a' 'a' @{ 'a' = 'another case' }) { throw 'a copy of another case''s frame settles.' }
   if (-not (Test-Settled $drawn 'a' 'a' @{})) { throw 'a drawn frame that stopped changing does not settle.' }
-  Write-Host 'frame check self-test: blank, still-changing and duplicate frames do not settle, a drawn unchanged one does.'
+  # A sparse page: nearly all one colour, but the parts it reports are drawn. The proof must pass it, and must fail a blank one, parts that are not there, and parts with no size.
+  $sparse = New-Object System.Drawing.Bitmap 200, 100
+  $empty = New-Object System.Drawing.Bitmap 200, 100
+  try {
+    foreach ($bitmap in $sparse, $empty) { $graphics = [System.Drawing.Graphics]::FromImage($bitmap); try { $graphics.Clear([System.Drawing.Color]::Black) } finally { $graphics.Dispose() } }
+    $graphics = [System.Drawing.Graphics]::FromImage($sparse)
+    try { $graphics.FillRectangle([System.Drawing.Brushes]::White, 24, 24, 10, 4) } finally { $graphics.Dispose() }
+    $part = [pscustomobject]@{ name = 'headline'; x = 20; y = 20; width = 40; height = 20 }
+    if ([Frames]::DominantShare($sparse) -le $MaxDominantShare) { throw 'the sparse frame is not sparse enough to need the parts.' }
+    if (-not (Test-PartsDrawn $sparse @($part))) { throw 'a sparse page whose parts are drawn is refused.' }
+    if (-not (Test-Settled ([Frames]::DominantShare($sparse)) 'a' 'a' @{} $true)) { throw 'a sparse page with its parts drawn does not settle.' }
+    if (Test-PartsDrawn $empty @($part)) { throw 'a blank window passes the parts check.' }
+    if (Test-Settled ([Frames]::DominantShare($empty)) 'a' 'a' @{} (Test-PartsDrawn $empty @($part))) { throw 'a blank window settles through the parts check.' }
+    if (Test-PartsDrawn $sparse @()) { throw 'a page with no reported parts passes the parts check.' }
+    if (Test-PartsDrawn $sparse @($part, [pscustomobject]@{ name = 'note'; x = 100; y = 60; width = 40; height = 20 })) { throw 'a part that is one colour passes the parts check.' }
+    if (Test-PartsDrawn $sparse @([pscustomobject]@{ name = 'outside'; x = 500; y = 500; width = 40; height = 20 })) { throw 'a part outside the window passes the parts check.' }
+    if (Test-PartsDrawn $sparse @([pscustomobject]@{ name = 'flat'; x = 20; y = 20; width = 0; height = 20 })) { throw 'a part with no width passes the parts check.' }
+  } finally { $sparse.Dispose(); $empty.Dispose() }
+  Write-Host 'frame check self-test: blank, still-changing and duplicate frames do not settle, a drawn unchanged one does; a sparse page settles only through parts that are drawn.'
 } finally { $probe.Dispose() }
 
 # $Prove is the page proof the case asserts: 'system' (the System page's), 'scheduling', 'general' and 'agents' (theirs, with a UI Automation read of the controls), 'agent-rows' (the Agents page over the answer in $AgentsFile: its rows and switches read in the process and from outside it), 'agents-unavailable' (its first read failing with the injected sentence in $AgentsFile), 'agents-input' and 'agents-input-refused' (the same page driven by real key presses, read from the journal the app writes), 'meters' (the Queue page's meters and notes), 'hint' (its advice hint) or 'login' (a recorded sign-in state, which $Login describes: the switch, whether it can be used, whether Startup apps is offered and the sentence). $FixturePath and $Now

@@ -171,12 +171,29 @@ internal sealed partial class SetupView
         }
     }
 
+    // Where a part of the page is in the window, in the pixels of a capture of it: the launch check looks inside these for a drawn page, which a sparse all-good page
+    // needs, because one colour covers most of it. A part that is not on screen has no region.
+    private object[] Regions()
+    {
+        var scale = XamlRoot.RasterizationScale;
+        object? Region(string name, FrameworkElement part)
+        {
+            if (part.Visibility != Visibility.Visible || part.ActualWidth <= 0 || part.ActualHeight <= 0) return null;
+            var box = part.TransformToVisual(XamlRoot.Content).TransformBounds(new Windows.Foundation.Rect(0, 0, part.ActualWidth, part.ActualHeight));
+            return new { name, x = (int)Math.Round(box.X * scale), y = (int)Math.Round(box.Y * scale), width = (int)Math.Round(box.Width * scale), height = (int)Math.Round(box.Height * scale) };
+        }
+        var parts = new List<(string, FrameworkElement)> { ("headline", headline), ("note", note) };
+        parts.AddRange(AllButtons(this).Select(b => (AutomationProperties.GetName(b), (FrameworkElement)b)));
+        return [.. parts.Select(p => Region(p.Item1, p.Item2)).OfType<object>()];
+    }
+
     /// <summary>What the page shows, for the report.</summary>
     internal Dictionary<string, object?> Shown()
     {
         UpdateLayout();
         return new()
         {
+            ["regions"] = Regions(),
             ["headline"] = headline.Text,
             ["note"] = note.Visibility == Visibility.Visible ? note.Text : "",
             ["kind"] = state.Kind.ToString(),
