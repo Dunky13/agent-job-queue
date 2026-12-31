@@ -6,6 +6,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [App library target](app-library-target.md)
 - [Apple notarization handoff](apple-notarization.md)
 - [Approved repair has one owner](approved-repair-owner.md)
+- [Assist prompt names no platform](assist-prompt-platform-neutral.md)
 - [Backend test speed handoff](backend-test-speed.md)
 - [Bundle-owned background services](bundle-owned-services.md)
 - [Caller exits 125 on a socket that is still being published](caller-unsafe-socket.md)

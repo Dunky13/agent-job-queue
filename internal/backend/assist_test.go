@@ -137,8 +137,8 @@ func TestAssistReportTextState(t *testing.T) {
 			t.Errorf("text report lacks %q:\n%s", want, out.String())
 		}
 	}
-	if strings.Contains(out.String(), "Mac: 0 cores") {
-		t.Errorf("an unavailable controller reads as a zero-core Mac:\n%s", out.String())
+	if strings.Contains(out.String(), "Machine: 0 cores") {
+		t.Errorf("an unavailable controller reads as a zero-core machine:\n%s", out.String())
 	}
 }
 
