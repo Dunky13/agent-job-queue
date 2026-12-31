@@ -21,12 +21,14 @@ public sealed partial class MainWindow : Window
     private PhonePage? phonePage;
     private PermissionsPage? permissionsPage;
     private readonly LoginItem login;
+    private readonly AssistSession assist;
 
     internal MainWindow(QueueMonitor monitor, StartupOptions options, LoginItem login)
     {
         this.monitor = monitor;
         this.options = options;
         this.login = login;
+        assist = new AssistSession(monitor.Backend.Assist);
         InitializeComponent();
 #if TEST_HOOKS
         // The launch check captures the window: it appears without the show animation (the normal build keeps it).
@@ -180,6 +182,12 @@ public sealed partial class MainWindow : Window
 
     internal bool SystemListening => systemPage?.IsListening ?? false;
 
+    /// <summary>Ends a running Ask agent harness and removes its private directory; the app calls it first when it quits.</summary>
+    internal Task QuitAssistAsync() => assist.QuitAsync();
+
+    /// <summary>Whether the Ask agent dialog the launch asked for is open and has what it shows (the report, or the answer when the launch sends).</summary>
+    internal bool AssistReady => !options.AssistOpen || (systemPage?.Assistance is { Settled: true } dialog && (!options.AssistSend || dialog.Answered));
+
     internal bool SchedulingListening => schedulingPage?.IsListening ?? false;
 
     /// <summary>What the Phone access page does once Go has recorded a change: tells the helper supervisor to start or stop the service. The app sets it; a recorded run sets nothing.</summary>
@@ -208,6 +216,10 @@ public sealed partial class MainWindow : Window
     internal Task<PageProof>? ProveAgentsAsync() => agentsPage?.ProveAsync();
 
     internal Dictionary<string, string>? AgentsShown() => agentsPage?.Shown();
+
+    internal Task<PageProof>? ProveAssistAsync() => systemPage?.ProveAssistAsync();
+
+    internal Dictionary<string, string>? AssistShown() => systemPage?.Assistance?.Shown();
 
     internal Task<PageProof>? ProvePhoneAsync() => phonePage?.ProveAsync();
 
@@ -346,7 +358,7 @@ public sealed partial class MainWindow : Window
             // The placeholder a page replaced, for a capture of the page as it was (the launch check's "before").
             _ when options.DebugPlaceholder && id == options.Page => PageScaffold.Placeholder(page),
             "queue" => queuePage ??= NewQueuePage(),
-            "system" => systemPage ??= new SystemPage(monitor, () => ShowPage("scheduling")),
+            "system" => systemPage ??= new SystemPage(monitor, () => ShowPage("scheduling"), assist, options.AssistOpen, options.AssistSend),
             "scheduling" => schedulingPage ??= new SchedulingPage(monitor),
             "general" => generalPage ??= new GeneralPage(login, monitor.Backend.Desktop),
             "agents" => agentsPage ??= new AgentsPage(monitor.Backend),

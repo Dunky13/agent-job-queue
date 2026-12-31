@@ -70,41 +70,87 @@ public sealed class ProcessRunner : IProcessRunner
 
     public async Task<ProcessResult> RunAsync(string executable, IReadOnlyList<string> arguments, string? input, TimeSpan timeout, CancellationToken cancellation)
     {
-        using var process = new Process { StartInfo = StartInfo(executable, arguments) };
+        var process = new Process { StartInfo = StartInfo(executable, arguments) };
+        var abandoned = false;
         try
         {
-            process.Start();
-        }
-        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            throw new ClientException($"Could not start {Path.GetFileName(executable)}: {error.Message}");
-        }
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            deadline.CancelAfter(timeout);
+            ClientException TimedOut() => new("The queue did not respond within " + (int)timeout.TotalSeconds + " seconds. Jobs continue independently. Refresh to check whether the change was applied.");
+            try
+            {
+                // The app's launch lock is waited for under this call's own deadline and never on its thread (this may be the window's), and the start itself runs on the thread pool: a
+                // launch that a scanner holds, or that never returns, is this call's deadline and not a frozen window.
+                await ProcessLaunch.Gate.WaitAsync(deadline.Token).ConfigureAwait(false);
+                var start = Task.Run(() =>
+                {
+                    try
+                    {
+                        process.Start();
+                    }
+                    finally
+                    {
+                        ProcessLaunch.Gate.Release();
+                    }
+                }, CancellationToken.None);
+                try
+                {
+                    await start.WaitAsync(deadline.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // The start is still on its thread: whatever it makes is ended and let go of when it returns.
+                    abandoned = true;
+                    _ = start.ContinueWith(Abandon, process, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    throw;
+                }
+            }
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+            {
+                throw TimedOut();
+            }
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                throw new ClientException($"Could not start {Path.GetFileName(executable)}: {error.Message}");
+            }
 
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        deadline.CancelAfter(timeout);
-        var output = new BoundedOutput(MaxOutputBytes, () => Stop(process));
-        var reads = new[] { output.PumpAsync(process.StandardOutput, stderr: false), output.PumpAsync(process.StandardError, stderr: true) };
-        try
-        {
-            if (input is not null) await process.StandardInput.WriteAsync(input.AsMemory(), deadline.Token).ConfigureAwait(false);
-            process.StandardInput.Close();
-            await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
-            // A descendant that inherited a pipe can hold it open after the child exits, so the drain has the deadline too.
-            await Task.WhenAll(reads).WaitAsync(deadline.Token).ConfigureAwait(false);
+            var output = new BoundedOutput(MaxOutputBytes, () => Stop(process));
+            var reads = new[] { output.PumpAsync(process.StandardOutput, stderr: false), output.PumpAsync(process.StandardError, stderr: true) };
+            try
+            {
+                if (input is not null) await process.StandardInput.WriteAsync(input.AsMemory(), deadline.Token).ConfigureAwait(false);
+                process.StandardInput.Close();
+                await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
+                // A descendant that inherited a pipe can hold it open after the child exits, so the drain has the deadline too.
+                await Task.WhenAll(reads).WaitAsync(deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+            {
+                Stop(process);
+                throw TimedOut();
+            }
+            catch (OperationCanceledException)
+            {
+                Stop(process);
+                throw;
+            }
+            if (output.Overflowed) throw new ClientException("The queue response exceeds the 2 MB display limit.");
+            // A success is parsed, so only stdout counts; a failure shows everything the child said.
+            return new ProcessResult(process.ExitCode, process.ExitCode == 0 ? output.Stdout : output.Combined);
         }
-        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+        finally
         {
-            Stop(process);
-            throw new ClientException("The queue did not respond within " + (int)timeout.TotalSeconds + " seconds. Jobs continue independently. Refresh to check whether the change was applied.");
+            if (!abandoned) process.Dispose();
         }
-        catch (OperationCanceledException)
-        {
-            Stop(process);
-            throw;
-        }
-        if (output.Overflowed) throw new ClientException("The queue response exceeds the 2 MB display limit.");
-        // A success is parsed, so only stdout counts; a failure shows everything the child said.
-        return new ProcessResult(process.ExitCode, process.ExitCode == 0 ? output.Stdout : output.Combined);
+    }
+
+    // What a start that this call gave up on made, once it returns: ended, and let go of.
+    private static void Abandon(Task start, object? state)
+    {
+        var process = (Process)state!;
+        _ = start.Exception;
+        if (start.IsCompletedSuccessfully) Stop(process);
+        process.Dispose();
     }
 
     private static void Stop(Process process)

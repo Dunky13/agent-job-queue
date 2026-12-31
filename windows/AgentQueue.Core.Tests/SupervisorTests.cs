@@ -6,6 +6,7 @@ using AgentQueue.Core.Supervision;
 
 namespace AgentQueue.Core.Tests;
 
+[Collection(LaunchGateTests.Collection)]
 public sealed class SupervisorTests
 {
     private sealed class FakeSession : ISuperviseSession
@@ -617,5 +618,55 @@ public sealed class SupervisorTests
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    // ---- The launch gate ---------------------------------------------------------------------------------------------------------------
+
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
+
+    [Fact]
+    public async Task AnAttemptWaitingForAnotherLaunchHoldsNothingTheWindowNeedsAndAStopEndsIt()
+    {
+        var gate = new SemaphoreSlim(1, 1);
+        await gate.WaitAsync();
+        var launcher = new FakeLauncher();
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new BuildRunner("7\n"), launchGate: gate);
+        var starting = supervisor.StartAsync();
+        // Everything the window's thread takes the supervisor's lock for comes back whatever the launch is waiting for: each is read on another thread under a bound, so a call that
+        // hangs fails the test and does not hang it.
+        await Task.Run(() =>
+        {
+            _ = supervisor.Helpers;
+            _ = supervisor.Lines;
+            _ = supervisor.SuperviseProcessId;
+            _ = supervisor.SuperviseConfined;
+        }).WaitAsync(Bound);
+        await supervisor.RetryAsync().WaitAsync(Bound);
+        Assert.Equal(StopOutcome.NotRunning, await supervisor.StopAsync().WaitAsync(Bound));
+        // The stop ended the wait, and nothing launched, then or when the gate is free again.
+        await starting.WaitAsync(Bound);
+        gate.Release();
+        Assert.Empty(launcher.Launched);
+        Assert.Equal(1, gate.CurrentCount);
+    }
+
+    [Fact]
+    public async Task AWaitThatRunsOutIsAFailedAttemptTriedAgainByRetryAndNeverLeavesTheGateTaken()
+    {
+        var gate = new SemaphoreSlim(1, 1);
+        await gate.WaitAsync();
+        var launcher = new FakeLauncher();
+        // The throttle's wait never ends here, so the next attempt is the test's Retry.
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new BuildRunner("7\n"), delay: (_, token) => Task.Delay(Timeout.Infinite, token), launchGate: gate, launchWait: TimeSpan.FromMilliseconds(50));
+        await supervisor.StartAsync().WaitAsync(Bound);
+        Assert.Equal(Startup.Failed, supervisor.Startup);
+        Assert.Equal("Another launch has not finished.", supervisor.Diagnostic);
+        Assert.Empty(launcher.Launched);
+        gate.Release();
+        await supervisor.RetryAsync().WaitAsync(Bound);
+        Assert.Single(launcher.Launched);
+        // The launch released the gate again.
+        Assert.Equal(1, gate.CurrentCount);
+        await supervisor.StopAsync().WaitAsync(Bound);
     }
 }

@@ -130,6 +130,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [WP10, Windows: single instance and reopen, keyboard shortcuts and app commands](wp10-windows-instance-shortcuts.md)
 - [WP10, Windows: the Agents integration in Go](wp10-windows-agent-integration-go.md)
 - [WP10, Windows: Phone access and Permissions](wp10-windows-phone-access.md)
+- [WP10, Windows: Assist (Ask agent)](wp10-windows-assist.md)
 - [Go: Windows process control replaces the fail-closed stubs](go-windows-process-control.md)
 - [Go: the Windows managed install replaces the fail-closed stubs](go-windows-managed-install.md)
 - [WP12: Windows packaging](wp12-windows-packaging.md)

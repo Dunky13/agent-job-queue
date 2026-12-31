@@ -74,6 +74,11 @@ public sealed class HelperSupervisor : IAsyncDisposable
     private readonly IProcessRunner runner;
     private readonly Func<DateTimeOffset> now;
     private readonly Func<TimeSpan, CancellationToken, Task> delay;
+    // The app's launch gate (see ProcessLaunch): waited for before the supervisor's own lock is taken, never inside it, so the window's thread, which takes that lock for the
+    // properties, Retry and Quit, is never kept waiting for another launch.
+    private readonly SemaphoreSlim launchGate;
+    private readonly TimeSpan launchWait;
+    private CancellationTokenSource? gateWait;
     private readonly object gate = new();
     private readonly Dictionary<string, HelperState> helpers = [];
     private readonly List<string> lines = [];
@@ -86,8 +91,10 @@ public sealed class HelperSupervisor : IAsyncDisposable
 
     public HelperSupervisor(string installDirectory, int ownBuild, ISuperviseLauncher launcher, IProcessRunner runner,
         Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, TimeSpan? exitDrain = null,
-        Func<string?>? prepare = null)
+        Func<string?>? prepare = null, SemaphoreSlim? launchGate = null, TimeSpan? launchWait = null)
     {
+        this.launchGate = launchGate ?? ProcessLaunch.Gate;
+        this.launchWait = launchWait ?? TimeSpan.FromSeconds(10);
         this.prepare = prepare;
         this.exitDrain = exitDrain ?? ExitDrain;
         this.installDirectory = installDirectory;
@@ -183,41 +190,102 @@ public sealed class HelperSupervisor : IAsyncDisposable
                 // A build that cannot be read is the same refusal as an unreadable answer.
             }
             var refusal = BuildPin.Refusal(onDisk, ownBuild);
-            lock (gate)
+            var holding = false;
+            if (refusal is null)
             {
-                lastStart = now(); // as the Mac: measured from after the build was read, whether or not it was readable
-                // A stop that began while the build was being read wins: nothing launches after Quit.
-                if (!wanted || stopping) return;
-                if (refusal is not null)
+                switch (await TakeLaunchGateAsync(cancellation).ConfigureAwait(false))
                 {
-                    // An unreadable build is tried again at the throttle's pace; a real mismatch waits for the update to
-                    // finish (Retry, or the next launch, tries again).
-                    Diagnostic = notRestored ?? ""; // why a helper is still missing, when that is why; cleared otherwise
-                    if (onDisk is null) Schedule();
-                    else wanted = false;
-                    Set(Startup.Failed, refusal);
-                    return;
+                    case GateResult.Ended:
+                        return; // a stop began, or this attempt was cancelled, while another launch was finishing: nothing launches
+                    case GateResult.TimedOut:
+                        // Another launch did not finish in time: a failed attempt like any other, tried again at the throttle's pace.
+                        lock (gate)
+                        {
+                            lastStart = now();
+                            if (!wanted || stopping) return;
+                            Diagnostic = "Another launch has not finished.";
+                            Set(Startup.Failed, CouldNotPrepare);
+                            Schedule();
+                        }
+                        return;
+                    default:
+                        holding = true;
+                        break;
                 }
-                try
+            }
+            try
+            {
+                lock (gate)
                 {
-                    Diagnostic = notRestored ?? ""; // a helper that could not be put back is still said, though supervise runs
-                    var started = launcher.Launch(Executable);
-                    session = started;
-                    reading = Task.Run(() => ReadAsync(started), CancellationToken.None);
+                    lastStart = now(); // as the Mac: measured from after the build was read, whether or not it was readable
+                    // A stop that began while the build was being read wins: nothing launches after Quit.
+                    if (!wanted || stopping) return;
+                    if (refusal is not null)
+                    {
+                        // An unreadable build is tried again at the throttle's pace; a real mismatch waits for the update to
+                        // finish (Retry, or the next launch, tries again).
+                        Diagnostic = notRestored ?? ""; // why a helper is still missing, when that is why; cleared otherwise
+                        if (onDisk is null) Schedule();
+                        else wanted = false;
+                        Set(Startup.Failed, refusal);
+                        return;
+                    }
+                    try
+                    {
+                        Diagnostic = notRestored ?? ""; // a helper that could not be put back is still said, though supervise runs
+                        var started = launcher.Launch(Executable);
+                        session = started;
+                        reading = Task.Run(() => ReadAsync(started), CancellationToken.None);
+                    }
+                    catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+                    {
+                        // Launching can fail for lack of the job (a failed AssignProcessToJobObject is fatal here: without it only the
+                        // lifeline would guard supervise) and is tried again at the throttle's pace.
+                        Diagnostic = error.Message;
+                        Set(Startup.Failed, CouldNotPrepare);
+                        Schedule();
+                    }
                 }
-                catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
-                {
-                    // Launching can fail for lack of the job (a failed AssignProcessToJobObject is fatal here: without it only the
-                    // lifeline would guard supervise) and is tried again at the throttle's pace.
-                    Diagnostic = error.Message;
-                    Set(Startup.Failed, CouldNotPrepare);
-                    Schedule();
-                }
+            }
+            finally
+            {
+                if (holding) launchGate.Release();
             }
         }
         finally
         {
             lock (gate) attempting = false;
+        }
+    }
+
+    private enum GateResult { Acquired, TimedOut, Ended }
+
+    // Waits for the launch gate, bounded, and ended by a stop (or the attempt's own cancellation). Holds nothing of the supervisor while it waits. Rechecks, once it has the gate,
+    // that the supervisor still wants a launch: the caller does that again under its lock.
+    private async Task<GateResult> TakeLaunchGateAsync(CancellationToken cancellation)
+    {
+        CancellationTokenSource give;
+        lock (gate)
+        {
+            if (!wanted || stopping) return GateResult.Ended;
+            give = gateWait = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        }
+        try
+        {
+            if (!await launchGate.WaitAsync(launchWait, give.Token).ConfigureAwait(false)) return GateResult.TimedOut;
+            return GateResult.Acquired;
+        }
+        catch (OperationCanceledException)
+        {
+            return GateResult.Ended;
+        }
+        finally
+        {
+            lock (gate)
+            {
+                if (ReferenceEquals(gateWait, give)) gateWait = null;
+            }
+            give.Dispose();
         }
     }
 
@@ -306,6 +374,7 @@ public sealed class HelperSupervisor : IAsyncDisposable
             stopping = true;
             waiting?.Cancel();
             waiting = null;
+            gateWait?.Cancel(); // an attempt that is waiting for another launch to finish launches nothing
             current = session;
             finished = reading;
         }
