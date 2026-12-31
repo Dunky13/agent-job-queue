@@ -626,6 +626,30 @@ public sealed class LearningChangeTests
     }
 
     [Fact]
+    public async Task TheLastStateTheButtonsAreToldIsTheStateTheyAreIn()
+    {
+        var (session, stand) = await Open();
+        var told = new List<LearningGates>();
+        session.Changed += () => told.Add(session.Gates);
+        var save = session.SaveAsync();
+        Assert.False(told[^1].CanChange);
+        stand.Applied(0, Answer(session.Detail!, "Workload corrections saved."));
+        await save;
+        // The list is being read to show what the change did: nothing that would replace it is on, and that is what the page was last told.
+        Assert.Equal(session.Gates, told[^1]);
+        Assert.False(told[^1].CanChange);
+        stand.Answer(1, Page(0, 3, 3));
+        await session.Idle();
+        Assert.Equal(session.Gates, told[^1]);
+        Assert.True(told[^1].CanChange);
+        var reload = session.ReloadGroupAsync();
+        stand.Answer(1, Group(1, revision: 4));
+        await reload;
+        Assert.Equal(session.Gates, told[^1]);
+        Assert.True(told[^1].CanChange);
+    }
+
+    [Fact]
     public async Task AUnitSwitchConvertsTheExactNumberThroughTheSession()
     {
         var (session, _) = await Open();
