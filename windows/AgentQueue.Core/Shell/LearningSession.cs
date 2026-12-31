@@ -22,7 +22,7 @@ public enum LearningView { Loading, Failed, Nothing, NoMatch, List }
 public sealed class LearningSession(ILearningBackend backend)
 {
     /// <summary>One read of the list: the page, the search and the filters it is for, and whether an open group stays open.</summary>
-    internal sealed record ListRequest(int Offset, string Query, LearningFilter Filter, bool Keep, int Generation);
+    internal sealed record ListRequest(int Offset, string Query, LearningFilter Filter, bool Keep, int Generation, bool Person);
 
     private sealed record GroupRequest(string Id, int Generation);
 
@@ -30,9 +30,6 @@ public sealed class LearningSession(ILearningBackend backend)
     private ListRequest? asked, queued;
     private bool listRunning, groupRunning;
     private Task listTask = Task.CompletedTask, groupTask = Task.CompletedTask;
-
-    /// <summary>The newest request, answered or not.</summary>
-    internal ListRequest? Asked => asked;
 
     // The group.
     private GroupRequest? queuedGroup;
@@ -54,6 +51,9 @@ public sealed class LearningSession(ILearningBackend backend)
     public string? ListError { get; private set; }
 
     public int ListEvent { get; private set; }
+
+    /// <summary>Counts each read the person asked for (a search, a filter, a page, Refresh) that Go answered, so what it found can be said once.</summary>
+    public int ListAnswered { get; private set; }
 
     /// <summary>How many reads of the list were started, which the tests and the launch check count.</summary>
     public int Reads { get; private set; }
@@ -109,9 +109,6 @@ public sealed class LearningSession(ILearningBackend backend)
     /// <summary>The sentence under the group's name: whether the controller has applied the learning, in the controller's words (the open group's, else the page's).</summary>
     public string? ControllerMessage => Detail?.ControllerText ?? Catalog?.ControllerText;
 
-    /// <summary>The controller's limits and refusals; null until the first page or group is read.</summary>
-    public LearningRules? Rules => Catalog?.Rules ?? Detail?.Rules;
-
     /// <summary>The state of Previous and Next, from the page on screen and nothing else.</summary>
     public bool HasPrevious => Catalog is { Offset: > 0, Total: > 0 };
 
@@ -135,21 +132,30 @@ public sealed class LearningSession(ILearningBackend backend)
     public Task RefreshAsync()
     {
         var (offset, query, filter) = Wanted;
-        return AskAsync(offset, query, filter, keep: true);
+        return AskAsync(offset, query, filter, keep: true, person: true);
     }
 
     /// <summary>Return in the search box: the search as Go reads it, from the first page, with the filters asked last.</summary>
     public Task SearchAsync(string text)
     {
         var (_, _, filter) = Wanted;
-        return AskAsync(0, LearningWords.SearchText(text), filter, keep: true);
+        var query = LearningWords.SearchText(text);
+        // A search Go would refuse is refused here with Go's own sentence (once it has said it), and is never sent.
+        if (Catalog?.Rules is { } rules && !LearningWords.SearchIsValid(query, rules))
+        {
+            ListError = rules.SearchInvalid;
+            ListEvent++;
+            Raise();
+            return listTask;
+        }
+        return AskAsync(0, query, filter, keep: true, person: true);
     }
 
     /// <summary>A filter chosen: its first page, with the search asked last. Nothing is asked when it is what was asked.</summary>
     public Task FilterAsync(LearningFilter next)
     {
         var (_, query, filter) = Wanted;
-        return next == filter ? listTask : AskAsync(0, query, next, keep: true);
+        return next == filter ? listTask : AskAsync(0, query, next, keep: true, person: true);
     }
 
     /// <summary>Previous (-1) and Next (+1). A step asked while the page before it is still being read is not taken: the person has not seen that page yet.</summary>
@@ -157,12 +163,12 @@ public sealed class LearningSession(ILearningBackend backend)
     {
         if (listRunning) return listTask;
         var (offset, query, filter) = Wanted;
-        return AskAsync(Math.Max(0, offset + (direction * (Catalog?.Limit ?? LearningReader.PageSize))), query, filter, keep: false);
+        return AskAsync(Math.Max(0, offset + (direction * (Catalog?.Limit ?? LearningReader.PageSize))), query, filter, keep: false, person: true);
     }
 
-    private Task AskAsync(int offset, string query, LearningFilter filter, bool keep)
+    private Task AskAsync(int offset, string query, LearningFilter filter, bool keep, bool person = false)
     {
-        var request = new ListRequest(offset, query, filter, keep, selectGeneration);
+        var request = new ListRequest(offset, query, filter, keep, selectGeneration, person);
         asked = request;
         if (listRunning)
         {
@@ -178,6 +184,21 @@ public sealed class LearningSession(ILearningBackend backend)
 
     // The read is over before what the page shows is told, so the state the page draws from (what is in flight) is never the state from before the answer.
     private async Task ListLoopAsync(ListRequest first)
+    {
+        try
+        {
+            await ReadListAsync(first);
+        }
+        catch
+        {
+            // Whatever was not expected goes on to whoever awaits this (the page ends the app visibly), and the next read is not locked out by it.
+            listRunning = false;
+            Loading = false;
+            throw;
+        }
+    }
+
+    private async Task ReadListAsync(ListRequest first)
     {
         var request = first;
         while (true)
@@ -205,12 +226,12 @@ public sealed class LearningSession(ILearningBackend backend)
                 continue;
             }
             listRunning = false;
-            Arrived(request, answer, failure);
+            await Arrived(request, answer, failure);
             return;
         }
     }
 
-    private void Arrived(ListRequest request, LearningCatalog? answer, string? failure)
+    private Task Arrived(ListRequest request, LearningCatalog? answer, string? failure)
     {
         // What was asked is, from here on, the page on screen: steps count from it, also when this read failed.
         asked = null;
@@ -226,6 +247,7 @@ public sealed class LearningSession(ILearningBackend backend)
             Catalog = answer;
             Submitted = request.Query;
             Filter = request.Filter;
+            if (request.Person) ListAnswered++;
         }
         else
         {
@@ -233,10 +255,11 @@ public sealed class LearningSession(ILearningBackend backend)
             ListEvent++;
         }
         Raise();
-        if (!opens) return;
+        if (!opens) return Task.CompletedTask;
         // A wide window shows the first group beside the list, as the Mac does; a narrow one would cover the list with it.
-        if (open is not null && !Narrow) _ = OpenAsync(open, automatic: true);
-        else ClearSelection();
+        if (open is not null && !Narrow) return OpenAsync(open, automatic: true);
+        ClearSelection();
+        return Task.CompletedTask;
     }
 
     // ---- A group ----
@@ -244,8 +267,7 @@ public sealed class LearningSession(ILearningBackend backend)
     /// <summary>Shows this group, as a job's link asks (the Mac's <c>show(.learning, profileID:)</c>): the list is read first when there is none.</summary>
     public Task ShowAsync(string id)
     {
-        _ = ArrivedAsync();
-        return OpenAsync(id, automatic: false);
+        return Task.WhenAll(ArrivedAsync(), OpenAsync(id, automatic: false));
     }
 
     /// <summary>Opens a group beside the list and reads it. The newest selection waits for a read on its way, and an answer for an earlier one is dropped.</summary>
@@ -294,6 +316,19 @@ public sealed class LearningSession(ILearningBackend backend)
     }
 
     private async Task GroupLoopAsync(GroupRequest first)
+    {
+        try
+        {
+            await ReadGroupLoopAsync(first);
+        }
+        catch
+        {
+            groupRunning = false;
+            throw;
+        }
+    }
+
+    private async Task ReadGroupLoopAsync(GroupRequest first)
     {
         var request = first;
         while (true)
@@ -419,7 +454,6 @@ public sealed class LearningSession(ILearningBackend backend)
         MembersLoading = false;
         if (failure is null && next is not null)
         {
-            // Unsaved edits are not the detail's: they stay.
             Detail = next;
             MemberQuery = query;
         }
@@ -431,6 +465,4 @@ public sealed class LearningSession(ILearningBackend backend)
         Raise();
     }
 
-    /// <summary>"Reload Group" is offered while a group is open or its read failed.</summary>
-    public bool CanReload => Selected is not null;
 }

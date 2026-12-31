@@ -28,17 +28,9 @@ public sealed class AssistSessionTests
         public static string Reply(QueueCommand command) => command.Arguments[0] switch
         {
             "assist" => Repository.Fixture("assist-prepared.json"),
-            "profiles" => Learning(command.Input is null ? 2 : System.Text.Json.Nodes.JsonNode.Parse(command.Input)!["revision"]!.GetValue<int>() + 1),
+            "profiles" => """{"revision": 2}""",
             _ => """{"message": "Done."}""",
         };
-
-        /// <summary>What Go answers a learning change: the group after it, at a revision.</summary>
-        public static string Learning(int revision)
-        {
-            var group = JsonNode.Parse(Repository.Fixture("learning-detail.json"))!.AsObject();
-            group["revision"] = revision;
-            return group.ToJsonString();
-        }
 
         public Task<string> RunAsync(QueueCommand command, CancellationToken cancellation)
         {
@@ -235,7 +227,7 @@ public sealed class AssistSessionTests
         {
             revisions.Add(command.Input is null ? -1 : JsonNode.Parse(command.Input)!["revision"]!.GetValue<int>());
             // The merge is this sheet's own change (1 to 2); the split's answer shows a revision that another change moved (to 7).
-            return Task.FromResult(command.Arguments[1] == "split" ? Stand.Learning(7) : Stand.Reply(command));
+            return Task.FromResult(command.Arguments[1] == "split" ? """{"revision": 7}""" : Stand.Reply(command));
         };
         await session.ApplyAsync(0);
         Assert.Equal(2, session.Revision);

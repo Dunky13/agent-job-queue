@@ -71,9 +71,8 @@ public class LearningWordsTests
     [Fact]
     public void WhatThisPlatformAddsIsPinned()
     {
-        Assert.Equal(["Learned workload groups", "Loading learned workloads…", "Dismiss", "Use Refresh to read the learned workloads again.", "Learned workload group",
-            "A change is being made. Open the group again when it has finished."],
-            [LearningWords.ListName, LearningWords.Loading, LearningWords.Dismiss, LearningWords.TryAgain, LearningWords.DetailName, LearningWords.OpenWhenDone]);
+        Assert.Equal(["Learned workload groups", "Loading learned workloads…", "Use Refresh to read the learned workloads again.", "Learned workload group", "The group below is as it was before; it was not refreshed."],
+            [LearningWords.ListName, LearningWords.Loading, LearningWords.TryAgain, LearningWords.DetailName, LearningWords.NotRefreshed]);
     }
 
     [Fact]
@@ -175,5 +174,11 @@ public class LearningWordsTests
         Assert.False(LearningWords.SearchIsValid(new string('a', rules.MaxSearchLength + 1), rules));
         Assert.False(LearningWords.SearchIsValid("a\tb", rules));
         Assert.False(LearningWords.SearchIsValid("a\nb", rules));
+        // Go counts runes, not what a person sees as one character: a family of joined emoji is several.
+        Assert.True(LearningWords.SearchIsValid(string.Concat(Enumerable.Repeat("\ud83d\ude00", rules.MaxSearchLength)), rules));
+        Assert.False(LearningWords.SearchIsValid(string.Concat(Enumerable.Repeat("\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67", 30)), rules));
+        // A lone surrogate cannot be normalised and is not valid text: it is refused and never crashes.
+        Assert.Equal("a\ud83d", LearningWords.SearchText(" a\ud83d "));
+        Assert.False(LearningWords.SearchIsValid("a\ud83d", rules));
     }
 }

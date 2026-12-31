@@ -104,7 +104,7 @@ internal sealed partial class LearningPage
         Check("a row says its name and Go's confidence word", row.TitleText == "Edited tests" && row.ConfidenceText == "Unknown confidence");
         Check("a row's tags are its project, tool and operation", row.TagTexts.SequenceEqual(["big", "Go", "tests"]));
         Check("a row's line is the runs, the incomplete runs, the peaks and the last run, as the Mac writes it", Regex.IsMatch(row.LineText, @"^4 runs · 2 incomplete · peak 1 GiB · 1 CPU core · last run \w{3} \d{1,2}, 2026$"));
-        Check("a row is named by everything it shows, joined with commas, and is item 1 of 7", AutomationProperties.GetName(row).StartsWith("Edited tests, Unknown confidence, big, Go, tests, 4 runs", StringComparison.Ordinal)
+        Check("a row is named by everything it shows, joined with commas, and is item 1 of 7", LearningDetailView.PeerName(row).StartsWith("Edited tests, Unknown confidence, big, Go, tests, 4 runs", StringComparison.Ordinal)
             && AutomationProperties.GetPositionInSet(row) == 1 && AutomationProperties.GetSizeOfSet(row) == 7);
         var text = AllText(this);
         seen["page text"] = string.Join(" | ", text);
@@ -210,10 +210,12 @@ internal sealed partial class LearningPage
         Press(next);
         await IdleAsync();
         Check("a step that failed leaves the page on screen as it was", pageLabel.Text == "4–6 of 7" && listError.Visible());
+        _ = next.Focus(FocusState.Keyboard);
         Press(next);
         await IdleAsync();
         seen["page 3"] = Last();
         Check("the step after a failed one is the same step, counted from the page on screen", Last() == "profiles list --offset 6 --limit 3 --query  --json" && pageLabel.Text == "7–7 of 7" && !next.IsEnabled);
+        Check("the button that went off on the last page handed the keyboard to the other one", ReferenceEquals(Held, previous));
         Press(previous);
         await IdleAsync();
         Check("Previous steps back from the page on screen", Last() == "profiles list --offset 3 --limit 3 --query  --json" && pageLabel.Text == "4–6 of 7");
@@ -271,12 +273,28 @@ internal sealed partial class LearningPage
         UpdateLayout();
         Check("the keyboard goes back to the row that opened it", ReferenceEquals(Held, other));
 
-        // The keyboard is never taken from what the person moved to.
+        // Choosing a row is the person asking for its group: the keyboard goes into it from wherever it was on the page.
         _ = search.Focus(FocusState.Keyboard);
         RowOf("Go build").Activate();
         await IdleAsync();
-        Check("a group opened while the person is in the search box leaves the keyboard there", ReferenceEquals(Held, search));
-        Check("the group is open all the same", session.Selected == RowOf("Go build").Profile.Id && inspector.ShowsContent);
+        Check("a row chosen from the search box takes the keyboard to its group", ReferenceEquals(Held, inspector.CloseButton) && session.Selected == RowOf("Go build").Profile.Id && inspector.ShowsContent);
+        // UI Automation's Select shows a group and leaves the keyboard with the screen reader's cursor; selecting the open one again does nothing.
+        _ = search.Focus(FocusState.Keyboard);
+        var chosen = (Microsoft.UI.Xaml.Automation.Provider.ISelectionItemProvider)FrameworkElementAutomationPeer.CreatePeerForElement(RowOf("Go tests")).GetPattern(PatternInterface.SelectionItem);
+        chosen.Select();
+        await IdleAsync();
+        Check("UI Automation's Select opens the group without taking the keyboard", session.Selected == RowOf("Go tests").Profile.Id && ReferenceEquals(Held, search) && RowOf("Go tests").IsSelected);
+        var selectedReads = recorded.GroupReads;
+        chosen.Select();
+        await IdleAsync();
+        Check("selecting a row that is selected asks for nothing", recorded.GroupReads == selectedReads);
+        // The window turns narrow while the keyboard is in the list: the group covers the list, so the keyboard goes to the group.
+        _ = RowOf("Go bench").Focus(FocusState.Keyboard);
+        session.SetNarrow(true);
+        UpdateLayout();
+        Check("a list that goes under the group hands the keyboard to the group", ReferenceEquals(Held, inspector.CloseButton) && InspectorIsAPage);
+        session.SetNarrow(false);
+        UpdateLayout();
         Press(inspector.CloseButton);
         await IdleAsync();
         Check("Close gives the list back", session.Selected is null && inspector.Visibility == Visibility.Collapsed);
@@ -289,10 +307,46 @@ internal sealed partial class LearningPage
         seen["group error"] = inspector.GroupError.Text;
         Check("a group that cannot be read says so, with Reload Group offered", inspector.ShowsUnavailable && inspector.GroupError.Text == "Could not load this workload. the group is gone" && inspector.ReloadButton.Visibility == Visibility.Visible && inspector.ReloadButton.ActualHeight > 0);
         Check("the group's failure is not the list's", listError.Visibility == Visibility.Collapsed && !inspector.ShowsContent);
+        _ = inspector.ReloadButton.Focus(FocusState.Keyboard);
         Press(inspector.ReloadButton);
         await IdleAsync();
+        Check("Reload Group stays on and keeps the keyboard", inspector.ReloadButton.IsEnabled && ReferenceEquals(Held, inspector.ReloadButton));
         Check("Reload Group reads it again and takes only its own sentence away", inspector.ShowsContent && !inspector.GroupError.Visible() && inspector.TitleText == "Go bench");
+
+        // A reload that fails says so beside the group that stays, once, and the group is not taken for a fresh one.
+        var announced = Announce.Log.Count;
+        recorded.FailNextGroup = "the controller is down";
+        Press(inspector.ReloadButton);
+        await IdleAsync();
+        seen["failed reload"] = inspector.GroupError.Text;
+        Check("a failed Reload Group says why beside the group, and that the group was not refreshed", inspector.GroupError.Visible() && inspector.ShowsContent
+            && inspector.GroupError.Text == $"Could not load this workload. the controller is down {LearningWords.NotRefreshed}");
+        Check("and says it once", Announce.Log.Skip(announced).Count(m => m == inspector.GroupError.Text) == 1);
+        Press(inspector.ReloadButton);
+        await IdleAsync();
+        Check("the next successful reload takes it away", !inspector.GroupError.Visible() && inspector.ShowsContent);
         Press(inspector.CloseButton);
+        await IdleAsync();
+
+        // ---- A row that goes hands the keyboard to its neighbour, decided before the list changes ----
+        _ = RowOf("Go build").Focus(FocusState.Keyboard);
+        search.Text = "tests";
+        SubmitSearch();
+        await IdleAsync();
+        Check("a focused row that a search removes hands the keyboard to the next row that is still there", ReferenceEquals(Held, RowOf("Go tests")) && Names().SequenceEqual(["Edited tests", "Go tests", "Issue 0 Go regression tests", "Issue 1 Go regression tests", "Issue 2 Go regression tests"]));
+        Check("what a search found is said once to a screen reader", Announce.Log.Count(m => m == "1–5 of 5") == 1);
+        search.Text = "";
+        SubmitSearch();
+        await IdleAsync();
+        recorded.PageSize = 3;
+        await session.SearchAsync("");
+        await IdleAsync();
+        _ = RowOf("Go build").Focus(FocusState.Keyboard);
+        Press(next);
+        await IdleAsync();
+        Check("when every row goes, the keyboard goes to the first row of the new page", ReferenceEquals(Held, rowsHost.Children.OfType<LearningRowView>().First()) && Names()[0] == "Go tests");
+        recorded.PageSize = LearningReader.PageSize;
+        await session.SearchAsync("");
         await IdleAsync();
 
         // ---- The workloads of a group are searched and paged apart from the list ----

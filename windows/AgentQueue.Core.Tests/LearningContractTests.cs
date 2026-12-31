@@ -234,7 +234,7 @@ public class LearningContractTests
         {
             var detail = Detail();
             var items = detail[list]!.AsArray();
-            if (items.Count < 1) continue;
+            Assert.NotEmpty(items);
             items.Add(items[0]!.DeepClone());
             RefusedDetail(detail);
         }

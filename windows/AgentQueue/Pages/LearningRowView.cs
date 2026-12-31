@@ -15,15 +15,15 @@ namespace AgentQueue.Pages;
 /// focus and Narrator's place in the list. A click, or Enter or Space on the row, opens the group beside the list; the row is one tab stop. The name, the confidence word
 /// and its tone, the tags and the line are Go's numbers worded as the Mac words them.
 /// </summary>
-internal sealed class LearningRowView : UserControl
+internal sealed class LearningRowView : UserControl, IDetailRow
 {
-    private readonly Action<string> open;
+    private readonly Action<string, bool> open;
     private readonly Border card;
     private readonly TextBlock title = Ui.Text("", "BodyStrongTextBlockStyle"), confidence = new(), line = Ui.Secondary("");
     private readonly FlowPanel tags = new() { Spacing = Ui.Space(1) };
     private string key = "";
 
-    public LearningRowView(Action<string> open)
+    public LearningRowView(Action<string, bool> open)
     {
         this.open = open;
         Profile = null!;
@@ -49,7 +49,6 @@ internal sealed class LearningRowView : UserControl
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         Tapped += (_, args) => OnTapped(args.OriginalSource as DependencyObject);
         KeyDown += (_, args) => args.Handled = OnKey(args.Key, args.OriginalSource);
-        ToolTipService.SetToolTip(this, LearningWords.ShowGroup);
         AutomationProperties.SetHelpText(this, LearningWords.ShowGroup);
     }
 
@@ -78,16 +77,17 @@ internal sealed class LearningRowView : UserControl
         if (next == key) return;
         key = next;
         title.Text = profile.Label;
+        // The name is cut to one line, so the whole of it is in the tip, before what a click does.
+        ToolTipService.SetToolTip(this, $"{profile.Label}\n{LearningWords.ShowGroup}");
         confidence.Text = profile.ConfidenceText;
         confidence.Style = Ui.ToneCaptionStyle(profile.ConfidenceTone);
         line.Text = LearningWords.GroupLine(profile, culture, zone);
         tags.Children.Clear();
-        foreach (var tag in LearningWords.Tags(profile)) tags.Children.Add(Ui.Chip(tag));
+        foreach (var tag in LearningWords.Tags(profile)) tags.Children.Add(Chip(tag, accent: false, help: null));
         // A significant parameter is accented and also read as one, so the color is never the only thing that says it.
         foreach (var feature in profile.SignificantFeatures)
         {
-            var chip = Ui.Chip(feature, accent: true);
-            ToolTipService.SetToolTip(chip, LearningWords.SignificantTagHelp);
+            var chip = Chip(feature, accent: true, help: LearningWords.SignificantTagHelp);
             AutomationProperties.SetName(chip, Words.Fill(LearningWords.SignificantParameter, feature));
             tags.Children.Add(chip);
         }
@@ -112,7 +112,7 @@ internal sealed class LearningRowView : UserControl
     }
 
     /// <summary>Opens the group: a click on the row, Enter or Space on it, or UI Automation's Invoke.</summary>
-    public void Activate() => open(Profile.Id);
+    public void Activate(bool moveFocus = true) => open(Profile.Id, moveFocus);
 
     internal void OnTapped(DependencyObject? source)
     {
@@ -136,44 +136,13 @@ internal sealed class LearningRowView : UserControl
         return false;
     }
 
-    protected override AutomationPeer OnCreateAutomationPeer() => new LearningRowPeer(this);
-}
+    protected override AutomationPeer OnCreateAutomationPeer() => new RowPeer<LearningRowView>(this);
 
-// A row opens the group, so it is invokable, and the row whose group is open is the selected item of its list.
-internal sealed class LearningRowPeer(LearningRowView owner) : FrameworkElementAutomationPeer(owner), IInvokeProvider, ISelectionItemProvider
-{
-    protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.ListItem;
-
-    protected override object GetPatternCore(PatternInterface pattern) =>
-        pattern is PatternInterface.Invoke or PatternInterface.SelectionItem ? this : base.GetPatternCore(pattern);
-
-    public void Invoke()
+    /// <summary>A tag as a chip. A chip is cut to one line, so its whole text is its tip, with what it means after it.</summary>
+    internal static Border Chip(string text, bool accent, string? help)
     {
-        if (!owner.IsEnabled) throw new ElementNotEnabledException();
-        owner.Activate();
-        RaiseAutomationEvent(AutomationEvents.InvokePatternOnInvoked);
+        var chip = Ui.Chip(text, accent);
+        ToolTipService.SetToolTip(chip, help is null ? text : $"{text}\n{help}");
+        return chip;
     }
-
-    public bool IsSelected => owner.IsSelected;
-
-    // One list, and one group open or none.
-    public IRawElementProviderSimple SelectionContainer => null!;
-
-    public void AddToSelection() => Select();
-
-    // A group is closed by Close, not by deselecting its row.
-    public void RemoveFromSelection() => throw new InvalidOperationException("A row is deselected by closing the group.");
-
-    public void Select()
-    {
-        if (!owner.IsEnabled) throw new ElementNotEnabledException();
-        if (!owner.IsSelected) owner.Activate();
-        RaiseAutomationEvent(AutomationEvents.SelectionItemPatternOnElementSelected);
-    }
-
-    protected override string GetClassNameCore() => nameof(LearningRowView);
-
-    protected override int GetPositionInSetCore() => AutomationProperties.GetPositionInSet(Owner);
-
-    protected override int GetSizeOfSetCore() => AutomationProperties.GetSizeOfSet(Owner);
 }

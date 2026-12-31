@@ -496,6 +496,79 @@ public sealed class LearningSessionTests
         Assert.False(told[^1].InFlight);
     }
 
+    [Fact]
+    public async Task AFailedReloadKeepsTheGroupAndSaysWhyUntilAReadSucceeds()
+    {
+        var (session, stand) = await WithOpenGroup();
+        var told = session.GroupEvent;
+        var reload = session.ReloadGroupAsync();
+        stand.FailGroup(1, "the controller is down");
+        await reload;
+        Assert.Equal(("Could not load this workload. the controller is down", told + 1, "Group 1"), (session.GroupError, session.GroupEvent, session.Detail!.Profile.Label));
+        var again = session.ReloadGroupAsync();
+        stand.Answer(2, Group(1));
+        await again;
+        Assert.Null(session.GroupError);
+    }
+
+    [Fact]
+    public async Task WhatARequestedReadFoundIsCountedOnceAndAnInitialReadIsNot()
+    {
+        var (session, stand) = Start();
+        session.SetNarrow(true);
+        var first = session.ArrivedAsync();
+        stand.Answer(0, Page(0, 3, 3));
+        await first;
+        Assert.Equal(0, session.ListAnswered);
+        var search = session.SearchAsync("a");
+        stand.Answer(1, Page(0, 1, 1));
+        await search;
+        var refresh = session.RefreshAsync();
+        stand.Answer(2, Page(0, 1, 1));
+        await refresh;
+        Assert.Equal(2, session.ListAnswered);
+    }
+
+    [Fact]
+    public async Task ASearchGoWouldRefuseIsRefusedWithGosSentenceAndNeverSent()
+    {
+        var (session, stand) = Start();
+        session.SetNarrow(true);
+        var first = session.ArrivedAsync();
+        stand.Answer(0, Page(0, 3, 3));
+        await first;
+        await session.SearchAsync(new string('a', session.Catalog!.Rules.MaxSearchLength + 1));
+        Assert.Equal(session.Catalog.Rules.SearchInvalid, session.ListError);
+        // A lone surrogate, which a paste can leave in a box, is refused and does not end anything.
+        await session.SearchAsync("a\ud83d");
+        Assert.Equal(2, session.ListEvent);
+        Assert.Single(stand.Catalogs);
+    }
+
+    private sealed class Throwing : ILearningBackend
+    {
+        public int Reads { get; private set; }
+
+        public Task<LearningCatalog> CatalogAsync(int offset, string query, LearningFilter filter, CancellationToken cancellation)
+        {
+            Reads++;
+            throw new InvalidOperationException("not a failure Go can have");
+        }
+
+        public Task<LearningDetail> DetailAsync(string id, (string Query, int Offset)? members, CancellationToken cancellation) => throw new InvalidOperationException("not a failure Go can have");
+    }
+
+    [Fact]
+    public async Task AnErrorNobodyExpectedIsPassedOnAndDoesNotLockTheReadsOut()
+    {
+        var stand = new Throwing();
+        var session = new LearningSession(stand);
+        await Assert.ThrowsAsync<InvalidOperationException>(session.ArrivedAsync);
+        Assert.False(session.InFlight);
+        await Assert.ThrowsAsync<InvalidOperationException>(session.ArrivedAsync);
+        Assert.Equal(2, stand.Reads);
+    }
+
     // ---- A group's workloads ----
 
     [Fact]

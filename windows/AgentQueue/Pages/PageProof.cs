@@ -83,6 +83,8 @@ internal static class ProofKit
         var found = new List<string>();
         void Walk(DependencyObject node)
         {
+            // What a collapsed part holds is not on screen, whatever its own visibility says.
+            if (node is UIElement { Visibility: Visibility.Collapsed }) return;
             if (node is TextBlock { Text.Length: > 0 } text && text.Visibility == Visibility.Visible) found.Add(text.Text);
             for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++) Walk(VisualTreeHelper.GetChild(node, i));
         }
