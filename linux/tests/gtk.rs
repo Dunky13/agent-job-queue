@@ -27,6 +27,8 @@ mod commands;
 mod permissions;
 #[path = "gtk/phone.rs"]
 mod phone;
+#[path = "support/pidfd.rs"]
+mod pidfd;
 #[path = "gtk/scheduling.rs"]
 mod scheduling;
 #[path = "gtk/system.rs"]

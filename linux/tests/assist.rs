@@ -13,6 +13,12 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+#[path = "support/pidfd.rs"]
+mod pidfd;
+
+/// How long a killed process may take to be gone: a failure of the kill shows as this bound, never as a retry.
+const GONE_WITHIN: Duration = Duration::from_secs(10);
+
 fn fixture(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../native/tests/fixtures")
@@ -421,7 +427,7 @@ fn scripts() -> &'static Scripts {
             (
                 "orphan",
                 format!(
-                    "sleep 3600 &\necho $! > '{d}/orphan-grandchild'\necho $$ > '{d}/orphan-leader'\nsleep 3600"
+                    "sleep 3600 &\necho $! > '{d}/orphan-grandchild'\necho $$ > '{d}/orphan-leader'\ntouch '{d}/orphan-ready'\nsleep 3600"
                 ),
             ),
             // Running once `running` exists: the leader and a grandchild in its group have written their pids.
@@ -519,19 +525,6 @@ fn pid_in(name: &str) -> i32 {
         .trim()
         .parse()
         .unwrap()
-}
-
-/// Whether the process is gone: not there, or dead and waiting to be reaped by a parent that is not this process.
-fn is_gone(pid: i32) -> bool {
-    // SAFETY: signal 0 only asks whether the process exists.
-    if unsafe { libc::kill(pid, 0) } != 0 {
-        return true;
-    }
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        stat.rsplit(')')
-            .next()
-            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
-    })
 }
 
 fn text(result: Result<Vec<u8>, Failure>) -> String {
@@ -664,10 +657,17 @@ fn a_timeout_kills_the_whole_process_group() {
     let path = scripts().path("orphan");
     // The deadline is the one thing a timeout test cannot do without; the stand-in writes its pids as its first commands. The run
     // is on its own thread so that a deadline that never fires fails the test, instead of waiting out the stand-in's hour.
+    let _ = std::fs::remove_file(scripts().dir.join("orphan-ready"));
     let (done, result) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = done.send(run_command(&[path.as_str()], "", Duration::from_secs(2)));
     });
+    // The processes are watched from the moment they are known to be ours, before the deadline kills them.
+    await_file(&scripts().dir.join("orphan-ready"));
+    let watched = (
+        pidfd::watch(pid_in("orphan-leader")),
+        pidfd::watch(pid_in("orphan-grandchild")),
+    );
     let result = result
         .recv_timeout(Duration::from_secs(60))
         .expect("the deadline never ended the run");
@@ -679,8 +679,8 @@ fn a_timeout_kills_the_whole_process_group() {
         "The harness did not answer within 2 seconds and was stopped."
     );
     // The grandchild held the pipes open and is in the harness's group: the kill took it too.
-    assert!(is_gone(pid_in("orphan-grandchild")), "the grandchild lives");
-    assert!(is_gone(pid_in("orphan-leader")), "the leader lives");
+    assert!(watched.1.gone(GONE_WITHIN), "the grandchild lives");
+    assert!(watched.0.gone(GONE_WITHIN), "the leader lives");
 }
 
 #[test]
@@ -702,6 +702,10 @@ fn stop_kills_a_running_harness_and_its_group_and_refuses_one_not_yet_started() 
     };
     // It is running once it has written its pids; waiting on the file, not on the clock.
     await_file(&marker);
+    let watched = (
+        pidfd::watch(pid_in("stop-leader")),
+        pidfd::watch(pid_in("stop-grandchild")),
+    );
     // The app's Quit stops a run this way: it returns once the run has cleaned up, so the working directory is gone already.
     let cwd = std::fs::read_to_string(scripts().dir.join("stop-cwd")).unwrap();
     assert!(Path::new(cwd.trim()).exists(), "the harness runs in {cwd}");
@@ -711,9 +715,10 @@ fn stop_kills_a_running_harness_and_its_group_and_refuses_one_not_yet_started() 
         "Stop left the harness's working directory"
     );
     assert_eq!(runner.join().unwrap().unwrap_err(), Failure::Stopped);
-    // The flag alone would say Stopped: the processes must really be gone.
-    assert!(is_gone(pid_in("stop-leader")), "the harness lives");
-    assert!(is_gone(pid_in("stop-grandchild")), "its child lives");
+    // The flag alone would say Stopped: the processes must really be gone. The kill is certain but not instant, and the child is not
+    // ours to reap, so its exit is waited for (bounded) and not read off the moment the run returned.
+    assert!(watched.0.gone(GONE_WITHIN), "the harness lives");
+    assert!(watched.1.gone(GONE_WITHIN), "its child lives");
     // A Stop that comes before the run refuses it.
     let again = Run {
         command: vec![scripts().path("echo")],

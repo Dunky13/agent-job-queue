@@ -207,17 +207,20 @@ fn ends(assist: &agent_queue::assist_dialog::Assist) {
     pump();
 }
 
-/// Whether the process is gone: not there, or dead and waiting to be reaped by a parent that is not this process.
-fn is_gone(pid: i32) -> bool {
-    // SAFETY: signal 0 only asks whether the process exists.
-    if unsafe { libc::kill(pid, 0) } != 0 {
-        return true;
-    }
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        stat.rsplit(')')
-            .next()
-            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
-    })
+/// How long a killed process may take to be gone: a failure of the kill shows as this bound, never as a retry.
+const GONE_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The harness and its child of the `n`th run, watched.
+fn watched(scratch: &Scratch, n: usize) -> (super::pidfd::Watch, super::pidfd::Watch) {
+    let (leaders, children) = (pids(scratch, "leaders"), pids(scratch, "children"));
+    assert!(
+        leaders.len() > n && children.len() > n,
+        "run {n} wrote no pids"
+    );
+    (
+        super::pidfd::watch(leaders[n]),
+        super::pidfd::watch(children[n]),
+    )
 }
 
 fn pids(scratch: &Scratch, name: &str) -> Vec<i32> {
@@ -583,6 +586,8 @@ fn stopping(app: &adw::Application) {
     assert!(has(&texts(&assist), &copy::waiting("Claude Code")));
     // The window answers events while the harness works: wait for it to start on the main loop itself.
     await_file(&scratch.0.join("running"));
+    // Watched from the moment they are known to be ours: the kill is certain but not instant, and the child is not ours to reap.
+    let first = watched(&scratch, 0);
     assist.stop.emit_clicked();
     ends(&assist);
     assert_eq!(assist.phase(), Phase::Idle);
@@ -594,23 +599,17 @@ fn stopping(app: &adw::Application) {
         "{after:?}"
     );
     assert!(assist.send.is_sensitive() && !assist.stop.is_visible());
-    let (leaders, children) = (pids(&scratch, "leaders"), pids(&scratch, "children"));
-    assert!(
-        is_gone(leaders[0]) && is_gone(children[0]),
-        "Stop left the harness or its child running"
-    );
+    assert!(first.0.gone(GONE_WITHIN), "Stop left the harness running");
+    assert!(first.1.gone(GONE_WITHIN), "Stop left its child running");
 
     // Closing the dialog while it works stops it too.
     std::fs::remove_file(scratch.0.join("running")).unwrap();
     assist.send.emit_clicked();
     await_file(&scratch.0.join("running"));
+    let second = watched(&scratch, 1);
     closes(&shell, &assist);
     ends(&assist);
-    let (leaders, children) = (pids(&scratch, "leaders"), pids(&scratch, "children"));
-    assert_eq!((leaders.len(), children.len()), (2, 2));
-    assert!(
-        is_gone(leaders[1]) && is_gone(children[1]),
-        "Close left the harness or its child running"
-    );
+    assert!(second.0.gone(GONE_WITHIN), "Close left the harness running");
+    assert!(second.1.gone(GONE_WITHIN), "Close left its child running");
     shell.window.destroy();
 }
