@@ -12,7 +12,7 @@ use gtk::gio;
 use gtk::glib;
 
 /// Every themed icon name the app puts on screen (the tray's own mark icons are written by `tray`).
-pub const USED: [&str; 23] = [
+pub const USED: [&str; 24] = [
     "computer-symbolic",
     "dialog-error-symbolic",
     "dialog-warning-symbolic",
@@ -20,6 +20,7 @@ pub const USED: [&str; 23] = [
     "document-properties-symbolic",
     "edit-copy-symbolic",
     "go-next-symbolic",
+    "go-previous-symbolic",
     "go-top-symbolic",
     "help-about-symbolic",
     "media-playback-pause-symbolic",
@@ -75,6 +76,7 @@ mod tests {
         for file in [
             "detail",
             "general",
+            "learning_page",
             "pages",
             "rows",
             "scheduling",
