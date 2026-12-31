@@ -687,7 +687,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$result.learningListening) 'the Learning page is not listening to its session.'
       Assert-That ($learning.error -eq '') "the Learning page shows the failure '$($learning.error)'."
       Assert-That ($learning.text -cnotmatch 'Mac') "the Learning page names the Mac: $($learning.text)"
-      $groups = if ($learning.rows) { @($learning.rows -split ' \| ') } else { @() }
+      $groups = @(if ($learning.rows) { $learning.rows -split ' \| ' })
       switch ($Prove) {
         'learning-empty' {
           Assert-That ($groups.Count -eq 0 -and $learning.status -eq 'Nothing learned yet | Learning fills as jobs run through the queue with resource monitoring on.') "the empty Learning page shows '$($learning.status)' and $($groups.Count) groups."
