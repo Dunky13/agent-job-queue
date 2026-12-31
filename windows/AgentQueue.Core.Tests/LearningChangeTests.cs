@@ -407,6 +407,45 @@ public sealed class LearningChangeTests
     }
 
     [Fact]
+    public async Task AReadThatWasAskedBeforeARefusalDoesNotTakeTheRefusalAway()
+    {
+        var (session, stand) = await Open(parameters: true);
+        var pin = session.PinAsync("scope:all", LearningPin.Significant);
+        stand.Applied(0, Answer(session.Detail!, "Pin saved."));
+        await (pin).Bounded();
+        stand.Answer(1, Page(0, 3, 3));
+        await (session.Idle()).Bounded();
+        var reload = session.ReloadGroupAsync();
+        // Said while the group is read again: it is newer than the read.
+        await (session.ConfirmMergeAsync(Id(1), [])).Bounded();
+        Assert.Equal((LearningWords.Busy, true), (session.Outcome!.Text, session.Outcome.Refusal));
+        stand.Answer(1, GroupWithParameters(1, revision: 6));
+        await (reload).Bounded();
+        Assert.Equal(LearningWords.Busy, session.Outcome!.Text);
+        // A reload asked after it, and answered, is the person starting again.
+        var again = session.ReloadGroupAsync();
+        stand.Answer(2, GroupWithParameters(1, revision: 6));
+        await (again).Bounded();
+        Assert.Null(session.Outcome);
+    }
+
+    [Fact]
+    public async Task ALaterRefusalReplacesCouldNotConfirmAsOnTheMac()
+    {
+        var (session, stand) = await Open(parameters: true);
+        var save = session.PinAsync("scope:all", LearningPin.Significant);
+        stand.Refused(0, "Learning changed since you opened it; refresh before saving");
+        await (save).Bounded();
+        Assert.StartsWith("Could not confirm the correction.", session.Outcome!.Text, StringComparison.Ordinal);
+        stand.Answer(1, Page(0, 3, 3));
+        await (session.Idle()).Bounded();
+        // The person went on and was refused something else: that is what is said now, and the earlier warning is not kept beside it.
+        await (session.ConfirmMergeAsync(Id(1), [])).Bounded();
+        Assert.True(session.Outcome!.Refusal);
+        Assert.DoesNotContain("Could not confirm", session.Outcome.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task AChangeGoRefusesIsToldInGosWordsWithWhatToDoAndKeepsEverything()
     {
         var (session, stand) = await Open();

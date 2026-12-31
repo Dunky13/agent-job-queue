@@ -236,7 +236,8 @@ internal sealed partial class LearningPage : UserControl
     {
         if (id.Length == 0) return;
         lastOpener = null;
-        pendingFocus = true;
+        // As for a row: a group asked for during a change is refused, and the keyboard stays where it is.
+        pendingFocus = !session.Changing;
         Fault.Run(() => session.ShowAsync(id));
     }
 
@@ -265,7 +266,9 @@ internal sealed partial class LearningPage : UserControl
     {
         // While a change is on its way Close closes nothing, so it moves nothing either.
         if (session.Changing) return;
-        var inside = IsInside(HeldBy(), inspectorHost);
+        // The sentence above the group goes with it, so a keyboard on its Dismiss button is in what is closing.
+        var held = HeldBy();
+        var inside = IsInside(held, inspectorHost) || IsInside(held, outcomeBanner);
         var opener = session.Selected is { } id ? id : null;
         session.Close();
         Render();

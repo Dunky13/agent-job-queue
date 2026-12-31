@@ -25,7 +25,8 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
     /// <summary>One read of the list: the page, the search and the filters it is for, and whether an open group stays open.</summary>
     internal sealed record ListRequest(int Offset, string Query, LearningFilter Filter, bool Keep, int Generation, bool Person, ReadAfter After = ReadAfter.No);
 
-    private sealed record GroupRequest(string Id, int Generation, bool Reload = false);
+    // ClearsOutcome: what the last change said when a Reload Group was asked, which is taken away only if nothing has been said since.
+    private sealed record GroupRequest(string Id, int Generation, int? ClearsOutcome = null);
 
     // The list.
     private ListRequest? asked, queued;
@@ -371,7 +372,7 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
 
     private Task ReadGroupAsync(bool reload = false)
     {
-        var request = new GroupRequest(Selected!, selectGeneration, reload);
+        var request = new GroupRequest(Selected!, selectGeneration, reload ? OutcomeEvent : null);
         GroupLoading = true;
         if (groupRunning)
         {
@@ -439,7 +440,8 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
                 MemberQuery = answer.MemberPage.Query;
                 GroupError = null;
                 RestoreDraft(answer);
-                if (request.Reload) Outcome = null;
+                // A refusal said while this read was on its way is newer than the read and stays.
+                if (request.ClearsOutcome == OutcomeEvent) Outcome = null;
             }
             else
             {
@@ -661,7 +663,7 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
             Tell(original, Words.Fill(LearningWords.ConfirmFailed, failure ?? ""), refusal: true);
             // The change may have been applied (the answer never came): the list is read again, without saying it was saved.
             var (shownOffset, shownQuery, shownFilter) = Wanted;
-            _ = AskAsync(shownOffset, shownQuery, shownFilter, keep: true, after: ReadAfter.Unconfirmed);
+            Observe(AskAsync(shownOffset, shownQuery, shownFilter, keep: true, after: ReadAfter.Unconfirmed));
             return;
         }
         Merge.Clear();
@@ -685,7 +687,7 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
         Tell(answer.Profile.Id, answer.Message ?? "", refusal: false);
         // The list is read again to show what the change did; it opens and closes nothing.
         var (offset, query, filter) = Wanted;
-        _ = AskAsync(offset, query, filter, keep: true, after: ReadAfter.Applied);
+        Observe(AskAsync(offset, query, filter, keep: true, after: ReadAfter.Applied));
     }
 
     // ---- The open group's workloads ----

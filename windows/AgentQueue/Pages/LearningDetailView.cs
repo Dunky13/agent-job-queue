@@ -81,7 +81,10 @@ internal sealed class LearningDetailView : UserControl
         back.Visibility = Visibility.Collapsed;
         back.Click += (_, _) =>
         {
-            if (session.UngroupedFrom is { } from) Fault.Run(() => session.OpenAsync(from.Id));
+            if (session.UngroupedFrom is not { } from) return;
+            // The group on screen is about to be replaced, and the link goes with it: the keyboard goes to Close first, which stays (and nothing moves during a change, which refuses this).
+            if (!session.Changing) _ = closeButton.Focus(FocusState.Programmatic);
+            Fault.Run(() => session.OpenAsync(from.Id));
         };
         var facts = Ui.Row(Ui.Space(2));
         facts.Children.Add(confidence);
@@ -494,6 +497,11 @@ internal sealed class LearningDetailView : UserControl
             else if (Resolve(parkedKey) is { } again && again.Value.IsEnabled)
             {
                 _ = again.Value.Focus(FocusState.Programmatic);
+                (parkedKey, parkedAt) = (null, null);
+            }
+            else if (Resolve(parkedKey) is null && !session.Changing && !session.InFlight)
+            {
+                // The control it was waiting for is gone (a workload that was split out), and what was on its way has ended: a new one by that name is not the person's place.
                 (parkedKey, parkedAt) = (null, null);
             }
             return;

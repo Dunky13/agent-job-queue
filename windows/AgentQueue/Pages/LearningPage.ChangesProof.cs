@@ -61,7 +61,7 @@ internal sealed partial class LearningPage
         return null;
     }
 
-    // Answers the question that is open: the button the person presses, or Cancel (which is what Escape and Enter do).
+    // Answers the question that is open: the button the person presses, or Cancel (the question closed without an answer, which is how Escape leaves it).
     private async Task AnswerAsync(ContentDialog dialog, string? label)
     {
         var done = answered ?? throw new InvalidOperationException("No question is open.");
@@ -181,9 +181,13 @@ internal sealed partial class LearningPage
         Check("the keyboard goes to the group when the refusal is dismissed, because the list is under it", ReferenceEquals(Held, inspector.CloseButton) && !outcome.Visible());
         var narrowPin = (Button)inspector.Action("pin:scope:all:clear")!;
         _ = narrowPin.Focus(FocusState.Keyboard);
+        sent = recorded.Changes.Count;
         Press(narrowPin);
         await IdleAsync();
-        Check("after a change at this width the keyboard is on the group", IsInside(Held, inspectorHost) && InspectorIsAPage);
+        // What this change said is what must still be above the group later; it is read from the screen when it is said, not written down here.
+        var lastSaid = Said();
+        Check("after a change at this width the change was sent, it said something, and the keyboard is on the group",
+            recorded.Changes.Count == sent + 1 && LastChange().StartsWith("significance ", StringComparison.Ordinal) && lastSaid.Length > 0 && IsInside(Held, inspectorHost) && InspectorIsAPage);
         session.SetNarrow(false);
         UpdateLayout();
 
@@ -195,7 +199,7 @@ internal sealed partial class LearningPage
         UpdateLayout();
         Check("a refresh keeps what was typed", inspector.NameBox.Text == "Kept while refreshing" && session.HasUnsavedCorrections);
         Check("a narrow window keeps the group and what was typed, and the group is the page", session.Selected == sig && inspector.NameBox.Text == "Kept while refreshing" && InspectorIsAPage);
-        Check("what a change said is above the group when the group is the page", outcomeBanner.Visibility == Visibility.Visible && outcomeBanner.ActualHeight > 0 && Said() == "Workload ungrouped. Its measurements are preserved and it stays out of automatic grouping.");
+        Check("what a change said is above the group when the group is the page", outcomeBanner.Visibility == Visibility.Visible && outcomeBanner.ActualHeight > 0 && Said() == lastSaid);
         session.SetNarrow(false);
         UpdateLayout();
         Press(inspector.ReloadButton);
@@ -216,7 +220,9 @@ internal sealed partial class LearningPage
         Check("the keyboard waits on Close meanwhile", ReferenceEquals(Held, inspector.CloseButton));
         Press(refresh);
         rows.Values.First(r => r.Profile.Id != sig).Activate();
+        OpenGroup(rows.Values.First(r => r.Profile.Id != sig).Profile.Id);
         await Task.Yield();
+        Check("a group asked for meanwhile, by a row or by a job's link, does not move the keyboard", ReferenceEquals(Held, inspector.CloseButton));
         Check("a refresh asked meanwhile reads nothing", recorded.ListReads == reads);
         Check("a group asked for meanwhile is not opened, and says so", session.Selected == sig && Said() == LearningWords.OpenWhenDone);
         hold.SetResult();
@@ -317,9 +323,11 @@ internal sealed partial class LearningPage
         Check("the keyboard is somewhere in the page after the workload it was on is gone", Held is not null && IsInside(Held, this));
 
         var original = session.UngroupedFrom!.Value.Id;
+        _ = inspector.BackLink.Focus(FocusState.Keyboard);
         new HyperlinkButtonAutomationPeer(inspector.BackLink).Invoke();
         await IdleAsync();
         Check("the way back opens that group and takes the sentence away", session.Selected == original && !outcome.Visible() && inspector.BackLink.Visibility == Visibility.Collapsed);
+        Check("the keyboard is on Close of the group the way back opened, not where the link was", ReferenceEquals(Held, inspector.CloseButton));
 
         sent = recorded.Changes.Count;
         Press(inspector.ResetButton);
@@ -341,14 +349,24 @@ internal sealed partial class LearningPage
         recorded.FailNextChange = "Learning changed since you opened it; refresh before saving";
         await TypeAsync(inspector.NameBox, "Refused");
         told = Announce.Log.Count;
+        var listReads = recorded.ListReads;
         Press(inspector.SaveButton);
         await IdleAsync();
         seen["refused"] = Said();
         Check("a refusal is Go's sentence with what to do, above the page, once", Said() == "Could not confirm the correction. Learning changed since you opened it; refresh before saving Reload to check whether it was applied before retrying. Your edits are preserved."
             && Announce.Log.Skip(told).Count(m => m == Said()) == 1);
-        Check("the person's edits are kept and nothing was read after a change that was not made", inspector.NameBox.Text == "Refused");
+        Check("the person's edits are kept and the list is read once to see whether the change was applied", inspector.NameBox.Text == "Refused" && recorded.ListReads == listReads + 1);
         Press(dismiss);
         Check("the person takes it away", !outcome.Visible() && outcomeBanner.Visibility == Visibility.Collapsed);
+
+        // Escape with the keyboard on Dismiss closes the group, and the sentence goes with it: the keyboard goes to a row that is on screen, not into what is gone.
+        recorded.FailNextChange = "Learning changed since you opened it; refresh before saving";
+        Press(inspector.SaveButton);
+        await IdleAsync();
+        _ = dismiss.Focus(FocusState.Keyboard);
+        Check("Escape on the sentence's Dismiss closes the group, and the keyboard is on the list", ReferenceEquals(Held, dismiss) && inspector.PressEscape() && session.Selected is null && !outcome.Visible() && Held is not null && IsInside(Held, pane));
+        OpenGroup(sig);
+        await IdleAsync();
         Check("the way to a group's controls is by name and role: Save, Reset and Reload are buttons", new Button[] { inspector.SaveButton, inspector.ResetButton, inspector.ReloadButton }.All(b => FrameworkElementAutomationPeer.CreatePeerForElement(b).GetAutomationControlType() == AutomationControlType.Button));
         Check("the group's text is Go's, as text, in the page at the end", AllText(this).All(t => !t.Contains("Mac", StringComparison.Ordinal)));
         Check("the proof ends with the corrections not sent and the page as it was", !session.Changing && !session.InFlight);
