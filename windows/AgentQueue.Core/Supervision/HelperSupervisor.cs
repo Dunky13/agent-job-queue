@@ -1,5 +1,6 @@
 using AgentQueue.Core.Cli;
 using AgentQueue.Core.Contract;
+using AgentQueue.Core.Shell;
 
 namespace AgentQueue.Core.Supervision;
 
@@ -60,6 +61,13 @@ public sealed class HelperSupervisor : IAsyncDisposable
     /// </summary>
     public static readonly TimeSpan ExitDrain = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// How often a <c>wait</c> from <c>setup next</c> is asked again, and for how many asks: thirty seconds at most (ADR 0014, the Windows holder
+    /// note), after which the wait is a requirement the operator sees (<see cref="SetupKind.Stalled"/>).
+    /// </summary>
+    public static readonly TimeSpan SetupPoll = TimeSpan.FromSeconds(2);
+    public const int SetupPolls = 15;
+
     private const string Unreadable = "The build of the helpers on disk cannot be read, so they were not started. Trying again.";
     private const string CouldNotPrepare = "Agent Queue could not prepare to start its helpers."; // the Mac's sentence; the cause is in Diagnostic
     private const string Restarting = "Agent Queue's helpers stopped unexpectedly. Restarting them.";
@@ -68,6 +76,8 @@ public sealed class HelperSupervisor : IAsyncDisposable
     // Runs before every attempt: puts back a helper an installer left renamed and, once, deletes the old images that remain.
     // It returns why a helper could not be put back, or null.
     private readonly Func<string?>? prepare;
+    // Asked before every start of supervise (ADR 0014, decision 6): supervise starts only when Go says there is nothing to do. Null for a run that has no helpers.
+    private readonly Func<CancellationToken, Task<SetupState>>? setup;
     private readonly string installDirectory;
     private readonly int ownBuild;
     private readonly ISuperviseLauncher launcher;
@@ -78,7 +88,12 @@ public sealed class HelperSupervisor : IAsyncDisposable
     // properties, Retry and Quit, is never kept waiting for another launch.
     private readonly SemaphoreSlim launchGate;
     private readonly TimeSpan launchWait;
-    private CancellationTokenSource? gateWait;
+    private CancellationTokenSource? attemptCancel;
+    private readonly SemaphoreSlim askGate = new(1, 1);
+    private SetupState? lastAnswer, stalled;
+    private bool setupRefused, personAsked;
+    // Ends the questions that are asked outside an attempt (Check again while the helpers run) when Quit comes; an attempt has its own.
+    private CancellationTokenSource lifetime = new();
     private readonly object gate = new();
     private readonly Dictionary<string, HelperState> helpers = [];
     private readonly List<string> lines = [];
@@ -91,11 +106,12 @@ public sealed class HelperSupervisor : IAsyncDisposable
 
     public HelperSupervisor(string installDirectory, int ownBuild, ISuperviseLauncher launcher, IProcessRunner runner,
         Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, TimeSpan? exitDrain = null,
-        Func<string?>? prepare = null, SemaphoreSlim? launchGate = null, TimeSpan? launchWait = null)
+        Func<string?>? prepare = null, Func<CancellationToken, Task<SetupState>>? setup = null, SemaphoreSlim? launchGate = null, TimeSpan? launchWait = null)
     {
         this.launchGate = launchGate ?? ProcessLaunch.Gate;
         this.launchWait = launchWait ?? TimeSpan.FromSeconds(10);
         this.prepare = prepare;
+        this.setup = setup;
         this.exitDrain = exitDrain ?? ExitDrain;
         this.installDirectory = installDirectory;
         this.ownBuild = ownBuild;
@@ -106,6 +122,12 @@ public sealed class HelperSupervisor : IAsyncDisposable
     }
 
     public Startup Startup { get; private set; } = Startup.NotStarted;
+
+    /// <summary>The last answer of <c>setup next</c>: null until the first question, <see cref="SetupKind.Checking"/> while one is asked.</summary>
+    public SetupState? Setup { get; private set; }
+
+    /// <summary>How long the last setup question took, waits included: what a start with a sound install costs before <c>supervise</c> launches.</summary>
+    public TimeSpan SetupTook { get; private set; }
 
     /// <summary>The sentence under Starting and Failed; empty otherwise.</summary>
     public string Message { get; private set; } = "";
@@ -148,8 +170,10 @@ public sealed class HelperSupervisor : IAsyncDisposable
             wanted = true;
             stopping = false;
             stop = null;
+            if (lifetime.IsCancellationRequested) lifetime = new CancellationTokenSource();
         }
-        return AttemptAsync(cancellation);
+        // Off the caller's thread, whatever it is: the restore, the build probe and the question start processes and read files.
+        return Task.Run(() => AttemptAsync(cancellation), CancellationToken.None);
     }
 
     // Puts back a helper an installer left renamed; the reason it could not is returned, never thrown.
@@ -165,24 +189,58 @@ public sealed class HelperSupervisor : IAsyncDisposable
         }
     }
 
-    // One launch attempt: the build check, then supervise. Never two at once, never after a stop began.
-    private async Task AttemptAsync(CancellationToken cancellation)
+    // One launch attempt, in this order: put back what an installer renamed, check the build on disk (a mismatch is the clearest thing to say, and an older helper may not
+    // know the next question), ask setup, wait for the launch gate, then supervise. Never two at once, never after a stop began. One cancellation, which Quit
+    // cancels, covers every wait in it: the build probe, the question, the poll between questions and the gate. byPerson is a press of Check again or Retry.
+    //
+    // Every way it ends is one outcome that the startup line and the setup page both read: the build missing or unreadable, a build that differs, setup's answer, a launch that
+    // failed, a stop, or the helpers started (Refuse and the Ready that setup's own answer is). So no path leaves the page on "Checking…", and a request made while an attempt
+    // runs (--setup, Check again) is remembered (personAsked) and answered by that attempt's result, which is then published even when it says what the last one did.
+    private async Task AttemptAsync(CancellationToken cancellation, bool byPerson = false)
     {
+        CancellationTokenSource? cancel = null;
+        var running = false;
         lock (gate)
         {
-            if (!wanted || stopping || session is not null || attempting) return;
-            attempting = true;
-            waiting?.Cancel();
-            waiting = null;
-            Set(Startup.Starting, "Starting…");
+            if (!wanted || stopping) return;
+            if (session is not null)
+            {
+                running = byPerson; // supervise started meanwhile: a person's press is then the question of Check again with the helpers running
+            }
+            else if (attempting)
+            {
+                if (byPerson)
+                {
+                    personAsked = true;
+                    PublishSetup(SetupState.Checking, force: false); // the person sees the question at once; the attempt that is running answers it
+                }
+            }
+            else
+            {
+                attempting = true;
+                personAsked = false; // this attempt answers what was asked before it began
+                waiting?.Cancel();
+                waiting = null;
+                cancel = attemptCancel = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                // The question is shown before the build is read, so a press on the page for a missing or differing build is seen at once; an automatic try again of a
+                // setup refusal leaves what the person reads as it is, instead of flipping it to "Starting…" every ten seconds.
+                if (byPerson) PublishSetup(SetupState.Checking, force: false);
+                if (byPerson || !setupRefused) Set(Startup.Starting, "Starting…");
+            }
         }
+        if (cancel is null)
+        {
+            if (running) _ = await AskSetupAsync(starting: false, byPerson: true, publish: true, CancellationToken.None).ConfigureAwait(false);
+            return;
+        }
+        var token = cancel.Token;
         try
         {
             var notRestored = Prepare();
             int? onDisk = null;
             try
             {
-                var result = await runner.RunAsync(Executable, ["version", "--build"], null, TimeSpan.FromSeconds(10), cancellation).ConfigureAwait(false);
+                var result = await runner.RunAsync(Executable, ["version", "--build"], null, TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
                 if (result.ExitCode == 0) onDisk = BuildPin.ParseOutput(result.Output);
             }
             catch (ClientException)
@@ -190,46 +248,59 @@ public sealed class HelperSupervisor : IAsyncDisposable
                 // A build that cannot be read is the same refusal as an unreadable answer.
             }
             var refusal = BuildPin.Refusal(onDisk, ownBuild);
-            var holding = false;
-            if (refusal is null)
+            if (refusal is not null)
             {
-                switch (await TakeLaunchGateAsync(cancellation).ConfigureAwait(false))
+                // An unreadable build (a program missing, quarantined or damaged) is tried again at the throttle's pace and offers the way out, running the installer again; a real
+                // mismatch waits for the update to finish (Retry, or the next launch, tries again).
+                var unreadable = onDisk is null;
+                Refuse(byPerson, new SetupState(unreadable ? SetupKind.Unavailable : SetupKind.Mismatch, refusal, [], Blocking: true), refusal, notRestored, retry: unreadable, giveUp: !unreadable);
+                return;
+            }
+            if (setup is not null)
+            {
+                var state = await AskSetupAsync(starting: true, byPerson, publish: false, token).ConfigureAwait(false);
+                if (state is null) return; // a stop began meanwhile
+                if (!state.AllowsStart)
                 {
-                    case GateResult.Ended:
-                        return; // a stop began, or this attempt was cancelled, while another launch was finishing: nothing launches
-                    case GateResult.TimedOut:
-                        // Another launch did not finish in time: a failed attempt like any other, tried again at the throttle's pace.
-                        lock (gate)
-                        {
-                            lastStart = now();
-                            if (!wanted || stopping) return;
-                            Diagnostic = "Another launch has not finished.";
-                            Set(Startup.Failed, CouldNotPrepare);
-                            Schedule();
-                        }
-                        return;
-                    default:
-                        holding = true;
-                        break;
+                    // supervise does not start, and is asked again at the throttle's pace until Go says there is nothing to do: a requirement the person clears, a wait that
+                    // ran out and a check that could not answer all end by themselves, with no press of a button (the Linux app does the same).
+                    Refuse(byPerson, state with { Blocking = true }, state.Kind switch
+                    {
+                        SetupKind.Attention => SetupWords.TrayAttention(state.Message),
+                        SetupKind.Stalled => SetupWords.TrayWaiting(state.Message),
+                        _ => state.Message,
+                    }, notRestored, retry: true, giveUp: false);
+                    return;
                 }
+                lock (gate)
+                {
+                    if (setupRefused)
+                    {
+                        setupRefused = false;
+                        Set(Startup.Starting, "Starting…"); // the refusal is over: the startup line says what is now under way, not the old refusal
+                    }
+                }
+            }
+            // The gate is taken after the questions, never during them: the launches they make wait on it themselves.
+            var holding = false;
+            switch (await TakeLaunchGateAsync(token).ConfigureAwait(false))
+            {
+                case GateResult.Ended:
+                    return; // a stop began, or this attempt was cancelled, while another launch was finishing: nothing launches
+                case GateResult.TimedOut:
+                    // Another launch did not finish in time: a failed attempt like any other, tried again at the throttle's pace.
+                    RefuseLaunch(byPerson, "Another launch has not finished.");
+                    return;
+                default:
+                    holding = true;
+                    break;
             }
             try
             {
                 lock (gate)
                 {
-                    lastStart = now(); // as the Mac: measured from after the build was read, whether or not it was readable
-                    // A stop that began while the build was being read wins: nothing launches after Quit.
+                    lastStart = now();
                     if (!wanted || stopping) return;
-                    if (refusal is not null)
-                    {
-                        // An unreadable build is tried again at the throttle's pace; a real mismatch waits for the update to
-                        // finish (Retry, or the next launch, tries again).
-                        Diagnostic = notRestored ?? ""; // why a helper is still missing, when that is why; cleared otherwise
-                        if (onDisk is null) Schedule();
-                        else wanted = false;
-                        Set(Startup.Failed, refusal);
-                        return;
-                    }
                     try
                     {
                         Diagnostic = notRestored ?? ""; // a helper that could not be put back is still said, though supervise runs
@@ -241,10 +312,12 @@ public sealed class HelperSupervisor : IAsyncDisposable
                     {
                         // Launching can fail for lack of the job (a failed AssignProcessToJobObject is fatal here: without it only the
                         // lifeline would guard supervise) and is tried again at the throttle's pace.
-                        Diagnostic = error.Message;
-                        Set(Startup.Failed, CouldNotPrepare);
-                        Schedule();
+                        RefuseLaunch(byPerson, error.Message);
+                        return;
                     }
+                    // Started: setup's all-clear is published now, and a request that came in meanwhile is answered with it.
+                    stalled = null;
+                    if (setup is not null) PublishSetup(SetupState.Ready, ConsumePersonAsked() || byPerson);
                 }
             }
             finally
@@ -252,40 +325,198 @@ public sealed class HelperSupervisor : IAsyncDisposable
                 if (holding) launchGate.Release();
             }
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // Quit ended the question, the wait between two of them or the wait for the gate: nothing launches.
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or AggregateException or IOException or InvalidOperationException)
+        {
+            // A process that could not be started or ended (a scanner holding it, say) is a failed attempt like any other, tried again at the throttle's pace.
+            var said = SetupWords.CouldNotCheck(error.Message);
+            Refuse(byPerson, new SetupState(SetupKind.Unavailable, said, [], Blocking: true), said, error.Message, retry: true, giveUp: false);
+        }
         finally
         {
-            lock (gate) attempting = false;
+            bool again;
+            lock (gate)
+            {
+                attempting = false;
+                if (ReferenceEquals(attemptCancel, cancel)) attemptCancel = null;
+                again = personAsked && wanted && !stopping; // a press that came after this attempt had answered: nobody has read it, so it is asked again
+            }
+            cancel.Dispose();
+            if (again) _ = Task.Run(() => CheckAgainAsync(), CancellationToken.None);
+        }
+    }
+
+    // An attempt that setup or the build check refuses ends here. The page state, the startup line, the diagnostic and whether the next try is scheduled or the attempt
+    // gives up are decided together, and published as blocking (so a requirement that was put down with Done comes back for it, and a crash of the helpers, which is not an
+    // attempt that is refused, never brings it back). A person's press, or one remembered, is answered by it.
+    private void Refuse(bool byPerson, SetupState page, string startupLine, string? diagnostic, bool retry, bool giveUp)
+    {
+        lock (gate)
+        {
+            lastStart = now();
+            if (!wanted || stopping) return;
+            Diagnostic = diagnostic ?? "";
+            setupRefused = true;
+            if (giveUp) wanted = false;
+            PublishSetup(page, ConsumePersonAsked() || byPerson);
+            Set(Startup.Failed, startupLine);
+            if (retry) Schedule();
+        }
+    }
+
+    // The helpers could not be launched (the launch gate was not free, or supervise could not be started): their failure, not setup's, so the startup line says it, as on
+    // main, and the page is not opened for it. A page that a requirement put up leaves, once, for setup's all-clear; a person who asked for the page is told in the helpers' words.
+    private void RefuseLaunch(bool byPerson, string diagnostic)
+    {
+        lock (gate)
+        {
+            lastStart = now();
+            if (!wanted || stopping) return;
+            Diagnostic = diagnostic;
+            setupRefused = false;
+            if (ConsumePersonAsked() || byPerson) PublishSetup(new SetupState(SetupKind.NotStarted, CouldNotPrepare, []), force: true);
+            else if (Setup is { Kind: SetupKind.Attention or SetupKind.Stalled or SetupKind.Unavailable or SetupKind.Mismatch }) PublishSetup(SetupState.Ready, force: false);
+            Set(Startup.Failed, CouldNotPrepare);
+            Schedule();
+        }
+    }
+
+    private bool ConsumePersonAsked()
+    {
+        lock (gate)
+        {
+            var asked = personAsked;
+            personAsked = false;
+            return asked;
+        }
+    }
+
+    /// <summary>
+    /// Asks <c>setup next</c>, one question at a time, and publishes the answer in <see cref="Setup"/>. A <c>wait</c> is asked again every <see cref="SetupPoll"/> up to
+    /// <see cref="SetupPolls"/> times, quietly (the startup line and, where the page is up, its note say why); the last one is <see cref="SetupKind.Stalled"/>, and once a wait has
+    /// run out it is asked one question per attempt, and stays Stalled while the answer is still a wait, so the page does not flip between two states. The question being asked
+    /// is published only for a person who pressed a button, so an automatic try again never flips the page. publish: whether the answer is published here; an attempt
+    /// publishes it itself, once it knows how it ends. Null when a stop began.
+    /// </summary>
+    private async Task<SetupState?> AskSetupAsync(bool starting, bool byPerson, bool publish, CancellationToken cancellation)
+    {
+        if (setup is null) return SetupState.Ready;
+        await askGate.WaitAsync(cancellation).ConfigureAwait(false);
+        try
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            if (byPerson) PublishSetup(SetupState.Checking, force: false);
+            for (var poll = 0; ; poll++)
+            {
+                // Quit can arrive before the question and while it is asked; nothing starts after it.
+                lock (gate)
+                {
+                    if (stopping) return null;
+                }
+                SetupState state;
+                try
+                {
+                    state = await setup(cancellation).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is System.ComponentModel.Win32Exception or AggregateException or IOException or InvalidOperationException)
+                {
+                    // A process that could not be started or ended is a check that could not answer, for the attempt and for Check again alike.
+                    state = new SetupState(SetupKind.Unavailable, SetupWords.CouldNotCheck(error.Message), []);
+                }
+                lock (gate)
+                {
+                    if (stopping) return null;
+                }
+                if (state.Kind == SetupKind.Waiting)
+                {
+                    if (stalled is null && poll < SetupPolls)
+                    {
+                        if (starting) Set(Startup.Starting, state.Message);
+                        PublishSetup(SetupState.Asking(state.Message), force: false);
+                        await delay(SetupPoll, cancellation).ConfigureAwait(false);
+                        continue;
+                    }
+                    state = stalled = state with { Kind = SetupKind.Stalled };
+                }
+                else
+                {
+                    stalled = null;
+                }
+                lock (gate) SetupTook = clock.Elapsed;
+                if (publish) PublishSetup(state, ConsumePersonAsked() || byPerson);
+                return state;
+            }
+        }
+        finally
+        {
+            askGate.Release();
+        }
+    }
+
+    // An answer that says what the last one said is that one, so nothing that shows it is rebuilt or announced again; Checking is never an answer. force: a person asked,
+    // so the answer is published, and Changed raised, even when it is the one already there.
+    private void PublishSetup(SetupState state, bool force)
+    {
+        lock (gate)
+        {
+            if (state.Kind != SetupKind.Checking)
+            {
+                if (lastAnswer is { } before && before.Same(state)) state = before;
+                lastAnswer = state;
+            }
+            if (!force && Setup is { } current && current.Same(state)) return;
+            Setup = state;
+        }
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// The setup page's Check again. With no <c>supervise</c> running it is a Retry, which asks first and starts the helpers once Go says there
+    /// is nothing to do; with one running (the page was asked for by <c>--setup</c>) it only asks. The work is off the caller's thread either way, and Quit ends it.
+    /// </summary>
+    public async Task CheckAgainAsync()
+    {
+        bool running;
+        CancellationToken token;
+        lock (gate)
+        {
+            running = session is not null;
+            token = lifetime.Token;
+        }
+        if (!running)
+        {
+            await RetryAsync().ConfigureAwait(false);
+            return;
+        }
+        try
+        {
+            _ = await Task.Run(() => AskSetupAsync(starting: false, byPerson: true, publish: true, token), CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // Quit ended the question.
         }
     }
 
     private enum GateResult { Acquired, TimedOut, Ended }
 
-    // Waits for the launch gate, bounded, and ended by a stop (or the attempt's own cancellation). Holds nothing of the supervisor while it waits. Rechecks, once it has the gate,
-    // that the supervisor still wants a launch: the caller does that again under its lock.
+    // Waits for the launch gate, bounded, and ended by the attempt's cancellation. Holds nothing of the supervisor while it waits.
     private async Task<GateResult> TakeLaunchGateAsync(CancellationToken cancellation)
     {
-        CancellationTokenSource give;
         lock (gate)
         {
             if (!wanted || stopping) return GateResult.Ended;
-            give = gateWait = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         }
         try
         {
-            if (!await launchGate.WaitAsync(launchWait, give.Token).ConfigureAwait(false)) return GateResult.TimedOut;
-            return GateResult.Acquired;
+            return await launchGate.WaitAsync(launchWait, cancellation).ConfigureAwait(false) ? GateResult.Acquired : GateResult.TimedOut;
         }
         catch (OperationCanceledException)
         {
             return GateResult.Ended;
-        }
-        finally
-        {
-            lock (gate)
-            {
-                if (ReferenceEquals(gateWait, give)) gateWait = null;
-            }
-            give.Dispose();
         }
     }
 
@@ -300,7 +531,12 @@ public sealed class HelperSupervisor : IAsyncDisposable
             try
             {
                 if (wait > TimeSpan.Zero) await delay(wait, cancellation.Token).ConfigureAwait(false);
-                lock (gate) { if (ReferenceEquals(waiting, cancellation)) waiting = null; }
+                lock (gate)
+                {
+                    // A Retry or a stop that ended this wait just as its delay ran out has taken over: its own attempt runs, and this one would start cancelled and be dropped.
+                    if (cancellation.IsCancellationRequested || !ReferenceEquals(waiting, cancellation)) return;
+                    waiting = null;
+                }
                 await AttemptAsync(cancellation.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -323,15 +559,16 @@ public sealed class HelperSupervisor : IAsyncDisposable
                 wanted = true;
                 stopping = false;
                 stop = null;
+                if (lifetime.IsCancellationRequested) lifetime = new CancellationTokenSource();
                 waiting?.Cancel();
                 waiting = null;
             }
         }
-        if (current is null) await AttemptAsync(CancellationToken.None).ConfigureAwait(false);
+        if (current is null) await Task.Run(() => AttemptAsync(CancellationToken.None, byPerson: true), CancellationToken.None).ConfigureAwait(false);
         else
         {
             // supervise restarts a helper it cannot start; a helper that is missing is put back first, so Retry can work.
-            var notRestored = Prepare();
+            var notRestored = await Task.Run(Prepare, CancellationToken.None).ConfigureAwait(false);
             lock (gate) Diagnostic = notRestored ?? ""; // a running supervise has launched, so the only thing to say is the restore's
             await current.SendAsync(SuperviseProtocol.Command.Retry).ConfigureAwait(false);
         }
@@ -374,7 +611,8 @@ public sealed class HelperSupervisor : IAsyncDisposable
             stopping = true;
             waiting?.Cancel();
             waiting = null;
-            gateWait?.Cancel(); // an attempt that is waiting for another launch to finish launches nothing
+            lifetime.Cancel(); // a question asked outside an attempt (Check again while the helpers run) ends too
+            attemptCancel?.Cancel(); // an attempt that is asking, waiting between questions or waiting for another launch to finish launches nothing
             current = session;
             finished = reading;
         }

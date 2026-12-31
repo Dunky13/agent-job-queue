@@ -21,6 +21,12 @@ internal interface IDesktop
     /// </summary>
     void Reveal(string path);
 
+    /// <summary>
+    /// Shows one of the installed programs in File Explorer, the file selected, or its folder when the file is gone (the usual reason it is named): only
+    /// <c>AgentQueue.exe</c>, <c>agent-heavy.exe</c> or <c>agent-remote.exe</c> in the folder this app runs from (<see cref="AgentQueue.Core.Shell.InstalledProgram"/>); any other path is refused.
+    /// </summary>
+    void RevealProgram(string path);
+
     /// <summary>Opens the phone address in the browser. Only an <c>https</c> address: nothing else is handed to the shell.</summary>
     void OpenAddress(string url);
 
@@ -57,6 +63,18 @@ internal sealed class ShellDesktop : IDesktop
         var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
         // Through the shell, which never lets the child inherit a handle of this app, and so takes no part in the launch gate; it is the full path of explorer.exe all the same.
         using var _ = Process.Start(new ProcessStartInfo(explorer) { UseShellExecute = true, Arguments = "/select,\"" + path + "\"" });
+    }
+
+    public void RevealProgram(string path)
+    {
+        var directory = AppContext.BaseDirectory;
+        var program = AgentQueue.Core.Shell.InstalledProgram.Expected(path, directory)
+            ?? throw new InvalidOperationException($"{Path.GetFileName(path)} is not one of the programs Agent Queue installs.");
+        // explorer.exe from the Windows directory, never found through the search path. A missing program is why the person is here, so its folder opens instead.
+        var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        var arguments = File.Exists(program) ? "/select,\"" + program + "\"" : "\"" + Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)) + "\"";
+        // Through the shell, as Reveal's: a direct start can hand Explorer the handles of whatever started this app.
+        using var _ = Process.Start(new ProcessStartInfo(explorer) { UseShellExecute = true, Arguments = arguments });
     }
 
     public void OpenAddress(string url)
@@ -119,6 +137,12 @@ internal sealed class RecordingDesktop : IDesktop
     {
         Refuse();
         Record("reveal", path);
+    }
+
+    public void RevealProgram(string path)
+    {
+        Refuse();
+        Record("reveal-program", path);
     }
 
     public void OpenAddress(string url)
