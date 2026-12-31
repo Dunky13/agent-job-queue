@@ -227,6 +227,18 @@ impl Command {
         Self::new(&["assist", "parse", path, "--json"], 25)
     }
 
+    /// `profiles ARGS --json` as a read: Go answers a refusal as `{"error": ...}`, in its own words. 25 seconds, as the Mac's.
+    pub fn profiles_read(arguments: Vec<String>) -> Self {
+        let mut all = vec!["profiles".to_string()];
+        all.extend(arguments);
+        all.push("--json".into());
+        Self {
+            arguments: all,
+            structured_errors: true,
+            ..Self::new(&[], 25)
+        }
+    }
+
     /// `profiles merge|split|edit|significance ID --json` with the change as JSON on standard input, as Go reads it. Go answers
     /// a refusal (a stale revision) as `{"error": ...}`, in its own words.
     pub fn profiles_change(operation: &str, id: &str, payload: Vec<u8>) -> Self {

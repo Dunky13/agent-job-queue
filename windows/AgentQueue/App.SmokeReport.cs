@@ -14,8 +14,8 @@ public partial class App
 {
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, revisited, elapsedStarted;
-    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof, phoneProof, permissionsProof;
-    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted, phoneStarted, permissionsStarted;
+    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof, phoneProof, permissionsProof, assistProof;
+    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted, phoneStarted, permissionsStarted, assistStarted;
 
     private void ShowRecordedStartup(string state)
     {
@@ -98,6 +98,9 @@ public partial class App
             if (options.ProveGeneral && !RunPageProof(window.ProveGeneralAsync, ref generalStarted, generalProof, proof => generalProof = proof)) return;
             if (options.Page == "agents" && !window.AgentsRead) return;
             if (options.ProveAgents && !RunPageProof(window.ProveAgentsAsync, ref agentsStarted, agentsProof, proof => agentsProof = proof)) return;
+            // Ask agent over the recorded report, which the launch opens as a person would; with --assist-send, the answer too.
+            if (options.AssistOpen && !window.AssistReady) return;
+            if (options.ProveAssist && !RunPageProof(window.ProveAssistAsync, ref assistStarted, assistProof, proof => assistProof = proof)) return;
             if (options.Page == "phoneAccess" && !window.PhoneRead) return;
             if (options.ProvePhone && !RunPageProof(window.ProvePhoneAsync, ref phoneStarted, phoneProof, proof => phoneProof = proof)) return;
             if (options.Page == "permissions" && !window.PermissionsRead) return;
@@ -105,7 +108,7 @@ public partial class App
             if (options.AwaitStartup && supervisor is not { Startup: Startup.Ready or Startup.Failed }) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
-            var waiting = bounds is null || (options.Confirm is not null && popups == 0) || !window.DetailReady;
+            var waiting = bounds is null || (options.Confirm is not null && popups == 0) || (options.AssistOpen && popups == 0) || !window.DetailReady;
             if (waiting && DateTime.UtcNow - started < TimeSpan.FromSeconds(20)) return;
             reported = true;
             if (!options.QuitWhenJobRuns) smokeTimer.Stop();
@@ -146,6 +149,8 @@ public partial class App
                 ["phone"] = window.PhoneShown(),
                 ["phoneProof"] = phoneProof,
                 ["phoneListening"] = window.PhoneListening,
+                ["assist"] = window.AssistShown(),
+                ["assistProof"] = assistProof,
                 ["permissions"] = window.PermissionsShown(),
                 ["permissionsProof"] = permissionsProof,
                 ["queueNotes"] = window.QueueNotes(),

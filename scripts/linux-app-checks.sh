@@ -170,6 +170,22 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     capture setup-ready-narrow 360x700 "$appearance" --fixture "$linux_status" --setup --setup-answer "$fixtures/setup-next-linux-none.json"
     capture setup-before-wide 1400x800 "$appearance" --fixture "$linux_status"
   done
+  # The Learning row (WP10): the page from Go's own answers (`profiles list` and `profiles show`, recorded as `--learning-catalog` and
+  # `--learning-detail`: the capture asks Go for nothing and changes nothing), the list with the first group beside it, a group opened
+  # over the narrow list, the parameters of a group (a recorded group with a pin and two measured differences), and the empty list,
+  # light and dark. The "before" is the placeholder the scaffold showed for the page.
+  catalog=$fixtures/learning-catalog.json
+  group=$fixtures/learning-detail.json
+  parameters=$fixtures/learning-significance.json
+  for appearance in light dark; do
+    capture learning-wide 1400x900 "$appearance" --fixture "$linux_status" --page Learning --learning-catalog "$catalog" --learning-detail "$group"
+    capture learning-narrow 500x900 "$appearance" --fixture "$linux_status" --page Learning --learning-catalog "$catalog" --learning-detail "$group"
+    capture learning-detail-narrow 500x1200 "$appearance" --fixture "$linux_status" --page Learning --learning-catalog "$catalog" --learning-detail "$group" --select-group 48b8b25f3d96f52714c87fd024928622e2c741d69eeabaa76091717335a86d29
+    capture learning-parameters-wide 1400x1300 "$appearance" --fixture "$linux_status" --page Learning --learning-catalog "$catalog" --learning-detail "$parameters" --select-group 11186adb5849555f168b8fe74f688d3e276c592f2943f2d51f90b897d4c87c38
+    capture learning-empty-wide 1400x700 "$appearance" --fixture "$linux_status" --page Learning --learning-catalog "$fixtures/learning-empty-catalog.json" --learning-detail "$group"
+    capture learning-before-wide 1400x900 "$appearance" --fixture "$linux_status" --page Learning --debug-placeholder yes
+    capture learning-before-narrow 500x900 "$appearance" --fixture "$linux_status" --page Learning --debug-placeholder yes
+  done
   # The states the happy captures do not show: the advice hint beside the Parallel picker (the limit at 2, as the advice is
   # about), a refused headroom (text typed past Go's range, with Go's sentence), and a login item that is turned off elsewhere,
   # broken, or that this copy cannot write.

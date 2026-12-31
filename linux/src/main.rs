@@ -215,6 +215,20 @@ fn main() -> ExitCode {
                 window.set_assist_recording(read(path), answer.unwrap_or_default());
                 window.open_assist_when_shown(send);
             }
+            if let (Some(catalog), Some(detail), Source::Fixture(..)) =
+                (&options.learning_catalog, &options.learning_detail, &source)
+            {
+                let read = |path: &str| {
+                    std::fs::read(path).unwrap_or_else(|error| {
+                        eprintln!("agent-queue: cannot read {path}: {error}");
+                        std::process::exit(1);
+                    })
+                };
+                window.set_learning_recording(read(catalog), read(detail));
+            }
+            if let (Some(id), Source::Fixture(..)) = (&options.select_group, &source) {
+                window.open_learning(id);
+            }
             if let (Some(path), Source::Fixture(..)) = (&options.updates, &source) {
                 match std::fs::read(path) {
                     Ok(bytes) => window.set_updates_recording(bytes),

@@ -54,6 +54,10 @@ pub struct Options {
     /// System page and, with an answer, clicks Send (a capture, a test).
     pub assist_prepared: Option<String>,
     pub assist_answer: Option<String>,
+    /// The recorded answers of `profiles list` and `profiles show` the Learning page shows, and the group it opens (a capture, a test).
+    pub learning_catalog: Option<String>,
+    pub learning_detail: Option<String>,
+    pub select_group: Option<String>,
     /// The recorded session (`gnome-no-tray`, `kde`, ...) the Permissions page shows (a capture, a test).
     pub permissions: Option<String>,
     pub typed: Option<String>,
@@ -122,6 +126,9 @@ impl Options {
                 ("--setup-answer", Some(value)) => options.setup_answer = Some(value),
                 ("--assist-prepared", Some(value)) => options.assist_prepared = Some(value),
                 ("--assist-answer", Some(value)) => options.assist_answer = Some(value),
+                ("--learning-catalog", Some(value)) => options.learning_catalog = Some(value),
+                ("--learning-detail", Some(value)) => options.learning_detail = Some(value),
+                ("--select-group", Some(value)) => options.select_group = Some(value),
                 ("--permissions", Some(value)) => options.permissions = Some(value),
                 ("--typed-headroom", Some(value)) => options.typed = Some(value),
                 ("--page", Some(value)) => {
@@ -188,6 +195,9 @@ impl Options {
             || self.setup_answer.is_some()
             || self.assist_prepared.is_some()
             || self.assist_answer.is_some()
+            || self.learning_catalog.is_some()
+            || self.learning_detail.is_some()
+            || self.select_group.is_some()
             || self.permissions.is_some()
             || self.typed.is_some()
             || self.appearance.is_some()
@@ -359,6 +369,9 @@ mod tests {
             &["--setup-answer", "s.json"],
             &["--assist-prepared", "a.json"],
             &["--assist-answer", "a.json"],
+            &["--learning-catalog", "c.json"],
+            &["--learning-detail", "d.json"],
+            &["--select-group", "g"],
             &["--permissions", "kde"],
             &["--typed-headroom", "memory=5"],
             &["--appearance", "dark"],

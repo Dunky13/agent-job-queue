@@ -55,7 +55,8 @@ internal sealed class ShellDesktop : IDesktop
         if (!File.Exists(path)) throw new FileNotFoundException($"{path} is not there.", path);
         // explorer.exe from the Windows directory, never found through the search path; /select, names the file to highlight in its folder.
         var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-        using var _ = Process.Start(new ProcessStartInfo(explorer) { UseShellExecute = false, Arguments = "/select,\"" + path + "\"" });
+        // Through the shell, which never lets the child inherit a handle of this app, and so takes no part in the launch gate; it is the full path of explorer.exe all the same.
+        using var _ = Process.Start(new ProcessStartInfo(explorer) { UseShellExecute = true, Arguments = "/select,\"" + path + "\"" });
     }
 
     public void OpenAddress(string url)

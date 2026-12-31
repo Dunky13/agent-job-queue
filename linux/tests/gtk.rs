@@ -23,6 +23,8 @@ mod assist;
 mod background;
 #[path = "gtk/commands.rs"]
 mod commands;
+#[path = "gtk/learning.rs"]
+mod learning;
 #[path = "gtk/permissions.rs"]
 mod permissions;
 #[path = "gtk/phone.rs"]
@@ -392,7 +394,11 @@ fn main() {
     // each suggestion applied by its own click through the operation the app already has.
     assist::assist(&app);
 
-    // 24. The first-launch setup and setup window rows: the page of what is wrong with the installation, in the Mac's order and
+    // 24. The Learning row: the page's groups, search and filters, a group's estimate, runs, parameters and workloads in the
+    // inspector, the narrow layout, and the links to and from a job's detail.
+    learning::learning(&app);
+
+    // 25. The first-launch setup and setup window rows: the page of what is wrong with the installation, in the Mac's order and
     // words with Go's requirements, and what it does as the answers change.
     setup::setup_page(&app);
 
@@ -405,7 +411,7 @@ fn main() {
         WARNED.lock().unwrap()
     );
 
-    println!("ok: 24 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    println!("ok: 25 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
 /// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,
