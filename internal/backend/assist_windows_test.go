@@ -88,7 +88,7 @@ func TestAssistCommandsWindows(t *testing.T) {
 			t.Fatalf("%q was taken for a program", tricky)
 		}
 	}
-	// A path that reaches cmd.exe through a symbolic link or a short name is found out where the preset is not the one being looked up: the person's own command.
+	// A path that reaches cmd.exe through a symbolic link is found out by the check that follows links, for the person's own command (a short name is expanded the same way, and is not created here).
 	link := filepath.Join(f.home, "innocent.exe")
 	if e = os.Symlink(`C:\Windows\System32\cmd.exe`, link); e == nil {
 		viaLink, e2 := json.Marshal([]map[string]any{{"id": "linked", "name": "Linked", "instructionFile": filepath.Join(".linked", "LINKED.md"), "assistCommand": []string{link}}})
@@ -103,6 +103,8 @@ func TestAssistCommandsWindows(t *testing.T) {
 		if _, _, e2 = assistCommandOf(linked); e2 == nil {
 			t.Fatal("cmd.exe was taken for the harness through a symbolic link")
 		}
+	} else {
+		t.Logf("the symbolic link case did not run: %v", e)
 	}
 	// A script is not a program, even where it exists.
 	script := filepath.Join(f.home, "harness.cmd")

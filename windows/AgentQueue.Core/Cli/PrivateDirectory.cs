@@ -76,14 +76,28 @@ public sealed class PrivateDirectory : IDisposable
     }
 
     // Deletes a file, or the name of a hard link to one, by a handle opened without following a link, with a disposition that ignores the read-only attribute: nothing about
-    // the file's attributes is changed, so a harness's link to a file elsewhere cannot make this clear that file's flags.
+    // the file's attributes is changed, so a harness's link to a file elsewhere cannot make this clear that file's flags. The path is the extended form, as .NET's own delete
+    // would make it, so a path past 260 characters is not refused. A file system that does not take that disposition (some network shares) falls back to a plain delete, which
+    // still follows no link and changes no attribute; a read-only file there stays, and is said in the leftover log.
     private static void DeleteFile(string path)
     {
-        using var handle = AssistNative.CreateFile(path, AssistNative.Delete, AssistNative.ShareAll, IntPtr.Zero, AssistNative.OpenExisting, AssistNative.OpenReparsePoint, IntPtr.Zero);
-        if (handle.IsInvalid) throw new IOException(new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()).Message, Marshal.GetLastWin32Error());
-        var flags = AssistNative.DispositionDelete | AssistNative.DispositionPosixSemantics | AssistNative.DispositionIgnoreReadOnly;
-        if (!AssistNative.SetFileInformationByHandle(handle, AssistNative.FileDispositionInfoEx, ref flags, sizeof(uint)))
-            throw new IOException(new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()).Message, Marshal.GetLastWin32Error());
+        using (var handle = AssistNative.CreateFile(Extended(path), AssistNative.Delete, AssistNative.ShareAll, IntPtr.Zero, AssistNative.OpenExisting, AssistNative.OpenReparsePoint, IntPtr.Zero))
+        {
+            if (handle.IsInvalid) throw new IOException(new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()).Message, Marshal.GetLastWin32Error());
+            var flags = AssistNative.DispositionDelete | AssistNative.DispositionPosixSemantics | AssistNative.DispositionIgnoreReadOnly;
+            if (AssistNative.SetFileInformationByHandle(handle, AssistNative.FileDispositionInfoEx, ref flags, sizeof(uint))) return;
+            var error = Marshal.GetLastWin32Error();
+            // Not supported here (1, 50) or not understood (87): any other refusal is the file's own.
+            if (error is not (1 or 50 or 87)) throw new IOException(new System.ComponentModel.Win32Exception(error).Message, error);
+        }
+        File.Delete(path);
+    }
+
+    /// <summary>The path as Windows takes one of any length: <c>\\?\C:\...</c>, or <c>\\?\UNC\server\share\...</c> for a share.</summary>
+    public static string Extended(string path)
+    {
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) return path;
+        return path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..] : @"\\?\" + path;
     }
 
     public void Dispose()

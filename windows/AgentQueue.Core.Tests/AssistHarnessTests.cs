@@ -318,7 +318,7 @@ public sealed class AssistHarnessTests : IDisposable
             $tail = [System.Text.Encoding]::ASCII.GetBytes("`n$n")
             $o.Write($tail, 0, $tail.Length)
             """, new string('p', 3 * 1024 * 1024));
-        var output = await new WindowsAssistHarness(TimeSpan.FromSeconds(50)).RunAsync(run, CancellationToken.None).WaitAsync(Bound);
+        var output = await new WindowsAssistHarness().RunAsync(run, CancellationToken.None).WaitAsync(Bound);
         Assert.Equal(8 * 65536 + 1 + 7, output.Length);
         Assert.EndsWith("\n3145728", output, StringComparison.Ordinal);
     }
@@ -508,6 +508,41 @@ public sealed class AssistHarnessTests : IDisposable
         Assert.True(File.Exists(outside));
         Assert.True(File.GetAttributes(outside).HasFlag(FileAttributes.ReadOnly));
         File.SetAttributes(outside, FileAttributes.Normal);
+    }
+
+    [FactWithProcesses]
+    public void AFileDeepPastTwoHundredAndSixtyCharactersIsRemovedWithItsDirectory()
+    {
+        var created = PrivateDirectory.Create(directory);
+        var deep = created.Path;
+        while (deep.Length < 330) deep = Path.Combine(deep, new string('d', 60));
+        Directory.CreateDirectory(deep);
+        var file = Path.Combine(deep, "answer.txt");
+        File.WriteAllText(file, "x");
+        File.SetAttributes(file, FileAttributes.ReadOnly);
+        Assert.True(file.Length > 260);
+        created.Dispose();
+        Assert.True(created.Removed);
+        Assert.False(Directory.Exists(created.Path));
+    }
+
+    [FactWithProcesses]
+    public void APathIsMadeExtendedOnceAndAShareHasItsOwnForm()
+    {
+        Assert.Equal(@"\\?\C:\a\b", PrivateDirectory.Extended(@"C:\a\b"));
+        Assert.Equal(@"\\?\C:\a\b", PrivateDirectory.Extended(@"\\?\C:\a\b"));
+        Assert.Equal(@"\\?\UNC\server\share\a", PrivateDirectory.Extended(@"\\server\share\a"));
+    }
+
+    [FactWithProcesses]
+    public void ADirectoryThatCannotBeRemovedIsSaidInTheLeftoverLog()
+    {
+        var log = InTemp("leftovers.log");
+        Leftover.Note(@"C:\temp\agent-assist.abc", "a process it started did not end", log);
+        Leftover.Note(@"C:\temp\agent-assist.def", "its files could not be removed", log);
+        var lines = File.ReadAllLines(log);
+        Assert.Equal(2, lines.Length);
+        Assert.Contains(@"C:\temp\agent-assist.abc was left behind: a process it started did not end.", lines[0], StringComparison.Ordinal);
     }
 
     // ---- The command line ------------------------------------------------------------------------------------------------------------

@@ -12,7 +12,7 @@ internal static class AssistNative
     public const uint CreateSuspended = 0x4, CreateUnicodeEnvironment = 0x400, ExtendedStartupInfoPresent = 0x80000, CreateNoWindow = 0x08000000;
     public const uint StartfUseStdHandles = 0x100, HandleFlagInherit = 0x1, KillOnJobClose = 0x2000;
     public const int JobObjectBasicAccounting = 1, JobObjectAssociateCompletionPort = 7, JobObjectExtendedLimit = 9;
-    public const uint JobMessageActiveProcessZero = 4, WaitTimeout = 258;
+    public const uint WaitTimeout = 258;
     // Deleting by handle: DELETE access, every share mode, open what is there and not what a link points to, and a disposition of delete with POSIX semantics that ignores the read-only attribute.
     public const uint Delete = 0x10000, ShareAll = 0x7, OpenExisting = 3, OpenReparsePoint = 0x00200000;
     public const int FileDispositionInfoEx = 21;
@@ -76,7 +76,7 @@ internal static class AssistNative
         public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
     }
 
-    // JOBOBJECT_BASIC_ACCOUNTING_INFORMATION: the count of processes still in the job is the fifth of its four 8-byte times and three counters.
+    // JOBOBJECT_BASIC_ACCOUNTING_INFORMATION: four 8-byte times, then the counters; the count of processes still in the job is the third of them.
     [StructLayout(LayoutKind.Sequential)]
     public struct BasicAccounting
     {

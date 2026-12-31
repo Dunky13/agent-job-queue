@@ -56,7 +56,16 @@ internal sealed class WindowsSuperviseLauncher : ISuperviseLauncher
     // Under the app's launch lock, so no pipe a harness is being given is inherited by this child.
     private static Process? StartLocked(ProcessStartInfo start)
     {
-        lock (AgentQueue.Core.Cli.ProcessLaunch.Gate) return Process.Start(start);
+        // Off the window's thread (the supervisor launches after its first await), and bounded: a launch that does not finish is refused, and the supervisor tries again.
+        if (!AgentQueue.Core.Cli.ProcessLaunch.Gate.Wait(TimeSpan.FromSeconds(10))) throw new InvalidOperationException("Another launch has not finished.");
+        try
+        {
+            return Process.Start(start);
+        }
+        finally
+        {
+            AgentQueue.Core.Cli.ProcessLaunch.Gate.Release();
+        }
     }
 
     private sealed class Session : ISuperviseSession

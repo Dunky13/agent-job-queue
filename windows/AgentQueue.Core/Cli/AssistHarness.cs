@@ -13,7 +13,8 @@ public interface IAssistHarness
 {
     /// <summary>
     /// The harness's standard output. Throws <see cref="ClientException"/> with the sentence to show when it cannot start, fails, runs out of time or prints too much, and
-    /// <see cref="OperationCanceledException"/> when <paramref name="cancellation"/> ends it (Stop). When it returns or throws, the processes are gone and the private directory is removed.
+    /// <see cref="OperationCanceledException"/> when <paramref name="cancellation"/> ends it (Stop). When it returns or throws, the processes are gone and the private directory is removed; the one exception is a process this app could not end, which leaves its directory where it is
+    /// (the leftover log says so) and is the "could not be stopped" failure.
     /// </summary>
     Task<string> RunAsync(AssistRun run, CancellationToken cancellation);
 }
