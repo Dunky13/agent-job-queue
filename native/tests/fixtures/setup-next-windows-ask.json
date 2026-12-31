@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "action": "ask",
+  "reason": "Agent Queue has a file that cannot be verified",
+  "issues": [
+    {
+      "id": "app-file",
+      "title": "Agent Queue has a file that cannot be verified",
+      "detail": "agent-remote.exe: Installer payload has unsafe ownership, permissions, or file type",
+      "path": "C:\\Users\\queue-account\\AppData\\Local\\Programs\\Agent Queue\\agent-remote.exe",
+      "actions": [
+        {
+          "id": "download-release",
+          "title": "Download current release",
+          "destructive": false
+        },
+        {
+          "id": "reveal",
+          "title": "Show affected file",
+          "destructive": false
+        }
+      ]
+    }
+  ]
+}
