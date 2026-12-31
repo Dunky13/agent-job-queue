@@ -66,6 +66,52 @@ func TestDecideSetupNext(t *testing.T) {
 	}
 }
 
+// The Linux app's contract: the answers an installed Linux account can get, written by Go and parsed by the Rust tests.
+func TestSetupNextLinuxContractGolden(t *testing.T) {
+	const record = "/srv/queue-home/.local/state/agent-heavy/paths.json"
+	holder := errors.New("An unowned queue process holds queue-daemon.lock; setup refused: holder 7 runs /usr/bin/agent-heavy. Quit the process named above (pgrep -a agent- lists the queue's programs, but the other lines may be running jobs), then check again.")
+	for name, facts := range map[string]setupFacts{
+		"setup-next-linux-none.json":    {account: "Linux"},
+		"setup-next-linux-install.json": {account: "Linux", record: fmt.Errorf("%w: %w", paths.ErrNoRecord, os.ErrNotExist), recordPath: record},
+		"setup-next-linux-record.json":  {account: "Linux", record: fmt.Errorf("%w: the record is writable by others", paths.ErrNoRecord), recordPath: record},
+		"setup-next-linux-holder.json":  {account: "Linux", guard: func() error { return holder }},
+	} {
+		result, err := decideSetupNext(context.Background(), facts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.MarshalIndent(result, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded = append(encoded, '\n')
+		path := filepath.Join("../../native/tests/fixtures", name)
+		if *updateStatusContract {
+			if err := os.WriteFile(path, encoded, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, encoded) {
+			t.Errorf("%s is stale (%v). Regenerate it with: go test -p 2 ./internal/backend -run '^TestSetupNextLinuxContractGolden$' -update", path, err)
+		}
+	}
+	// The record's issue names the file and offers to show it; with no known place it offers nothing it cannot do.
+	issue := func(path string) installPreflightIssue {
+		result, err := decideSetupNext(context.Background(), setupFacts{account: "Linux", record: fmt.Errorf("%w: unsafe", paths.ErrNoRecord), recordPath: path})
+		if err != nil || len(result.Issues) != 1 {
+			t.Fatalf("%+v %v", result, err)
+		}
+		return result.Issues[0]
+	}
+	if got := issue(record); got.Path != record || len(got.Actions) != 1 || got.Actions[0].ID != "reveal" {
+		t.Fatalf("%+v", got)
+	}
+	if got := issue(""); got.Path != "" || len(got.Actions) != 0 {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestSetupNextCommand(t *testing.T) {
 	w := newSuperviseWorld(t)
 	run := func(args ...string) (string, string, error) {

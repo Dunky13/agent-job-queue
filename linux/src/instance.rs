@@ -23,8 +23,7 @@ pub enum Request {
     Present,
     /// `--page TITLE`: show that page.
     Page(Page),
-    /// `--setup`: show the setup window. The setup window is its own parity row; until it lands the request shows the main
-    /// window, where the startup failure and its Retry already are.
+    /// `--setup`: show the setup window with a fresh answer, whatever it is, and keep it until Done (the Mac's `--setup`).
     Setup,
     /// A failure's notification: the Queue page with that job's detail open, or the Queue page when the job is gone.
     Job(i64),
@@ -49,6 +48,8 @@ pub struct Options {
     pub updates: Option<String>,
     /// The recorded answer of `agent-remote status` the Phone access page shows (a capture, a test).
     pub phone: Option<String>,
+    /// The recorded answer of `setup next` the setup window shows (a capture or a test).
+    pub setup_answer: Option<String>,
     /// The recorded answer of `assist prepare` (and, with `assist_answer`, of `assist parse`): the capture opens Ask agent over the
     /// System page and, with an answer, clicks Send (a capture, a test).
     pub assist_prepared: Option<String>,
@@ -81,7 +82,7 @@ pub struct Options {
     pub shortcuts: bool,
 }
 
-pub const USAGE: &str = "Options: --background (no window at start), --setup (asks for the setup window; until it exists, the main window), --open-window (show the window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --agents FILE (the recorded answer of `agents status` the Agents page shows), --updates FILE (the recorded answer of `update-check`), --phone FILE (the recorded answer of `agent-remote status` the Phone access page shows), --assist-prepared FILE and --assist-answer FILE (the recorded answers of `assist prepare` and `assist parse` Ask agent shows over the System page), --permissions NAME (the recorded session the Permissions page shows: gnome-no-tray, gnome-tray, gnome-no-notifications, kde or other-no-tray), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)";
+pub const USAGE: &str = "Options: --background (no window at start), --setup (the setup window, with a fresh answer), --open-window (show the window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --agents FILE (the recorded answer of `agents status` the Agents page shows), --updates FILE (the recorded answer of `update-check`), --phone FILE (the recorded answer of `agent-remote status` the Phone access page shows), --setup-answer FILE (the recorded answer of `setup next` the setup window shows), --assist-prepared FILE and --assist-answer FILE (the recorded answers of `assist prepare` and `assist parse` Ask agent shows over the System page), --permissions NAME (the recorded session the Permissions page shows: gnome-no-tray, gnome-tray, gnome-no-notifications, kde or other-no-tray), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)";
 
 impl Options {
     /// Reads a launch's arguments (without the program name). An option this app does not know, or one with no value, is an
@@ -122,6 +123,7 @@ impl Options {
                 ("--agents", Some(value)) => options.agents = Some(value),
                 ("--updates", Some(value)) => options.updates = Some(value),
                 ("--phone", Some(value)) => options.phone = Some(value),
+                ("--setup-answer", Some(value)) => options.setup_answer = Some(value),
                 ("--assist-prepared", Some(value)) => options.assist_prepared = Some(value),
                 ("--assist-answer", Some(value)) => options.assist_answer = Some(value),
                 ("--learning-catalog", Some(value)) => options.learning_catalog = Some(value),
@@ -175,6 +177,12 @@ impl Options {
         self.open_window || !(self.background && self.request() == Request::Present)
     }
 
+    /// Whether the launch will show the main window. `--setup` shows the setup window only, so the main one is not expected, and
+    /// background mode (notifications, the notice that the app runs) must not wait for it.
+    pub fn shows_main_window(&self) -> bool {
+        self.shows_window() && self.request() != Request::Setup
+    }
+
     /// Whether the launch carries an option that only configures a new process (a fixture, a capture, a test hook).
     pub fn has_test_options(&self) -> bool {
         self.fixture.is_some()
@@ -184,6 +192,7 @@ impl Options {
             || self.agents.is_some()
             || self.updates.is_some()
             || self.phone.is_some()
+            || self.setup_answer.is_some()
             || self.assist_prepared.is_some()
             || self.assist_answer.is_some()
             || self.learning_catalog.is_some()
@@ -215,9 +224,14 @@ impl Options {
                 self.advice.as_deref().map(read).transpose()?,
                 self.settings.as_deref().map(read).transpose()?,
             )),
-            None => crate::client::Client::locate()
-                .map(Source::Live)
-                .map_err(|error| error.to_string()),
+            // Without `agent-heavy` beside the app the window still opens, and the setup page says to reinstall (the build check
+            // finds the file unreadable and asks again until it reads): a silent exit tells a person nothing.
+            None => Ok(Source::Live(
+                crate::client::Client::locate().unwrap_or_else(|error| {
+                    eprintln!("agent-queue: {error}");
+                    crate::client::Client::expected()
+                }),
+            )),
         }
     }
 }
@@ -262,7 +276,11 @@ pub fn serve(
                 format!("page Queue (job {id} is gone)")
             }
         }
-        Request::Setup => "setup".to_string(),
+        // The setup window is its own window: the main one stays as it is.
+        Request::Setup => {
+            shell.setup_window().open_asked();
+            "setup".to_string()
+        }
         Request::Settings => {
             let current = shell.current_page();
             let page = Page::SETTINGS
@@ -278,7 +296,11 @@ pub fn serve(
     if let Some(id) = activation {
         said = format!("{said} (activation {id})");
     }
-    shell.window.present();
+    if request != Request::Setup {
+        shell.window.present();
+        // A person opening the app sees a refusal that is still standing, in front of the window they opened.
+        shell.setup_window().opened_app();
+    }
     said
 }
 
@@ -344,6 +366,7 @@ mod tests {
             &["--agents", "a.json"],
             &["--updates", "u.json"],
             &["--phone", "p.json"],
+            &["--setup-answer", "s.json"],
             &["--assist-prepared", "a.json"],
             &["--assist-answer", "a.json"],
             &["--learning-catalog", "c.json"],
@@ -392,6 +415,16 @@ mod tests {
             activation_of(Some(&data(&[("activation-token", "")]))),
             None
         );
+    }
+
+    #[test]
+    fn a_setup_launch_expects_no_main_window() {
+        assert!(parse(&[]).unwrap().shows_main_window());
+        assert!(parse(&["--page", "Queue"]).unwrap().shows_main_window());
+        assert!(!parse(&["--setup"]).unwrap().shows_main_window());
+        assert!(!parse(&["--background"]).unwrap().shows_main_window());
+        // Both still ask for a window to show.
+        assert!(parse(&["--setup"]).unwrap().shows_window());
     }
 
     #[test]

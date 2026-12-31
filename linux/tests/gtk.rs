@@ -33,6 +33,8 @@ mod phone;
 mod pidfd;
 #[path = "gtk/scheduling.rs"]
 mod scheduling;
+#[path = "gtk/setup.rs"]
+mod setup;
 #[path = "gtk/system.rs"]
 mod system;
 #[path = "gtk/updates.rs"]
@@ -396,6 +398,10 @@ fn main() {
     // inspector, the narrow layout, and the links to and from a job's detail.
     learning::learning(&app);
 
+    // 25. The first-launch setup and setup window rows: the page of what is wrong with the installation, in the Mac's order and
+    // words with Go's requirements, and what it does as the answers change.
+    setup::setup_page(&app);
+
     // Steps that count before and after assert their own span; this one is the whole run, so a warning in a step that does not
     // count (or between steps) fails too.
     assert_eq!(
@@ -405,7 +411,7 @@ fn main() {
         WARNED.lock().unwrap()
     );
 
-    println!("ok: 24 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    println!("ok: 25 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
 /// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,
