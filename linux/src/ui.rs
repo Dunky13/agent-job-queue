@@ -7,6 +7,8 @@
 //! row has focus never replaces the row, and a screen reader keeps its place.
 
 use crate::agents::{self, Agents};
+use crate::assist::{self, Backend};
+use crate::assist_dialog::Assist;
 use crate::autostart::{self, LoginItem};
 use crate::client::{
     Client, ClientError, Headroom, QueueAction, parse_advice, parse_settings, parse_status,
@@ -297,6 +299,13 @@ pub struct Shell {
     toasts_shown: RefCell<Vec<String>>,
     copy_announced: RefCell<Vec<String>>,
     agents_sent: RefCell<Vec<(String, String)>>,
+    /// System > Ask agent: the header button (the System page only, and only where something can answer), what a capture or a
+    /// test recorded in place of Go and the harness, and the dialog that is open.
+    ask_agent: gtk::Button,
+    assist_recording: RefCell<Option<(Vec<u8>, Vec<u8>)>>,
+    assist: RefCell<std::rc::Weak<Assist>>,
+    /// A capture asked for the dialog once the window is shown, and it is not open yet.
+    assist_wanted: Cell<bool>,
     /// Settings > Phone access: what Go said of phone access, and the change that is on its way.
     phone: Rc<Phone>,
     phone_state: RefCell<phone::State>,
@@ -897,8 +906,16 @@ impl Shell {
             .action_name("win.refresh")
             .build();
         refresh.update_property(&[gtk::accessible::Property::Label("Refresh")]);
+        // The Mac's AssistButton sits in the System page's header, beside Refresh.
+        let ask_agent = gtk::Button::builder()
+            .label(assist::copy::TITLE)
+            .tooltip_text(assist::copy::HELP)
+            .action_name("win.ask-agent")
+            .visible(false)
+            .build();
         let content_bar = adw::HeaderBar::new();
         content_bar.pack_end(&refresh);
+        content_bar.pack_end(&ask_agent);
         let content_view = adw::ToolbarView::new();
         content_view.add_top_bar(&content_bar);
         content_view.set_content(Some(&inspector));
@@ -1011,6 +1028,10 @@ impl Shell {
                 preference: source.update_store().load(),
                 ..updates::State::default()
             }),
+            ask_agent,
+            assist_recording: RefCell::default(),
+            assist: RefCell::default(),
+            assist_wanted: Cell::new(false),
             phone,
             phone_state: RefCell::default(),
             phone_recording: RefCell::default(),
@@ -1257,6 +1278,14 @@ impl Shell {
             }
         });
         shell.window.add_action(&action);
+        let weak = Rc::downgrade(&shell);
+        let ask = gtk::gio::SimpleAction::new("ask-agent", None);
+        ask.connect_activate(move |_, _| {
+            if let Some(shell) = weak.upgrade() {
+                shell.open_assist();
+            }
+        });
+        shell.window.add_action(&ask);
         // Another tool may have changed the autostart entry while this window was in the background.
         let weak = Rc::downgrade(&shell);
         shell.window.connect_is_active_notify(move |window| {
@@ -1335,6 +1364,8 @@ impl Shell {
             _ => {}
         }
         self.content.set_title(page.title());
+        self.ask_agent
+            .set_visible(page == Page::System && self.assist_backend().is_some());
         if let Some(row) = self.sidebar.row_at_index(index_of(page)) {
             self.sidebar.select_row(Some(&row));
         }
@@ -3322,6 +3353,72 @@ impl Shell {
     #[doc(hidden)]
     pub fn copy_announced(&self) -> Vec<String> {
         self.copy_announced.borrow().clone()
+    }
+
+    /// What answers Ask agent: Go and the harness, or what a capture or a test recorded. A recorded window with no recording has
+    /// nothing to ask, so it has no Ask agent.
+    fn assist_backend(&self) -> Option<Backend> {
+        match &self.source {
+            Source::Live(client) => Some(Backend::Live(client.clone())),
+            Source::Fixture(..) => self
+                .assist_recording
+                .borrow()
+                .clone()
+                .map(|(prepared, answer)| Backend::Recorded { prepared, answer }),
+        }
+    }
+
+    /// Shows the recorded answers of `assist prepare` and `assist parse` instead of asking Go and running a harness (a capture, a
+    /// test): Ask agent then shows the report and the suggestions, and applies nothing.
+    pub fn set_assist_recording(&self, prepared: Vec<u8>, answer: Vec<u8>) {
+        *self.assist_recording.borrow_mut() = Some((prepared, answer));
+        self.ask_agent.set_visible(
+            self.current_page() == Page::System.title() && self.assist_backend().is_some(),
+        );
+    }
+
+    /// Opens Ask agent over the window (the System page's button), and asks Go for the report. Nothing is sent to a harness
+    /// until the operator clicks Send.
+    pub fn open_assist(self: &Rc<Self>) -> Option<Rc<Assist>> {
+        let assist = Assist::new(self.assist_backend()?);
+        assist.present(&self.window);
+        *self.assist.borrow_mut() = Rc::downgrade(&assist);
+        Some(assist)
+    }
+
+    /// The dialog that is open, if any.
+    pub fn assist_dialog(&self) -> Option<Rc<Assist>> {
+        self.assist.borrow().upgrade().filter(|a| !a.is_closed())
+    }
+
+    /// Whether Ask agent has a step on its way (Go, the harness), for the captures and the tests to wait on.
+    pub fn assist_in_flight(&self) -> bool {
+        self.assist_wanted.get() || self.assist_dialog().is_some_and(|a| a.in_flight())
+    }
+
+    /// A capture's way to Ask agent: opens the dialog once the window is on screen and, with `send`, clicks Send once the report
+    /// is there (the recorded harness answers at once).
+    pub fn open_assist_when_shown(self: &Rc<Self>, send: bool) {
+        self.assist_wanted.set(true);
+        let weak = Rc::downgrade(self);
+        self.window.add_tick_callback(move |window, _| {
+            if !window.is_mapped() {
+                return glib::ControlFlow::Continue;
+            }
+            if let Some(shell) = weak.upgrade() {
+                shell.assist_wanted.set(false);
+                if let (Some(assist), true) = (shell.open_assist(), send) {
+                    assist.send_after_prepare();
+                }
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// The header button, for the tests.
+    #[doc(hidden)]
+    pub fn ask_agent_button(&self) -> &gtk::Button {
+        &self.ask_agent
     }
 
     /// Shows a recorded answer of `agent-remote status` instead of asking Go (a capture, a test).

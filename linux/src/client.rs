@@ -202,6 +202,37 @@ impl Command {
         Self::new(&["version", "--build"], 8)
     }
 
+    /// `assist prepare [--runner ID] [--names] --json`: Go builds the redacted report, the exact prompt and the command (Ask agent).
+    pub fn assist_prepare(runner: Option<&str>, names: bool) -> Self {
+        let mut arguments = vec!["assist".to_string(), "prepare".to_string()];
+        if let Some(runner) = runner {
+            arguments.extend(["--runner".to_string(), runner.to_string()]);
+        }
+        if names {
+            arguments.push("--names".into());
+        }
+        arguments.push("--json".into());
+        Self {
+            arguments,
+            ..Self::new(&[], 25)
+        }
+    }
+
+    /// `assist parse FILE --json`: Go decodes the harness's answer, which the app wrote to a private file.
+    pub fn assist_parse(path: &str) -> Self {
+        Self::new(&["assist", "parse", path, "--json"], 25)
+    }
+
+    /// `profiles merge|split|edit|significance ID --json` with the change as JSON on standard input, as Go reads it. Go answers
+    /// a refusal (a stale revision) as `{"error": ...}`, in its own words.
+    pub fn profiles_change(operation: &str, id: &str, payload: Vec<u8>) -> Self {
+        Self {
+            input: Some(payload),
+            structured_errors: true,
+            ..Self::new(&["profiles", operation, id, "--json"], 25)
+        }
+    }
+
     /// An accepted job change (`next`, `last`, `start`, `cancel`, `pause-job` or `resume-job`) answers with the sentence to show.
     pub fn job_action(action: &str, id: i64) -> Self {
         Self::new(&[action, &id.to_string(), "--json"], 25)

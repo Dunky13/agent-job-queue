@@ -59,7 +59,7 @@ cd "$root/internal/backend"
 xvfb dbus-run-session -- "$AGENT_QUEUE_TEST_BIN/backend.test" -test.v -test.timeout 5m \
   -test.run '^(TestLinuxAppExecutableIsTheCrateName|TestLinuxAppOwnsHolderRefusesAProcessOutsideThePackagedChain|TestLinuxAppOwnsHolderAcceptsTheRealChain|TestLinuxChainAcceptsTheRealApp|TestLinuxChainSurvivesAnUpgradeThatReplacedTheApp|TestKillingTheRealAppEndsEveryHelperWhileJobsKeepRunning)$'
 
-# Parity evidence (WP10): the Queue page and a job's detail, the System, Scheduling, General, Agents, About and updates, Phone access and Permissions pages, light and dark, from the Mac's capture fixture shifted to
+# Parity evidence (WP10): the Queue page and a job's detail, the System, Scheduling, General, Agents, About and updates, Phone access and Permissions pages and System > Ask agent, light and dark, from the Mac's capture fixture shifted to
 # now. The wide size (the inspector beside the page) is the layout the Mac shows; the narrow one is the Linux overlay.
 # Only when a destination is named; CI uploads the PNGs.
 if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
@@ -144,6 +144,18 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     capture permissions-kde-wide 1400x900 "$appearance" --fixture "$linux_status" --permissions kde --page Permissions
     capture permissions-before-wide 1400x800 "$appearance" --fixture "$linux_status" --page Permissions --debug-placeholder yes
     capture permissions-before-narrow 500x700 "$appearance" --fixture "$linux_status" --page Permissions --debug-placeholder yes
+  done
+  # The Assist row (WP10): System > Ask agent from Go's own answers (`assist prepare` and `assist parse`, recorded as
+  # `--assist-prepared` and `--assist-answer`: the capture runs no harness and applies nothing), the consent before anything is sent
+  # and the suggestions after Send, light and dark, wide and narrow. The "before" is the same window as the consent capture (the same
+  # fixture, page and size) with no recorded answers, so it has no Ask agent button and no dialog.
+  for appearance in light dark; do
+    capture assist-consent-wide 1400x900 "$appearance" --fixture "$linux_status" --page System --assist-prepared "$fixtures/assist-prepared.json"
+    capture assist-consent-narrow 500x900 "$appearance" --fixture "$linux_status" --page System --assist-prepared "$fixtures/assist-prepared.json"
+    capture assist-answer-wide 1400x1100 "$appearance" --fixture "$linux_status" --page System --assist-prepared "$fixtures/assist-prepared.json" --assist-answer "$fixtures/assist-result.json"
+    capture assist-answer-narrow 500x1100 "$appearance" --fixture "$linux_status" --page System --assist-prepared "$fixtures/assist-prepared.json" --assist-answer "$fixtures/assist-result.json"
+    capture assist-before-wide 1400x900 "$appearance" --fixture "$linux_status" --page System
+    capture assist-before-narrow 500x900 "$appearance" --fixture "$linux_status" --page System
   done
   # The states the happy captures do not show: the advice hint beside the Parallel picker (the limit at 2, as the advice is
   # about), a refused headroom (text typed past Go's range, with Go's sentence), and a login item that is turned off elsewhere,

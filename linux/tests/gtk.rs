@@ -17,6 +17,8 @@ use std::rc::Rc;
 
 #[path = "gtk/agents.rs"]
 mod agents;
+#[path = "gtk/assist.rs"]
+mod assist;
 #[path = "gtk/background.rs"]
 mod background;
 #[path = "gtk/commands.rs"]
@@ -382,6 +384,10 @@ fn main() {
     // window then means.
     permissions::permissions_page(&app);
 
+    // 23. The Assist row: System > Ask agent, the report and the exact command before anything runs, the harness only after Send, and
+    // each suggestion applied by its own click through the operation the app already has.
+    assist::assist(&app);
+
     // Steps that count before and after assert their own span; this one is the whole run, so a warning in a step that does not
     // count (or between steps) fails too.
     assert_eq!(
@@ -391,7 +397,7 @@ fn main() {
         WARNED.lock().unwrap()
     );
 
-    println!("ok: 22 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    println!("ok: 23 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
 /// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,
