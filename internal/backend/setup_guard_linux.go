@@ -225,7 +225,8 @@ func setupGuard(state string) error {
 			continue
 		}
 		if err := install.managedHeldByApp(ctx, "", path, lock.helper); err != nil {
-			return fmt.Errorf("An unowned queue process holds %s; setup refused: %w", lock.name, err)
+			// The operator's way out is to end that process: the error names its pid, and the command lists the queue's programs.
+			return fmt.Errorf("An unowned queue process holds %s; setup refused: %w. Quit the process named above (pgrep -a agent- lists the queue's programs, but the other lines may be running jobs), then check again.", lock.name, err)
 		}
 	}
 	return nil

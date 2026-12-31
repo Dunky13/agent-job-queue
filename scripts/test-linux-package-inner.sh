@@ -138,6 +138,10 @@ started
 [[ -s $home/.local/state/agent-heavy/paths.json ]] || fail 'the first setup did not write the paths record'
 # Go's holder check accepts the app, supervise, helper chain from the packaged files.
 as_user agent-heavy setup >/dev/null || fail 'setup refused the running app'"'"'s own chain'
+# The question the app asks before every start of supervise, over the same real chain: a sound install is "none", so the app
+# shows no setup page and starts its helpers (an answer of "ask" here would be a refusal of an install that works).
+sound() { [[ $(as_user agent-heavy setup next --json) == '{"schemaVersion":1,"action":"none"}' ]]; }
+sound || fail 'setup next does not say none for the running app'"'"'s own chain'
 
 step "Upgrade to build $next while the app runs"
 package "$next"
@@ -149,6 +153,7 @@ kill -0 "$supervise" || fail 'the upgrade ended supervise'
 exe=$(runuser -u "$user" -- readlink "/proc/$supervise/exe") || fail "cannot read /proc/$supervise/exe"
 [[ $exe == '/usr/bin/agent-heavy (deleted)' ]] || fail "supervise $supervise runs [$exe], not [/usr/bin/agent-heavy (deleted)]"
 as_user agent-heavy setup >/dev/null || fail 'setup refused the chain after the files were replaced (deleted rule)'
+sound || fail 'setup next refuses the chain after the files were replaced (deleted rule), so the app would show a setup page for a working install'
 queue_up || fail 'the queue stopped answering after the upgrade'
 
 step 'Quit the app: every helper ends with it'
@@ -161,6 +166,7 @@ launch_app
 started
 [[ $(runuser -u "$user" -- readlink "/proc/$supervise/exe") == /usr/bin/agent-heavy ]] || fail 'the relaunched supervise does not run the new file'
 as_user agent-heavy setup >/dev/null || fail 'setup refused the relaunched chain'
+sound || fail 'setup next does not say none for the relaunched chain'
 kill -TERM "$app"
 until_true 'the relaunched app and every helper to end' 60 none_left
 

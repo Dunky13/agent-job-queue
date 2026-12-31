@@ -157,6 +157,19 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     capture assist-before-wide 1400x900 "$appearance" --fixture "$linux_status" --page System
     capture assist-before-narrow 500x900 "$appearance" --fixture "$linux_status" --page System
   done
+  # The setup row group (WP10): the setup window (`--setup`) from Go's own answers (`setup next`, recorded as `--setup-answer`: the capture
+  # asks no controller and changes no file), a requirement with a file and its recovery, a process that holds the queue's lock, and a
+  # sound installation, light and dark, wide and narrow (360 px is the narrowest the window allows). The "before" is the main window,
+  # which is what `--setup` showed until this page existed.
+  for appearance in light dark; do
+    capture setup-record-wide 900x700 "$appearance" --fixture "$linux_status" --setup --setup-answer "$fixtures/setup-next-linux-record.json"
+    capture setup-record-narrow 360x700 "$appearance" --fixture "$linux_status" --setup --setup-answer "$fixtures/setup-next-linux-record.json"
+    capture setup-holder-wide 900x700 "$appearance" --fixture "$linux_status" --setup --setup-answer "$fixtures/setup-next-linux-holder.json"
+    capture setup-holder-narrow 360x700 "$appearance" --fixture "$linux_status" --setup --setup-answer "$fixtures/setup-next-linux-holder.json"
+    capture setup-ready-wide 900x700 "$appearance" --fixture "$linux_status" --setup --setup-answer "$fixtures/setup-next-linux-none.json"
+    capture setup-ready-narrow 360x700 "$appearance" --fixture "$linux_status" --setup --setup-answer "$fixtures/setup-next-linux-none.json"
+    capture setup-before-wide 1400x800 "$appearance" --fixture "$linux_status"
+  done
   # The Learning row (WP10): the page from Go's own answers (`profiles list` and `profiles show`, recorded as `--learning-catalog` and
   # `--learning-detail`: the capture asks Go for nothing and changes nothing), the list with the first group beside it, a group opened
   # over the narrow list, the parameters of a group (a recorded group with a pin and two measured differences), and the empty list,

@@ -94,6 +94,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ),
     ("contract", "echo '{\"jobs\":[]}'"),
     ("deadline", "sleep 30"),
+    ("inside", "echo inside > \"$(dirname \"$0\")/at\"\nsleep 30"),
     ("overflow", "head -c 3000000 /dev/zero | tr '\\0' 'x'"),
     ("build", "echo 412"),
     ("nobuild", "echo 0"),
@@ -254,6 +255,54 @@ fn the_deadline_ends_the_child_and_says_jobs_continue() {
 }
 
 #[test]
+fn quit_ends_a_question_that_is_in_flight() {
+    // The stand-in says it is inside the question, then would run for thirty seconds: only the flag can end it before that, and
+    // the answer says so (a deadline would be a different error).
+    let dir = scripts().join("inside");
+    let at = std::ffi::CString::new(dir.join("at").to_str().unwrap()).unwrap();
+    let _ = std::fs::remove_file(dir.join("at"));
+    // SAFETY: the path is a valid C string and mkfifo only creates the file.
+    assert_eq!(unsafe { libc::mkfifo(at.as_ptr(), 0o600) }, 0);
+    let client = controller("inside");
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let asked = {
+        let cancel = cancel.clone();
+        std::thread::spawn(move || {
+            let mut command = Command::status();
+            command.timeout = Duration::from_secs(30);
+            client.run_cancellable(&command, &[], &cancel)
+        })
+    };
+    // The stand-in writes when it is inside; a stand-in that never arrives fails after a minute instead of hanging.
+    let (arrived, line) = std::sync::mpsc::channel();
+    let at = dir.join("at");
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(std::fs::File::open(at).unwrap()),
+            &mut line,
+        );
+        let _ = arrived.send(line);
+    });
+    let line = line
+        .recv_timeout(Duration::from_secs(60))
+        .expect("gave up waiting for the stand-in to be inside the question");
+    assert_eq!(line.trim(), "inside");
+    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    match asked.join().unwrap() {
+        Err(ClientError::Unavailable(text)) => assert!(text.contains("Cancelled"), "{text}"),
+        other => panic!("{other:?}"),
+    }
+    // A flag that is never set changes nothing about an ordinary read.
+    let status = controller("status");
+    let quiet = std::sync::atomic::AtomicBool::new(false);
+    let out = status
+        .run_cancellable(&Command::status(), &[], &quiet)
+        .unwrap();
+    assert!(!out.is_empty());
+}
+
+#[test]
 fn output_past_two_megabytes_is_refused() {
     let client = controller("overflow");
     match client.run(&Command::status()) {
@@ -271,7 +320,7 @@ fn the_build_on_disk_is_a_positive_number() {
 #[test]
 fn a_missing_controller_says_so() {
     match client("/nonexistent/agent-heavy").status() {
-        Err(ClientError::Unavailable(_)) => {}
+        Err(ClientError::Missing(_)) => {}
         other => panic!("{other:?}"),
     }
 }
@@ -437,7 +486,7 @@ fn phone_access_runs_the_remote_controller_beside_the_heavy_one() {
     assert!(controller("remote-status").phone_status(false).is_ok());
     // No `agent-remote` beside this `agent-heavy`.
     match controller("status").phone_status(false) {
-        Err(ClientError::Unavailable(text)) => assert!(text.contains("agent-remote"), "{text}"),
+        Err(ClientError::Missing(text)) => assert!(text.contains("agent-remote"), "{text}"),
         other => panic!("{other:?}"),
     }
 }
