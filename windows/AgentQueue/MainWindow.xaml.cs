@@ -326,6 +326,11 @@ public sealed partial class MainWindow : Window
         var state = lastSetup!;
         setupPage.Dismiss(state);
         HideSetup();
+        // The navigation view is shown again and has to be laid out before it can take the keyboard: a dispatcher round trip, then the keyboard is put in it.
+        Root.UpdateLayout();
+        var laidOut = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => laidOut.SetResult());
+        await ProofKitWait(laidOut.Task);
         var item = Navigation.MenuItems.OfType<NavigationViewItem>().First();
         var placed = item.Focus(FocusState.Keyboard) && ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(Content.XamlRoot), item);
         setupPage.Request();
