@@ -218,7 +218,7 @@ func TestWindowsReadoptedWorkerIsCancelledAfterRenameByBreak(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
 	// The installer renames the image of a running process.
-	if err = os.Rename(first, second); err != nil {
+	if err = wintest.RenameImage(first, second); err != nil {
 		t.Fatal(err)
 	}
 	// What a restarted daemon has: the record, with no handle from the first run.

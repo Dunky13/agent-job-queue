@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/wintest"
 )
 
 // oldDaemon runs agent-heavy.exe from a copy of the test binary in a fresh installation directory, as a child of
@@ -90,7 +92,7 @@ func winUntilBackground(t *testing.T, what string, done func() bool) {
 func renameLikeTheInstaller(t *testing.T, directory, stem string) string {
 	t.Helper()
 	renamed := filepath.Join(directory, stem+".old-7f3a9c21.exe")
-	if err := os.Rename(filepath.Join(directory, stem+".exe"), renamed); err != nil {
+	if err := wintest.RenameImage(filepath.Join(directory, stem+".exe"), renamed); err != nil {
 		t.Fatalf("a running image must be renamable: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(directory, stem+".exe"), []byte("the new build"), 0o700); err != nil {

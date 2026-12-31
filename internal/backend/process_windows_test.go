@@ -427,7 +427,7 @@ func queueReadoptsAndCancelsAfterRename(t *testing.T, standard bool) {
 	pid := q.waitStarted()
 	id := q.onlyTask()
 	renamed := filepath.Join(q.root, "queue-new.exe")
-	if err := os.Rename(old, renamed); err != nil {
+	if err := wintest.RenameImage(old, renamed); err != nil {
 		t.Fatal(err)
 	}
 	first.kill()
