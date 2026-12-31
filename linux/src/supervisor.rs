@@ -14,7 +14,7 @@
 
 use crate::buildinfo::{self, Pinned};
 use crate::client::{Client, ClientError};
-use crate::setup::{self, Found, Outcome, Report};
+use crate::setup::{self, Found, Outcome, Reinstall, Report};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -228,8 +228,9 @@ impl Gate {
     pub fn of(own: u32, on_disk: Result<u32, ClientError>) -> Self {
         match on_disk {
             Err(error) => Gate::Unreadable {
-                reinstall: !matches!(error, ClientError::Deadline(_) | ClientError::Overflow),
-                cause: error.to_string(),
+                // Only a file that is missing or cannot be run, or one that answers outside the contract, is a damaged install.
+                reinstall: matches!(error, ClientError::Missing(_) | ClientError::Contract(_)),
+                cause: setup::cause(&error),
             },
             Ok(on_disk) if buildinfo::compare(own, on_disk) == Pinned::Changed => {
                 Gate::Changed { on_disk, own }
@@ -455,6 +456,8 @@ enum Msg {
     Control(Control),
     /// The setup page asks again (Check again, `--setup`).
     CheckSetup,
+    /// A question asked with the helpers up has its answer: (the `supervise` it was asked under, outcome, ask again if refused).
+    Answered(u64, Outcome, bool),
     Quit,
     Line(u64, Result<Line, String>),
     Exited(u64),
@@ -513,11 +516,15 @@ struct Manager {
     failure: Option<String>,
     state: State,
     last_view: Option<View>,
+    /// The refusal line of a question asked with the helpers up (the helpers' own status lines must not wipe it).
+    setup_line: Option<String>,
     /// What the setup page was last told, and whether the person asked for an answer that is still to come.
     last_setup: Option<Outcome>,
-    /// How many asks in a row found `last_setup`.
-    sightings: u32,
+    /// How many refusals in a row, whatever their reasons: the second makes a refusal stand.
+    refusals: u32,
     asked: bool,
+    /// A question is on its way on its own thread (asked with the helpers up): one at a time.
+    questioning: bool,
     /// While helpers run, a refusal is asked again at the throttle until it clears: when.
     recheck: Option<Instant>,
     check_queued: Arc<AtomicBool>,
@@ -551,14 +558,46 @@ pub fn start(
         failure: None,
         state: State::default(),
         last_view: None,
+        setup_line: None,
         last_setup: None,
-        sightings: 0,
+        refusals: 0,
         asked: false,
+        questioning: false,
         recheck: None,
         check_queued,
     };
     let thread = thread::spawn(move || manager.run());
     (handle, thread)
+}
+
+/// The question of every attempt and every check, with the helpers up or down: the build check first (a mismatch is told as one, and
+/// the old app never runs a newer build's `setup`), then Go's `setup next`, with `agent-heavy setup` when it says `install`. It
+/// launches nothing. The flag says whether a refusal is asked again at the throttle (a mismatch is not: it waits for a restart).
+fn ask(settings: &Settings, cancel: &AtomicBool) -> (Outcome, bool) {
+    match Gate::of(settings.own_build, settings.client.build_on_disk()) {
+        Gate::Unreadable { cause, reinstall } => (
+            Outcome::Needs(
+                Report::unavailable(
+                    UNREADABLE_BUILD,
+                    if reinstall {
+                        Reinstall::Yes
+                    } else {
+                        Reinstall::No
+                    },
+                )
+                .with_cause(cause),
+            ),
+            true,
+        ),
+        Gate::Changed { on_disk, own } => (
+            Outcome::Needs(Report::unavailable(
+                changed_build(on_disk, own),
+                Reinstall::IfItStays,
+            )),
+            false,
+        ),
+        Gate::Launch => (setup::check(&settings.client, &settings.env, cancel), true),
+    }
 }
 
 impl Manager {
@@ -596,6 +635,9 @@ impl Manager {
                 }
                 Some(Msg::Control(control)) => self.control(control),
                 Some(Msg::CheckSetup) => self.check_setup(),
+                Some(Msg::Answered(generation, outcome, again)) => {
+                    self.answered(generation, outcome, again)
+                }
                 Some(Msg::Line(generation, line)) if generation == self.generation => {
                     self.line(line)
                 }
@@ -640,8 +682,12 @@ impl Manager {
         // measured from its own start.
         self.running = None;
         self.state = State::default();
+        self.setup_line = None;
         if self.wanted {
-            self.failure = Some(STOPPED_UNEXPECTEDLY.to_string());
+            self.settle(Outcome::Needs(Report::unavailable(
+                STOPPED_UNEXPECTEDLY,
+                Reinstall::No,
+            )));
             self.schedule();
         }
         self.publish();
@@ -655,90 +701,70 @@ impl Manager {
         );
     }
 
+    /// One attempt to start the helpers: the build check, then Go's question, then `supervise`. Every exit of it has exactly one
+    /// outcome, which `settle` tells the startup line and the setup page alike.
     fn attempt(&mut self) {
         self.due = None;
         self.recheck = None;
-        // The pin runs before every attempt, the first start and every relaunch.
-        let gate = Gate::of(
-            self.settings.own_build,
-            self.settings.client.build_on_disk(),
-        );
+        self.last_start = Some(Instant::now());
+        let (outcome, again) = ask(&self.settings, &self.quitting);
         // The check can take seconds, and Quit can arrive meanwhile: nothing launches after it.
         if self.quitting.load(Ordering::SeqCst) {
             return;
         }
-        match gate {
-            Gate::Unreadable { cause, reinstall } => {
-                self.last_start = Some(Instant::now());
-                self.failure = Some(UNREADABLE_BUILD.to_string());
-                // A program that cannot be read is a refusal like any other: told, asked again at the pace, and gone when it reads.
-                self.publish_setup(Outcome::Needs(Report::unavailable(
-                    format!("{UNREADABLE_BUILD} {cause}"),
-                    reinstall,
-                )));
-                self.schedule();
-            }
-            Gate::Changed { on_disk, own } => {
-                // A real mismatch waits for the update to finish: Retry, or the next launch, tries again.
-                self.wanted = false;
-                self.failure = Some(changed_build(on_disk, own));
-                // Only for a person who asked: after every upgrade this is the update flow, which the line and Restart carry. The
-                // mismatch is said first; reinstalling is what a mismatch that stays needs.
-                if self.asked {
-                    self.publish_setup(Outcome::Needs(Report::unavailable(
-                        changed_build(on_disk, own),
-                        true,
-                    )));
+        if !again {
+            // A real mismatch waits for the update to finish: Retry, or the next launch, tries again.
+            self.wanted = false;
+        }
+        match outcome {
+            Outcome::Needs(_) => {
+                self.settle(outcome);
+                if again {
+                    self.schedule();
                 }
             }
-            Gate::Launch => self.launch(),
+            // Cleared: the outcome of the attempt is whether the helpers start.
+            Outcome::Clear => match self.launch() {
+                Ok(()) => {
+                    self.settle(Outcome::Clear);
+                }
+                Err(error) => {
+                    self.settle(Outcome::Needs(Report::unavailable(
+                        could_not_start(&error),
+                        Reinstall::No,
+                    )));
+                    self.schedule();
+                }
+            },
         }
         self.publish();
     }
 
-    fn launch(&mut self) {
-        self.last_start = Some(Instant::now());
-        // Setup runs before every start of `supervise`, as on the Mac: Go says when there is anything to do.
-        let outcome = setup::check(&self.settings.client, &self.settings.env, &self.quitting);
-        // Setup can take a while, and Quit can arrive meanwhile: nothing launches after it.
-        if self.quitting.load(Ordering::SeqCst) {
-            return;
-        }
-        self.publish_setup(outcome.clone());
-        if let Outcome::Needs(report) = outcome {
-            self.failure = Some(report.status_line());
-            self.schedule();
-            return;
-        }
-        match Supervise::spawn(&self.settings.client, &self.settings.env) {
-            Err(error) => {
-                self.failure = Some(could_not_start(&error));
-                self.schedule();
+    /// Starts `supervise`.
+    fn launch(&mut self) -> std::io::Result<()> {
+        let (supervise, stdout) = Supervise::spawn(&self.settings.client, &self.settings.env)?;
+        self.generation += 1;
+        // The failure stays up until the new `supervise` says its first line, so a crash loop is
+        // one failure shown repeatedly and not a failure and a healthy view alternating.
+        self.state = State::default();
+        self.running = Some(supervise);
+        let (generation, outbox) = (self.generation, self.outbox.clone());
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            while let Ok(Some(text)) = read_line(&mut reader) {
+                let line = text.and_then(|text| decode_line(&text));
+                if outbox.send(Msg::Line(generation, line)).is_err() {
+                    return;
+                }
             }
-            Ok((supervise, stdout)) => {
-                self.generation += 1;
-                // The failure stays up until the new `supervise` says its first line, so a crash loop is
-                // one failure shown repeatedly and not a failure and a healthy view alternating.
-                self.state = State::default();
-                self.running = Some(supervise);
-                let (generation, outbox) = (self.generation, self.outbox.clone());
-                thread::spawn(move || {
-                    let mut reader = BufReader::new(stdout);
-                    while let Ok(Some(text)) = read_line(&mut reader) {
-                        let line = text.and_then(|text| decode_line(&text));
-                        if outbox.send(Msg::Line(generation, line)).is_err() {
-                            return;
-                        }
-                    }
-                    let _ = outbox.send(Msg::Exited(generation));
-                });
-            }
-        }
+            let _ = outbox.send(Msg::Exited(generation));
+        });
+        Ok(())
     }
 
     /// The setup page's question. With the helpers down the launch attempt is the question, made now and not at the throttle.
-    /// With them up only the question is asked (and `agent-heavy setup` run if Go says `install`, on this thread, so the status
-    /// lines wait for it), and a refusal is asked again at the throttle until it clears.
+    /// With them up the question runs on a thread of its own (it can be slow), so Quit, Retry and the status lines are served
+    /// meanwhile, and a refusal is asked again at the throttle until it clears.
     fn check_setup(&mut self) {
         self.check_queued.store(false, Ordering::SeqCst);
         self.asked = true;
@@ -747,30 +773,78 @@ impl Manager {
             self.due = Some(Instant::now());
             return;
         }
-        self.recheck_setup();
+        self.start_question();
     }
 
     fn recheck_setup(&mut self) {
         self.recheck = None;
-        let outcome = setup::check(&self.settings.client, &self.settings.env, &self.quitting);
-        if self.quitting.load(Ordering::SeqCst) {
-            return;
-        }
-        if matches!(outcome, Outcome::Needs(_)) {
-            self.recheck = Some(Instant::now() + self.settings.throttle);
-        }
-        self.publish_setup(outcome);
+        self.start_question();
     }
 
-    /// Tells the setup page what was found. The asks are counted here: a result is news when it changes, when a refusal is found
-    /// a second time in a row (`standing`, which opens the page), or when the person is waiting for it; the third and later
-    /// sightings of the same result are not told.
+    /// One question at a time: while one is on its way, its answer serves a person who asks meanwhile too.
+    fn start_question(&mut self) {
+        if self.questioning || self.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        self.questioning = true;
+        let (settings, quitting, outbox, generation) = (
+            self.settings.clone(),
+            self.quitting.clone(),
+            self.outbox.clone(),
+            self.generation,
+        );
+        thread::spawn(move || {
+            let (outcome, again) = ask(&settings, &quitting);
+            let _ = outbox.send(Msg::Answered(generation, outcome, again));
+        });
+    }
+
+    fn answered(&mut self, generation: u64, outcome: Outcome, again: bool) {
+        self.questioning = false;
+        // Under another `supervise`, or none, the attempt that follows asks for itself; Quit ends it all.
+        if generation != self.generation
+            || self.running.is_none()
+            || self.quitting.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        if self.settle(outcome) && again {
+            self.recheck = Some(Instant::now() + self.settings.throttle);
+        }
+        self.publish();
+    }
+
+    /// The one outcome of an attempt or a question. The startup line and the setup page both read it, so neither can say what the
+    /// other does not: a refusal is the line (with the helpers up, beside theirs) and a refusal for the page; a clear outcome takes a
+    /// refusal that was told with the helpers up away. True when it is a refusal.
+    fn settle(&mut self, outcome: Outcome) -> bool {
+        let refused = match &outcome {
+            Outcome::Needs(report) => {
+                if self.running.is_some() {
+                    self.setup_line = Some(report.status_line());
+                } else {
+                    self.failure = Some(report.status_line());
+                }
+                true
+            }
+            Outcome::Clear => {
+                self.setup_line = None;
+                false
+            }
+        };
+        self.publish_setup(outcome);
+        refused
+    }
+
+    /// Tells the setup page what was found. The refusals are counted here, in a row and whatever their reasons: the second makes
+    /// one stand (`standing`, which opens the page). A result is told when it changes, when a refusal first stands, or when the
+    /// person is waiting for it; further sightings of the same result are not told.
     fn publish_setup(&mut self, outcome: Outcome) {
         let asked = std::mem::take(&mut self.asked);
-        let same = self.last_setup.as_ref() == Some(&outcome);
-        self.sightings = if same { self.sightings + 1 } else { 1 };
-        let standing = matches!(outcome, Outcome::Needs(_)) && self.sightings >= 2;
-        let news = !same || (standing && self.sightings == 2);
+        let refused = matches!(outcome, Outcome::Needs(_));
+        self.refusals = if refused { self.refusals + 1 } else { 0 };
+        let standing = refused && self.refusals >= 2;
+        let news = self.last_setup.as_ref() != Some(&outcome) || (standing && self.refusals == 2);
         self.last_setup = Some(outcome.clone());
         if asked || news {
             let _ = self
@@ -781,7 +855,11 @@ impl Manager {
 
     fn publish(&mut self) {
         let view = View {
-            status: self.failure.clone().or_else(|| self.state.status_line()),
+            status: self
+                .failure
+                .clone()
+                .or_else(|| self.setup_line.clone())
+                .or_else(|| self.state.status_line()),
             // Retry asks a running `supervise` only when it reported the failure; the app's own failure has
             // nothing to ask while a new `supervise` is starting.
             can_retry: (self.failure.is_some() && self.running.is_none()) || self.state.failed(),
@@ -912,11 +990,32 @@ mod tests {
                 reinstall: true
             }
         );
-        // A program that was slow is not a damaged one.
+        // Only a file that is missing or cannot be run is a damaged install: a slow one, a start that failed for a passing reason and
+        // a process that was killed are failed attempts.
+        for passing in [
+            ClientError::Deadline(Duration::from_secs(8)),
+            ClientError::Unavailable("Could not start x: Resource temporarily unavailable".into()),
+            ClientError::Failed("killed".into()),
+        ] {
+            assert!(matches!(
+                Gate::of(7, Err(passing)),
+                Gate::Unreadable {
+                    reinstall: false,
+                    ..
+                }
+            ));
+        }
+        assert!(matches!(
+            Gate::of(7, Err(ClientError::Missing("gone".into()))),
+            Gate::Unreadable {
+                reinstall: true,
+                ..
+            }
+        ));
         assert_eq!(
             Gate::of(7, Err(ClientError::Deadline(Duration::from_secs(8)))),
             Gate::Unreadable {
-                cause: ClientError::Deadline(Duration::from_secs(8)).to_string(),
+                cause: "It did not answer within 8 seconds.".into(),
                 reinstall: false
             }
         );

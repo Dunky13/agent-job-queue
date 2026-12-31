@@ -7,7 +7,9 @@ use super::{fixture, pump, recorder};
 use adw::prelude::*;
 use agent_queue::client::Client;
 use agent_queue::desktop::Request;
-use agent_queue::setup::{self, Found, Issue, Kind, Outcome, Packager, Recovery, Report};
+use agent_queue::setup::{
+    self, Found, Issue, Kind, Outcome, Packager, Recovery, Reinstall, Report,
+};
 use agent_queue::setup_page::{Screen, SetupWindow, copy};
 use agent_queue::supervisor::{self, Settings, Update};
 use agent_queue::ui::{Shell, Source};
@@ -332,8 +334,9 @@ pub fn setup_page(app: &adw::Application) {
     let unavailable = Outcome::Needs(Report {
         kind: Kind::Unavailable,
         reason: sentence.into(),
+        cause: String::new(),
         issues: Vec::new(),
-        reinstall: true,
+        reinstall: Reinstall::Yes,
     });
     for manager in [
         (
@@ -393,8 +396,9 @@ pub fn setup_page(app: &adw::Application) {
     let wait = Outcome::Needs(Report {
         kind: Kind::Waiting,
         reason: "Jobs are running".into(),
+        cause: String::new(),
         issues: Vec::new(),
-        reinstall: false,
+        reinstall: Reinstall::No,
     });
     waiting.set_recording(wait);
     waiting.open_asked();
@@ -417,6 +421,7 @@ pub fn setup_page(app: &adw::Application) {
     narrow.result(standing(Outcome::Needs(Report {
         kind: Kind::Attention,
         reason: "Review it".into(),
+        cause: String::new(),
         issues: vec![Issue {
             id: "paths-record".into(),
             title: "Review the paths record".into(),
@@ -429,7 +434,7 @@ pub fn setup_page(app: &adw::Application) {
             }],
             jobs: None,
         }],
-        reinstall: false,
+        reinstall: Reinstall::No,
     })));
     frames(&narrow.window, 5);
     assert!(
@@ -534,7 +539,7 @@ esac
     assert_eq!(
         page.announced().len(),
         1,
-        "the refusal was said once, however many times it was asked: {:?}",
+        "the refusal was announced once: {:?}",
         page.announced()
     );
     until("supervise to start once it cleared", || {

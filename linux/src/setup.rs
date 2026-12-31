@@ -86,25 +86,51 @@ pub enum Kind {
     Unavailable,
 }
 
-/// A refusal to start the helpers, with what the person needs to see.
+/// Whether the package manager's reinstall is what the page offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reinstall {
+    No,
+    /// The program cannot be found or run: only a reinstall repairs it.
+    Yes,
+    /// The build on disk is not the app's: reopening the app is first, a reinstall is for a mismatch that stays.
+    IfItStays,
+}
+
+/// A refusal to start the helpers, with what the person needs to see. Every attempt and every question has exactly one outcome,
+/// and the startup line and the setup page both read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     pub kind: Kind,
-    /// Go's reason, or this app's words for a check that could not answer.
+    /// Go's reason, or this app's words for a check that could not answer: the startup line.
     pub reason: String,
+    /// What the system said, for the page under the reason (the line stays short).
+    pub cause: String,
     pub issues: Vec<Issue>,
-    /// Whether the files `agent-heavy` lives in are what is wrong (missing, or from another build), which only the package
-    /// manager repairs.
-    pub reinstall: bool,
+    pub reinstall: Reinstall,
 }
 
 impl Report {
-    pub fn unavailable(reason: impl Into<String>, reinstall: bool) -> Self {
+    pub fn unavailable(reason: impl Into<String>, reinstall: Reinstall) -> Self {
         Self {
             kind: Kind::Unavailable,
             reason: reason.into(),
+            cause: String::new(),
             issues: Vec::new(),
             reinstall,
+        }
+    }
+
+    pub fn with_cause(mut self, cause: impl Into<String>) -> Self {
+        self.cause = cause.into();
+        self
+    }
+
+    /// The text the page shows under its headline when there are no requirements to show.
+    pub fn page_text(&self) -> String {
+        if self.cause.is_empty() {
+            self.reason.clone()
+        } else {
+            format!("{} {}", self.reason, self.cause)
         }
     }
 
@@ -168,8 +194,9 @@ fn judge(next: Next) -> Option<Outcome> {
     Some(Outcome::Needs(Report {
         kind,
         reason,
+        cause: String::new(),
         issues,
-        reinstall: false,
+        reinstall: Reinstall::No,
     }))
 }
 
@@ -179,16 +206,27 @@ pub fn recorded(bytes: &[u8]) -> Result<Outcome, String> {
     Ok(judge(next).unwrap_or(Outcome::Clear))
 }
 
-fn failed(error: ClientError, prefix: &str) -> Outcome {
-    // A program that is not there, or does not start, or speaks another contract is the package's to repair; a deadline or
-    // Go's own refusal is not.
-    let reinstall = matches!(
-        error,
-        ClientError::Unavailable(_) | ClientError::Contract(_)
-    );
-    let text = match error {
-        ClientError::Failed(text) => format!("{prefix}{text}"),
+/// What a failed call says, in this page's words: the queue's deadline sentence is about a queue change, which this is not.
+pub fn cause(error: &ClientError) -> String {
+    match error {
+        ClientError::Deadline(limit) => {
+            format!("It did not answer within {} seconds.", limit.as_secs())
+        }
         other => other.to_string(),
+    }
+}
+
+fn failed(error: ClientError, prefix: &str) -> Outcome {
+    // Only a file that is missing or cannot be run is the package's to repair; a start that failed for a passing reason, a
+    // deadline or Go's own refusal is a failed attempt that is asked again.
+    let reinstall = if matches!(error, ClientError::Missing(_)) {
+        Reinstall::Yes
+    } else {
+        Reinstall::No
+    };
+    let text = match &error {
+        ClientError::Failed(text) => format!("{prefix}{text}"),
+        other => cause(other),
     };
     Outcome::Needs(Report::unavailable(text, reinstall))
 }
@@ -210,7 +248,7 @@ pub fn check(client: &Client, env: &[(String, String)], cancel: &AtomicBool) -> 
         };
         let next = match parse(&out) {
             Ok(next) => next,
-            Err(text) => return Outcome::Needs(Report::unavailable(text, true)),
+            Err(text) => return Outcome::Needs(Report::unavailable(text, Reinstall::Yes)),
         };
         match judge(next) {
             Some(outcome) => return outcome,
@@ -224,7 +262,7 @@ pub fn check(client: &Client, env: &[(String, String)], cancel: &AtomicBool) -> 
     }
     Outcome::Needs(Report::unavailable(
         "Setup did not finish after repeated tries.",
-        false,
+        Reinstall::No,
     ))
 }
 
@@ -270,17 +308,32 @@ impl Packager {
         let text = ["/etc/os-release", "/usr/lib/os-release"]
             .into_iter()
             .find_map(|path| std::fs::read_to_string(path).ok())?;
-        Self::for_system(std::path::Path::new("/run/ostree-booted").exists(), &text)
+        Self::for_system(
+            std::path::Path::new("/run/ostree-booted").exists() || usr_is_read_only(),
+            &text,
+        )
     }
 
-    /// An image-based system (Silverblue, Kinoite: `/run/ostree-booted`) has a read-only `/usr`, where these commands do not
-    /// apply, whatever its `ID` says: none, so the page gives the sentence alone.
-    pub fn for_system(ostree_booted: bool, os_release: &str) -> Option<Self> {
-        if ostree_booted {
+    /// An image-based system (Silverblue, Kinoite, SteamOS: a read-only `/usr`) cannot reinstall with these commands, whatever its
+    /// `ID` says: none, so the page gives the sentence alone.
+    pub fn for_system(read_only_usr: bool, os_release: &str) -> Option<Self> {
+        if read_only_usr {
             return None;
         }
         Self::from_os_release(os_release)
     }
+}
+
+/// Whether `/usr` is mounted read-only, or this is an ostree image (`/run/ostree-booted`), where the package manager changes nothing.
+fn usr_is_read_only() -> bool {
+    let Ok(path) = std::ffi::CString::new("/usr") else {
+        return false;
+    };
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: `path` is a valid C string and `stat` has room for the one struct statvfs writes.
+    let read = unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) };
+    // SAFETY: statvfs returned 0, so it filled the struct.
+    read == 0 && unsafe { stat.assume_init() }.f_flag & libc::ST_RDONLY != 0
 }
 
 /// The sentence and the command that reinstall Agent Queue with the package manager in use. Without one, only the sentence.
@@ -377,7 +430,7 @@ mod tests {
         assert_eq!(holder.issues[0].id, "queue-holder");
         assert!(holder.issues[0].actions.is_empty());
         assert!(holder.issues[0].detail.contains("pgrep -a agent-"));
-        assert!(!holder.reinstall && !record.reinstall);
+        assert!(holder.reinstall == Reinstall::No && record.reinstall == Reinstall::No);
     }
 
     #[test]
@@ -405,33 +458,43 @@ mod tests {
 
     #[test]
     fn a_check_that_could_not_answer_keeps_its_old_words() {
-        let unavailable = failed(ClientError::Unavailable("agent-heavy is not installed next to Agent Queue. Install Agent Queue again with your package manager.".into()), "Setup failed: ");
+        let unavailable = failed(
+            ClientError::Missing("Could not start the program: No such file".into()),
+            "Setup failed: ",
+        );
         let Outcome::Needs(report) = unavailable else {
             panic!()
         };
         assert_eq!(report.kind, Kind::Unavailable);
-        assert!(
+        assert_eq!(
             report.reinstall,
+            Reinstall::Yes,
             "a missing program is the package's to repair"
         );
-        assert!(
-            report
-                .status_line()
-                .starts_with("agent-heavy is not installed")
-        );
+        assert!(report.status_line().starts_with("Could not start"));
+        // A start that failed for a passing reason is retried, not a damaged install.
+        let Outcome::Needs(busy) = failed(
+            ClientError::Unavailable("Could not start x: Resource temporarily unavailable".into()),
+            "",
+        ) else {
+            panic!()
+        };
+        assert_eq!(busy.reinstall, Reinstall::No);
         let Outcome::Needs(refused) = failed(ClientError::Failed("no".into()), "Setup failed: ")
         else {
             panic!()
         };
         assert_eq!(refused.status_line(), "Setup failed: no");
-        assert!(
-            !refused.reinstall,
+        assert_eq!(
+            refused.reinstall,
+            Reinstall::No,
             "Go's own refusal is not a damaged install"
         );
         let Outcome::Needs(slow) = failed(ClientError::Deadline(DEADLINE), "") else {
             panic!()
         };
-        assert!(!slow.reinstall);
+        assert_eq!(slow.reinstall, Reinstall::No);
+        assert_eq!(slow.reason, "It did not answer within 60 seconds.");
     }
 
     #[test]

@@ -320,7 +320,7 @@ fn the_build_on_disk_is_a_positive_number() {
 #[test]
 fn a_missing_controller_says_so() {
     match client("/nonexistent/agent-heavy").status() {
-        Err(ClientError::Unavailable(_)) => {}
+        Err(ClientError::Missing(_)) => {}
         other => panic!("{other:?}"),
     }
 }
@@ -486,7 +486,7 @@ fn phone_access_runs_the_remote_controller_beside_the_heavy_one() {
     assert!(controller("remote-status").phone_status(false).is_ok());
     // No `agent-remote` beside this `agent-heavy`.
     match controller("status").phone_status(false) {
-        Err(ClientError::Unavailable(text)) => assert!(text.contains("agent-remote"), "{text}"),
+        Err(ClientError::Missing(text)) => assert!(text.contains("agent-remote"), "{text}"),
         other => panic!("{other:?}"),
     }
 }

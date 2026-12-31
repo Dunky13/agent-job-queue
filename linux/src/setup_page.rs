@@ -13,7 +13,7 @@
 //! * `SetupWindow` draws it.
 
 use crate::desktop::Request;
-use crate::setup::{self, Found, Issue, Kind, Outcome, Packager, Report};
+use crate::setup::{self, Found, Issue, Kind, Outcome, Packager, Reinstall, Report};
 use crate::style;
 use crate::system::announce;
 use adw::prelude::*;
@@ -36,6 +36,7 @@ pub mod copy {
     pub const READY_DETAIL: &str = "The installation is sound and nothing is waiting.";
     pub const DONE: &str = "Done";
     pub const UNAVAILABLE: &str = "Setup could not check the installation.";
+    pub const IF_IT_STAYS: &str = "If this stays after you reopen Agent Queue";
     pub const COPY_COMMAND: &str = "Copy command";
     pub const COPIED: &str = "Command copied";
 }
@@ -74,7 +75,7 @@ pub fn announcement(screen: &Screen) -> String {
         Screen::Checking => copy::CHECKING.to_string(),
         Screen::Ready => format!("{} {}", copy::READY, copy::READY_DETAIL),
         Screen::Needs(report) => match report.issues.len() {
-            0 => format!("{} {}", headline(report), report.reason),
+            0 => format!("{} {}", headline(report), report.page_text()),
             1 => format!("{} 1 requirement needs your attention.", headline(report)),
             n => format!("{} {n} requirements need your attention.", headline(report)),
         },
@@ -129,10 +130,8 @@ impl Presenter {
         self.awaiting
     }
 
+    /// The page is up and in front: `Show` presents a window that is already open too (it may be behind others, or minimized).
     fn show(&mut self) -> Vec<Effect> {
-        if self.visible {
-            return vec![Effect::Render];
-        }
         self.visible = true;
         vec![Effect::Show, Effect::Render]
     }
@@ -150,9 +149,13 @@ impl Presenter {
     /// A person opened the app: a refusal that stands is shown now.
     pub fn opened_app(&mut self) -> Vec<Effect> {
         self.windowed = true;
-        let Some(report) = self.seen.clone().filter(|_| self.standing && !self.visible) else {
+        let Some(report) = self.seen.clone().filter(|_| self.standing) else {
             return Vec::new();
         };
+        if self.visible {
+            // It is up: bring it over the main window that was just presented.
+            return vec![Effect::Show];
+        }
         self.asked = true;
         self.dismissed = false;
         self.screen = Screen::Needs(report);
@@ -537,7 +540,7 @@ impl SetupWindow {
                 headline(report),
                 // The requirements say why; without any, the reason is what there is to say.
                 (report.issues.is_empty() || report.kind == Kind::Unavailable)
-                    .then(|| report.reason.clone()),
+                    .then(|| report.page_text()),
             ),
         };
         self.status_icon.set_visible(icon.is_some());
@@ -556,8 +559,8 @@ impl SetupWindow {
                 self.content.add(&group);
                 self.built.borrow_mut().push(group);
             }
-            if report.reinstall {
-                let group = self.reinstall();
+            if report.reinstall != Reinstall::No {
+                let group = self.reinstall(report.reinstall == Reinstall::IfItStays);
                 self.content.add(&group);
                 self.built.borrow_mut().push(group);
             }
@@ -629,9 +632,12 @@ impl SetupWindow {
     }
 
     /// The package manager's way to repair the files Go lives in: the sentence for the one in use, and its command to copy.
-    fn reinstall(&self) -> adw::PreferencesGroup {
+    fn reinstall(&self, only_if_it_stays: bool) -> adw::PreferencesGroup {
         let (sentence, command) = setup::reinstall(self.packager.get());
         let group = adw::PreferencesGroup::new();
+        if only_if_it_stays {
+            group.set_title(copy::IF_IT_STAYS);
+        }
         let row = adw::ActionRow::builder()
             .title(crate::agents::escape(sentence))
             .title_lines(0)
@@ -825,8 +831,9 @@ mod tests {
         Report {
             kind,
             reason: reason.into(),
+            cause: String::new(),
             issues: Vec::new(),
-            reinstall: false,
+            reinstall: Reinstall::No,
         }
     }
 
@@ -871,6 +878,22 @@ mod tests {
         // The cause is gone: a page that came by itself leaves by itself.
         assert_eq!(page.result(clear()), vec![Effect::Hide]);
         assert!(!page.is_visible());
+    }
+
+    #[test]
+    fn asking_or_opening_the_app_brings_an_open_page_forward() {
+        // `--setup` over a setup window that is already open (behind others, minimized) presents it again.
+        let mut page = Presenter::new(true);
+        page.ask();
+        assert_eq!(page.ask(), vec![Effect::Show, Effect::Render]);
+        // So does opening the app over a refusal that stands, since the main window has just been presented over it.
+        page.result(needs("a", true));
+        assert_eq!(page.opened_app(), vec![Effect::Show]);
+        // With nothing standing, opening the app moves nothing.
+        let mut calm = Presenter::new(true);
+        calm.ask();
+        calm.result(clear());
+        assert!(calm.opened_app().is_empty());
     }
 
     #[test]
@@ -961,6 +984,84 @@ mod tests {
         page.result(clear());
         assert_eq!(page.screen(), &Screen::Ready);
         assert!(page.is_visible());
+    }
+
+    /// Every outcome an attempt or a question can have, as the page sees it.
+    fn every_outcome() -> Vec<Found> {
+        let unavailable = |reinstall| Found {
+            outcome: Outcome::Needs(Report {
+                reinstall,
+                ..report(Kind::Unavailable, "could not")
+            }),
+            standing: true,
+        };
+        vec![
+            clear(),
+            needs("refused", true),
+            Found {
+                outcome: Outcome::Needs(report(Kind::Waiting, "waiting")),
+                standing: true,
+            },
+            unavailable(Reinstall::No),
+            unavailable(Reinstall::Yes),
+            unavailable(Reinstall::IfItStays),
+        ]
+    }
+
+    fn shows(page: &Presenter, found: &Found) -> bool {
+        match &found.outcome {
+            Outcome::Clear => page.screen() == &Screen::Ready,
+            Outcome::Needs(report) => page.screen() == &Screen::Needs(report.clone()),
+        }
+    }
+
+    /// A page that is up always shows the latest outcome, whatever came before it and however the page came up: by itself, or
+    /// asked for by the person. A page that is closed opens for a refusal that stands, and stays closed for a clear one.
+    #[test]
+    fn an_open_page_always_shows_the_latest_outcome() {
+        let outcomes = every_outcome();
+        for first in &outcomes {
+            for second in &outcomes {
+                for how in ["by itself", "asked", "closed"] {
+                    let mut page = Presenter::new(true);
+                    match how {
+                        "asked" => {
+                            page.ask();
+                            page.result(first.clone());
+                        }
+                        "by itself" => {
+                            // Up by itself over a refusal that stands, then the first outcome.
+                            page.result(needs("opening", true));
+                            assert!(page.is_visible());
+                            page.result(first.clone());
+                        }
+                        _ => {
+                            page.closed();
+                            page.seen = None;
+                            page.dismissed = false;
+                        }
+                    }
+                    let was_up = page.is_visible();
+                    page.result(second.clone());
+                    let context = format!("{how}: {first:?} then {second:?}");
+                    if was_up && page.is_visible() {
+                        assert!(shows(&page, second), "{context}");
+                    }
+                    // A clear outcome ends a page that came by itself and all-goods one the person asked for; a refusal
+                    // keeps or opens a page.
+                    match (&second.outcome, how) {
+                        (Outcome::Clear, "by itself") => assert!(!page.is_visible(), "{context}"),
+                        (Outcome::Clear, "asked") => {
+                            assert!(page.is_visible() && shows(&page, second), "{context}")
+                        }
+                        (Outcome::Clear, _) => assert!(!page.is_visible(), "{context}"),
+                        (Outcome::Needs(_), _) => {
+                            assert!(page.is_visible() && shows(&page, second), "{context}")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

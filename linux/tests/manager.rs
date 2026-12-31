@@ -3,7 +3,7 @@
 //! (The real Go `supervise` is exercised in tests/supervise.rs.)
 
 use agent_queue::client::Client;
-use agent_queue::setup::{Found, Kind, Outcome};
+use agent_queue::setup::{Found, Kind, Outcome, Reinstall};
 use agent_queue::supervisor::{
     self, Handle, STOPPED_UNEXPECTEDLY, Settings, UNREADABLE_BUILD, Update, View, changed_build,
 };
@@ -159,6 +159,66 @@ case "$1" in
 esac
 "#;
 
+/// Setup is sound; the second question waits on `at-2` and `release-2` when the test made them, and `supervise` answers each command
+/// it is sent with a status line.
+const SETUP_UP_SLOW: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup)
+    echo q >> "$dir/asks"
+    n=$(wc -l < "$dir/asks")
+    if [ -p "$dir/at-$n" ]; then echo inside > "$dir/at-$n"; read go < "$dir/release-$n"; fi
+    echo '{"schemaVersion":1,"action":"none"}' ;;
+  version) cat "$dir/build" ;;
+  supervise)
+    echo launched >> "$dir/launches"
+    echo '{"type":"startup","state":"starting"}'
+    echo '{"type":"startup","state":"ready"}'
+    while read line; do echo '{"type":"startup","state":"failed","message":"nudged"}'; done
+    ;;
+esac
+"#;
+
+/// Setup refuses for a different reason each time it is asked.
+const SETUP_ALTERNATES: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup)
+    echo q >> "$dir/asks"
+    n=$(wc -l < "$dir/asks")
+    echo '{"schemaVersion":1,"action":"ask","reason":"Reason '$((n % 2))'"}' ;;
+  version) cat "$dir/build" ;;
+esac
+"#;
+
+/// Setup fails with a sentence.
+const SETUP_FAILS: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup) echo boom >&2; exit 1 ;;
+  version) cat "$dir/build" ;;
+esac
+"#;
+
+/// Setup is sound and removes the program, so that the launch that follows cannot start it.
+const LAUNCH_FAILS: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup) rm -f "$0"; echo '{"schemaVersion":1,"action":"none"}' ;;
+  version) cat "$dir/build" ;;
+esac
+"#;
+
+/// Setup is sound, and the first launch ends at once: the helpers stop by themselves.
+const STARTS_THEN_STOPS: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup) echo '{"schemaVersion":1,"action":"none"}' ;;
+  version) cat "$dir/build" ;;
+  supervise) echo '{"type":"startup","state":"ready"}' ;;
+esac
+"#;
+
 /// Setup is sound, and the first question waits on two FIFOs the test owns: the manager is busy while the test asks again.
 const SETUP_BUSY: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
@@ -192,6 +252,17 @@ const SCENARIOS: &[(&str, &str)] = &[
     ("setup-slow", BLOCKED_SETUP),
     ("setup-asks", SETUP_ASKS),
     ("setup-flips", SETUP_FLIPS),
+    ("stale", EXIT_THEN_STAY),
+    ("up-mismatch", SETUP_FLIPS),
+    ("up-slow", SETUP_UP_SLOW),
+    ("up-quit", SETUP_UP_SLOW),
+    ("alternate", SETUP_ALTERNATES),
+    ("table-junk", EXIT_THEN_STAY),
+    ("table-refuse", SETUP_ASKS),
+    ("table-fails", SETUP_FAILS),
+    ("table-launch", LAUNCH_FAILS),
+    ("table-start", SETUP_FLIPS),
+    ("table-stop", STARTS_THEN_STOPS),
     ("unreadable", EXIT_THEN_STAY),
     ("changed", ALWAYS_EXITS),
     ("setup-pace", SETUP_ASKS),
@@ -656,73 +727,278 @@ fn a_refusal_found_with_helpers_running_clears_by_itself() {
     assert_eq!(run.finish(), 1, "the helpers were never launched again");
 }
 
-/// A program whose build cannot be read is a refusal that stands and clears like the others, and says to reinstall: a missing file
-/// and one that prints no number both.
-#[test]
-fn a_program_that_cannot_be_read_is_a_refusal_that_names_the_reinstall() {
-    let run = manager("unreadable", 7, "not a number\n", Duration::from_millis(20));
-    let first = run.next_setup();
-    let Outcome::Needs(report) = &first.outcome else {
-        panic!("{first:?}")
-    };
-    assert_eq!(report.kind, Kind::Unavailable);
-    assert!(report.reinstall);
-    assert!(
-        report.reason.starts_with(UNREADABLE_BUILD),
-        "{}",
-        report.reason
-    );
-    assert!(run.next_setup().standing);
-    std::fs::write(run.dir.join("build"), "7\n").unwrap();
-    assert_eq!(run.next_setup().outcome, Outcome::Clear);
-    run.finish();
-
+/// A manager on a controller that is not there at all.
+fn manager_without_a_program(throttle: Duration) -> Run {
     let dir = scenario("unreadable").join("absent");
     let (sender, updates) = async_channel::unbounded();
     let (handle, thread) = supervisor::start(
         Settings {
             client: Client::new(dir.join("agent-heavy")),
             env: Vec::new(),
-            throttle: Duration::from_millis(20),
+            throttle,
             own_build: 7,
         },
         sender,
     );
-    let told = futures_lite::future::block_on(async {
-        loop {
-            if let Update::Setup(found) = updates.recv().await.unwrap() {
-                break found;
-            }
-        }
-    });
-    let Outcome::Needs(report) = told.outcome else {
-        panic!("a missing program is a refusal")
-    };
-    assert!(report.reinstall && report.kind == Kind::Unavailable);
-    assert!(handle.quit());
-    thread.join().unwrap();
+    Run {
+        dir,
+        handle,
+        updates,
+        thread,
+    }
 }
 
-/// A build that is not the app's says so first, and names the reinstall, only to a person who asked: after every upgrade it is the
-/// update flow, which the startup line and a restart already carry.
+fn refusal(found: &Found) -> &agent_queue::setup::Report {
+    match &found.outcome {
+        Outcome::Needs(report) => report,
+        Outcome::Clear => panic!("a refusal was expected: {found:?}"),
+    }
+}
+
+/// A program that is missing, or that prints no build, is a refusal that stands and clears like the others, and names the reinstall.
 #[test]
-fn a_mismatched_build_is_told_first_and_only_when_asked() {
-    let run = manager("changed", 7, "8\n", Duration::from_secs(600));
-    // Anything the attempt told the setup page came before its startup line, and is seen on the way to it.
-    let told = std::cell::Cell::new(false);
-    run.until("the line", |update| {
-        told.set(told.get() || setup_update(update).is_some());
-        status(&changed_build(8, 7))(update)
-    });
-    assert!(!told.get(), "an unasked mismatch is not a setup refusal");
+fn a_program_that_cannot_be_read_is_a_refusal_that_names_the_reinstall() {
+    let run = manager("unreadable", 7, "not a number\n", Duration::from_millis(20));
+    let first = run.next_setup();
+    let report = refusal(&first);
+    assert_eq!(report.kind, Kind::Unavailable);
+    assert_eq!(report.reinstall, Reinstall::Yes);
+    assert_eq!(report.reason, UNREADABLE_BUILD, "the line stays short");
+    assert!(!report.cause.is_empty(), "the page says what was found");
+    assert!(run.next_setup().standing);
+    std::fs::write(run.dir.join("build"), "7\n").unwrap();
+    assert_eq!(run.next_setup().outcome, Outcome::Clear);
+    run.finish();
+
+    let run = manager_without_a_program(Duration::from_millis(20));
+    let first = run.next_setup();
+    let report = refusal(&first);
+    assert_eq!(report.reinstall, Reinstall::Yes);
+    assert_eq!(report.reason, UNREADABLE_BUILD);
+    assert!(run.next_setup().standing);
+    assert!(run.handle.quit());
+    run.until("quit", |u| *u == Update::Stopped);
+    run.thread.join().unwrap();
+}
+
+/// An open refusal page is never left stale: an attempt that finds the build is not the app's tells it, whoever asked, and a
+/// person who then reopens the app is told what to do after an upgrade. (An upgrade that nobody asked about, with nothing shown, is the
+/// update flow and shows no page: the mismatch does not stand, since nothing asks again.)
+#[test]
+fn a_refusal_page_that_is_up_is_told_when_the_build_changes_under_it() {
+    let run = manager("stale", 7, "junk\n", Duration::from_millis(20));
+    run.next_setup();
+    assert!(run.next_setup().standing, "the page is up");
+    std::fs::write(run.dir.join("build"), "8\n").unwrap();
+    let found = run.next_setup();
+    let report = refusal(&found);
+    assert_eq!(report.reason, changed_build(8, 7));
+    assert_eq!(report.reinstall, Reinstall::IfItStays);
+    run.finish();
+}
+
+/// With the helpers up, which is the normal state after an upgrade, the build check still comes first: a mismatch is told and not
+/// "set up", the newer build's `setup` is never run by the older app, and the helpers are left alone.
+#[test]
+fn a_mismatch_found_with_helpers_running_is_told_and_changes_nothing() {
+    let run = manager("up-mismatch", 7, "7\n", Duration::from_secs(600));
+    assert_eq!(run.next_setup().outcome, Outcome::Clear);
+    run.ready("the launch");
+    std::fs::write(run.dir.join("build"), "8\n").unwrap();
     run.handle.check_setup();
     let found = run.next_setup();
-    let Outcome::Needs(report) = found.outcome else {
-        panic!("a refusal")
-    };
+    assert_eq!(refusal(&found).reason, changed_build(8, 7));
+    // The startup line reads the same outcome, beside the helpers' own.
+    run.until("the line", status(&changed_build(8, 7)));
+    assert_eq!(
+        run.finish(),
+        1,
+        "the helpers were neither stopped nor started again"
+    );
+}
+
+/// A build that is not the app's, found by an attempt nobody asked about and with nothing shown, is the update flow: the line, and no
+/// page by itself (it does not stand). A person who asks is told it first, with the reinstall for a mismatch that stays.
+#[test]
+fn a_mismatched_build_does_not_stand_but_is_told_to_a_person_who_asks() {
+    let run = manager("changed", 7, "8\n", Duration::from_secs(600));
+    let found = run.next_setup();
+    let report = refusal(&found);
     assert_eq!(report.reason, changed_build(8, 7));
-    assert!(report.reinstall);
+    assert_eq!(report.reinstall, Reinstall::IfItStays);
+    assert!(!found.standing);
+    run.until("the line", status(&changed_build(8, 7)));
+    run.handle.check_setup();
+    let asked = run.next_setup();
+    assert_eq!(refusal(&asked).reason, changed_build(8, 7));
     run.finish();
+}
+
+/// Every attempt has exactly one outcome, and the startup line and the setup page say the same of it: the agent-heavy that is
+/// missing, a build that cannot be read, a mismatch, a refusal, a question that failed, a launch that failed, helpers that stopped,
+/// and the helpers started.
+#[test]
+fn every_attempt_has_one_outcome_that_the_line_and_the_page_share() {
+    struct Row {
+        scenario: &'static str,
+        build: &'static str,
+        /// The outcome's text, which is also the startup line (None: the helpers started and there is no line).
+        line: Option<&'static str>,
+        kind: Option<Kind>,
+        reinstall: Reinstall,
+    }
+    let rows = [
+        Row {
+            scenario: "table-junk",
+            build: "junk\n",
+            line: Some(UNREADABLE_BUILD),
+            kind: Some(Kind::Unavailable),
+            reinstall: Reinstall::Yes,
+        },
+        Row {
+            scenario: "table-refuse",
+            build: "7\n",
+            line: Some("Setup needs attention: Review it"),
+            kind: Some(Kind::Attention),
+            reinstall: Reinstall::No,
+        },
+        Row {
+            scenario: "table-fails",
+            build: "7\n",
+            line: Some("Setup failed: boom"),
+            kind: Some(Kind::Unavailable),
+            reinstall: Reinstall::No,
+        },
+        Row {
+            scenario: "table-launch",
+            build: "7\n",
+            line: Some("Agent Queue could not start its helpers (error 2)."),
+            kind: Some(Kind::Unavailable),
+            reinstall: Reinstall::No,
+        },
+        Row {
+            scenario: "table-start",
+            build: "7\n",
+            line: None,
+            kind: None,
+            reinstall: Reinstall::No,
+        },
+    ];
+    for row in rows {
+        let run = manager(row.scenario, 7, row.build, Duration::from_secs(600));
+        let told = std::cell::RefCell::new(Vec::new());
+        let line_seen = std::cell::RefCell::new(None);
+        let wanted = row.line;
+        run.until(row.scenario, |update| {
+            if let Update::Setup(found) = update {
+                told.borrow_mut().push(found.clone());
+            }
+            if let Update::View(View { status, .. }) = update {
+                *line_seen.borrow_mut() = status.clone();
+            }
+            match wanted {
+                Some(line) => {
+                    matches!(update, Update::View(View { status: Some(s), .. }) if s == line)
+                }
+                None => {
+                    matches!(update, Update::View(View { status: None, .. }))
+                        && !told.borrow().is_empty()
+                }
+            }
+        });
+        let told = told.into_inner();
+        assert_eq!(
+            told.len(),
+            1,
+            "{}: one outcome for one attempt: {told:?}",
+            row.scenario
+        );
+        match (&told[0].outcome, row.kind) {
+            (Outcome::Needs(report), Some(kind)) => {
+                assert_eq!(report.kind, kind, "{}", row.scenario);
+                assert_eq!(report.reinstall, row.reinstall, "{}", row.scenario);
+                assert_eq!(
+                    Some(report.status_line()),
+                    line_seen.into_inner(),
+                    "{}: the line is the outcome",
+                    row.scenario
+                );
+            }
+            (Outcome::Clear, None) => {}
+            other => panic!("{}: {other:?}", row.scenario),
+        }
+        run.finish();
+    }
+    // The program that is not there, and the helpers that stopped by themselves, are outcomes too.
+    let run = manager_without_a_program(Duration::from_secs(600));
+    let found = run.next_setup();
+    assert_eq!(refusal(&found).reason, UNREADABLE_BUILD);
+    run.until("the line", status(UNREADABLE_BUILD));
+    assert!(run.handle.quit());
+    run.until("quit", |u| *u == Update::Stopped);
+    run.thread.join().unwrap();
+
+    let run = manager("table-stop", 0, "0\n", Duration::from_secs(600));
+    assert_eq!(run.next_setup().outcome, Outcome::Clear, "started");
+    let stopped = run.next_setup();
+    assert_eq!(
+        refusal(&stopped).reason,
+        STOPPED_UNEXPECTEDLY,
+        "then stopped"
+    );
+    run.until("the line", status(STOPPED_UNEXPECTEDLY));
+    run.finish();
+}
+
+/// Two refusals that differ in their words still make one stand: the count is of refusals in a row, and the page shows the latest.
+#[test]
+fn refusals_that_alternate_stand() {
+    let run = manager("alternate", 7, "7\n", Duration::from_millis(20));
+    let first = run.next_setup();
+    assert!(!first.standing);
+    let second = run.next_setup();
+    assert!(second.standing, "two in a row, whatever their reasons");
+    assert_ne!(first.outcome, second.outcome);
+    run.finish();
+}
+
+/// A slow question with the helpers up is on a thread of its own: while it waits, the manager still serves the helpers' status
+/// lines (here the answer to Retry) and Quit.
+#[test]
+fn a_slow_question_with_helpers_up_blocks_nothing() {
+    let dir = scenario("up-slow");
+    fifo(&dir, &["at-2", "release-2"]);
+    let run = manager("up-slow", 7, "7\n", Duration::from_secs(600));
+    assert_eq!(run.next_setup().outcome, Outcome::Clear);
+    run.ready("the launch");
+    run.handle.check_setup();
+    rendezvous(&dir, "at-2");
+    // The question is held inside `setup next`. Retry reaches `supervise`, whose answer is a status line the manager must read now.
+    run.handle.retry();
+    run.until("a status line while the question is held", status("nudged"));
+    release(&dir, "release-2");
+    assert_eq!(
+        run.next_setup().outcome,
+        Outcome::Clear,
+        "the held question is answered"
+    );
+    run.finish();
+}
+
+/// Quit ends a question that is held with the helpers up, without waiting for it.
+#[test]
+fn quit_ends_a_question_held_with_helpers_up() {
+    let dir = scenario("up-quit");
+    fifo(&dir, &["at-2", "release-2"]);
+    let run = manager("up-quit", 7, "7\n", Duration::from_secs(600));
+    assert_eq!(run.next_setup().outcome, Outcome::Clear);
+    run.ready("the launch");
+    run.handle.check_setup();
+    rendezvous(&dir, "at-2");
+    // Never released: Quit alone ends it.
+    assert!(run.handle.quit());
+    run.until("quit", |u| *u == Update::Stopped);
+    run.thread.join().unwrap();
 }
 
 /// With the helpers up, Check again only asks: the answer is published even though it is the one shown, and nothing is relaunched.
@@ -758,7 +1034,6 @@ fn asks_while_a_question_is_in_flight_are_one_more_question() {
     run.until("the answer to the asks", |u| {
         setup_update(u) == Some(&Outcome::Clear)
     });
-    run.ready("the launch");
     assert_eq!(run.finish(), 1);
     assert_eq!(
         std::fs::read_to_string(dir.join("asks"))

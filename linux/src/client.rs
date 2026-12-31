@@ -24,6 +24,9 @@ const INPUT_LIMIT: usize = 16_384;
 pub enum ClientError {
     /// The controller is not installed or could not start.
     Unavailable(String),
+    /// The controller's file is missing or cannot be run (not found, not permitted, not an executable): only a reinstall repairs it,
+    /// unlike a start that failed for a reason that passes (no memory, no process slot, an interrupted call).
+    Missing(String),
     /// The deadline passed; jobs continue independently.
     Deadline(Duration),
     /// The response exceeds the display limit.
@@ -39,7 +42,7 @@ pub enum ClientError {
 impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unavailable(why) => f.write_str(why),
+            Self::Unavailable(why) | Self::Missing(why) => f.write_str(why),
             Self::Deadline(d) => write!(
                 f,
                 "The queue did not respond within {} seconds. Jobs continue independently. Refresh to check whether the change was applied.",
@@ -382,7 +385,16 @@ impl Client {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| {
-                ClientError::Unavailable(format!("Could not start {}: {e}", executable.display()))
+                let text = format!("Could not start {}: {e}", executable.display());
+                let gone = matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) || e.raw_os_error() == Some(libc::ENOEXEC);
+                if gone {
+                    ClientError::Missing(text)
+                } else {
+                    ClientError::Unavailable(text)
+                }
             })?;
         if let (Some(input), Some(mut pipe)) = (command.input.clone(), child.stdin.take()) {
             // A writer thread keeps a child that never reads from blocking the deadline.
