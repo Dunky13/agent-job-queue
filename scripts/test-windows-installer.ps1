@@ -12,6 +12,7 @@
     aborted update   a failure after the renames leaves a working agent-heavy.exe
     waits            an update waits for the app's process id, and gives up without changes when it does not exit
     killed installer an install after one that died between its renames and its copy restores the helpers first
+    launch switch    /NoLaunch (bare, or =1) starts no app after a silent install; without it the app is launched
   Every wait is on a condition with a deadline; nothing sleeps for a guessed time.
 #>
 param(
@@ -46,8 +47,9 @@ function Build-Of([string]$Directory) { (& (Join-Path $Directory 'agent-heavy.ex
 function Old-Images([string]$Directory) { @(Get-ChildItem -Path $Directory -Filter '*.old-*.exe' -ErrorAction SilentlyContinue) }
 
 # Runs an installer or uninstaller to its end and returns its exit code. A run that does not end is killed and fails the case.
-function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [int]$Seconds = 240) {
-  $all = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NoLaunch', "/LOG=$Log") + $Arguments
+# The app is not launched afterwards unless -Launch leaves /NoLaunch out.
+function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [int]$Seconds = 240, [switch]$Launch) {
+  $all = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') + $(if ($Launch) { @() } else { @('/NoLaunch') }) + @("/LOG=$Log") + $Arguments
   $process = Start-Process -FilePath $Path -ArgumentList $all -PassThru -WindowStyle Hidden -WorkingDirectory $Output
   if (-not $process.WaitForExit($Seconds * 1000)) {
     Stop-Process -Id $process.Id -Force
@@ -413,5 +415,28 @@ Assert-That ((Build-Of $installDir) -eq '2') 'The install after a killed one did
 Assert-That ((Old-Images $installDir).Count -eq 3) "The update left $((Old-Images $installDir).Count) renamed images, expected 3 (two renamed now, the older leftover)."
 Uninstall $installDir (Join-Path $logs 'killed-uninstall.log')
 Write-Host 'The install after a killed one restored the helpers first.'
+
+# --- 7. /NoLaunch decides whether a silent install starts the app. --------------------------------------------------------
+# Inno's {param:} only matches /NoLaunch=value, so the bare switch the docs pass was once ignored. The real app (build 3)
+# stays running once started, so a process from the install folder is the observation; the log says which way the script chose.
+Write-Host '=== launch switch'
+function Installed-App { @(Installed-Processes | Where-Object { $_.Name -eq 'AgentQueue.exe' }) }
+foreach ($case in @(@{ Name = 'bare'; Arguments = @(); Launch = $false }, @{ Name = 'value'; Arguments = @('/NoLaunch=1'); Launch = $true })) {
+  $log = Join-Path $logs "nolaunch-$($case.Name).log"
+  Assert-That ((Invoke-Setup $installers[3] $case.Arguments $log -Launch:$case.Launch) -eq 0) "The install with /NoLaunch ($($case.Name)) failed."
+  Assert-That ((Get-Content -Raw $log) -match '/NoLaunch was given') "/NoLaunch ($($case.Name)) was not honoured in the install log."
+  Assert-That ((Installed-App).Count -eq 0) "/NoLaunch ($($case.Name)) still started AgentQueue.exe from the install folder."
+  Uninstall $installDir (Join-Path $logs "nolaunch-$($case.Name)-uninstall.log")
+}
+$log = Join-Path $logs 'launch.log'
+Assert-That ((Invoke-Setup $installers[3] @() $log -Launch) -eq 0) 'The install without /NoLaunch failed.'
+try {
+  Assert-That ((Get-Content -Raw $log) -match 'Launching Agent Queue after the install') 'The install without /NoLaunch did not choose to launch the app.'
+  Wait-Until { (Installed-App).Count -ge 1 } 60 'the install without /NoLaunch to start AgentQueue.exe'
+} finally {
+  Wait-Until { Installed-Processes | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; (Installed-Processes).Count -eq 0 } 60 'the launched programs to end'
+}
+Uninstall $installDir (Join-Path $logs 'launch-uninstall.log')
+Write-Host 'A bare /NoLaunch and /NoLaunch=1 start no app; an install without it does.'
 Write-Host 'Installer acceptance passed.'
 exit 0

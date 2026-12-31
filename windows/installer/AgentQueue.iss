@@ -71,7 +71,7 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{app}"; Check: NeedsAddPath(ExpandConstant('{app}')) and not PathHasEntries
 
 [Run]
-; An update runs silently and still relaunches the app; /NoLaunch is for scripted installs.
+; An update runs silently and still relaunches the app; /NoLaunch (bare, or =1) is for scripted installs.
 Filename: "{app}\AgentQueue.exe"; Description: "Launch Agent Queue"; Flags: nowait postinstall runasoriginaluser; Check: LaunchAfterInstall
 
 [UninstallDelete]
@@ -123,9 +123,26 @@ var
   RenamedTo: TStringList;
   Committed: Boolean;
 
+// LaunchAfterInstall is false for a bare /NoLaunch. {param:NoLaunch} only matches /NoLaunch=value, so the switch the docs and
+// scripts pass would have been ignored. /NoLaunch=0 still launches and any other value does not, as before. /WaitForPid and
+// /WaitSeconds always carry a value, so {param:} is right for them.
 function LaunchAfterInstall: Boolean;
+var
+  Index: Integer;
+  Argument: String;
 begin
-  Result := ExpandConstant('{param:NoLaunch|0}') = '0';
+  Result := True;
+  for Index := 1 to ParamCount do begin
+    Argument := ParamStr(Index);
+    if CompareText(Argument, '/NoLaunch') = 0 then
+      Result := False
+    else if CompareText(Copy(Argument, 1, 10), '/NoLaunch=') = 0 then
+      Result := Copy(Argument, 11, Length(Argument)) = '0';
+  end;
+  if Result then
+    Log('Launching Agent Queue after the install.')
+  else
+    Log('/NoLaunch was given: Agent Queue is not launched after the install.');
 end;
 
 function PathHasEntries: Boolean;
