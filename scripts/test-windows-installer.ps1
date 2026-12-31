@@ -373,7 +373,7 @@ try {
   # The case is only worth anything if the installer got as far as the copy: agent-remote.exe renamed after its retry, then AgentQueue.exe
   # refused (a slow run that gave up on the rename would roll back by another path and pass every other check).
   Assert-That (Select-String -Path $abortLog -Pattern 'Renamed .*agent-remote\.exe to ' -Quiet) 'The installer gave up on agent-remote.exe, so the rollback after a failed copy was not exercised.'
-  Assert-That (Select-String -Path $abortLog -Pattern 'AgentQueue\.exe\s+An error occurred while trying to replace the existing file' -Quiet) 'The log does not show the failed copy of AgentQueue.exe, so the rollback after it was not exercised.'
+  Assert-That ((Get-Content -Raw $abortLog) -match 'AgentQueue\.exe\s+An error occurred while trying to replace the existing file') 'The log does not show the failed copy of AgentQueue.exe, so the rollback after it was not exercised.'
   foreach ($name in 'agent-heavy.exe', 'agent-remote.exe') { Assert-That (Test-Path (Join-Path $installDir $name)) "$name is missing after the aborted update." }
   Assert-That ((Old-Images $installDir).Count -eq 0) "The aborted update left renamed images: $((Old-Images $installDir).Name -join ', ')"
   Assert-That ((Build-Of $installDir) -eq '1') 'agent-heavy.exe does not work, or is not the original, after the aborted update.'
