@@ -287,7 +287,7 @@ internal sealed partial class LearningPage
         failing.Activate();
         await IdleAsync();
         seen["group error"] = inspector.GroupError.Text;
-        Check("a group that cannot be read says so, with Reload Group offered", inspector.ShowsUnavailable && inspector.GroupError.Text == "Could not load this workload. the group is gone" && inspector.ReloadButton.Visibility == Visibility.Visible);
+        Check("a group that cannot be read says so, with Reload Group offered", inspector.ShowsUnavailable && inspector.GroupError.Text == "Could not load this workload. the group is gone" && inspector.ReloadButton.Visibility == Visibility.Visible && inspector.ReloadButton.ActualHeight > 0);
         Check("the group's failure is not the list's", listError.Visibility == Visibility.Collapsed && !inspector.ShowsContent);
         Press(inspector.ReloadButton);
         await IdleAsync();

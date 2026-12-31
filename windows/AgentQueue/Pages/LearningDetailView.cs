@@ -90,15 +90,15 @@ internal sealed class LearningDetailView : UserControl
         content.Children.Add(runs.Root);
         content.Children.Add(parameters.Root);
         content.Children.Add(workloads.Root);
-        var foot = Ui.Row(Ui.Space(2));
-        foot.Children.Add(reloadButton);
         content.Children.Add(variants);
         content.Children.Add(recent);
-        content.Children.Add(foot);
+        // Reload Group is at the foot of the group, and also while the group is unavailable: it is not part of the content.
+        var foot = Ui.Row(Ui.Space(2));
+        foot.Children.Add(reloadButton);
 
         var column = Ui.Column(Ui.Space(2));
         column.Padding = new Thickness(Ui.Space(4));
-        foreach (UIElement item in new UIElement[] { header, facts, tags, controller, groupError, loading, unavailable, content }) column.Children.Add(item);
+        foreach (UIElement item in new UIElement[] { header, facts, tags, controller, groupError, loading, unavailable, content, foot }) column.Children.Add(item);
         Content = new ScrollViewer { Content = column, HorizontalScrollBarVisibility = Microsoft.UI.Xaml.Controls.ScrollBarVisibility.Disabled };
         IsTabStop = false;
         AutomationProperties.SetName(this, LearningWords.DetailName);
