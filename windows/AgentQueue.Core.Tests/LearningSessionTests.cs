@@ -101,6 +101,30 @@ public sealed class LearningSessionTests
     }
 
     [Fact]
+    public async Task AnUnexpectedErrorInTheGroupThePageOpensByItselfEndsItsLoadingAndIsReportedOnce()
+    {
+        var (session, stand) = Start();
+        var raised = new TaskCompletionSource<Exception>();
+        var count = 0;
+        session.Faulted += error =>
+        {
+            count++;
+            raised.TrySetResult(error);
+        };
+        var first = session.ArrivedAsync();
+        stand.Answer(0, Page(0, 3, 3));
+        await (first).Bounded();
+        Assert.True(session.GroupLoading);
+
+        // Nothing is subscribed to Changed (the page is away), and the error is still reported and the group is no longer said to load.
+        stand.Groups[0].Answer.SetException(new InvalidOperationException("not Go's refusal"));
+        Assert.Equal("not Go's refusal", (await (raised.Task).Bounded()).Message);
+        Assert.Equal(1, count);
+        Assert.False(session.GroupLoading);
+        Assert.False(session.InFlight);
+    }
+
+    [Fact]
     public async Task ANarrowWindowOpensNothingUntilAGroupIsChosen()
     {
         var (session, stand) = Start();
