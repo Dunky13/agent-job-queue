@@ -86,4 +86,35 @@ internal static class Ui
         AutomationProperties.SetName(element, name);
         return element;
     }
+
+    /// <summary>
+    /// Names the buttons inside a control's template (<c>CloseButton</c> of an InfoBar, <c>UpSpinButton</c> and <c>DownSpinButton</c> of a
+    /// NumberBox), which WinUI names generically ("Close", "Increase"). The parts exist once the control is loaded, so the names are set then.
+    /// </summary>
+    public static T NameParts<T>(T owner, params (string Part, string Name)[] parts) where T : FrameworkElement
+    {
+        void Apply()
+        {
+            foreach (var (part, name) in parts)
+            {
+                if (FindPart(owner, part) is { } found) AutomationProperties.SetName(found, name);
+            }
+        }
+        owner.Loaded += (_, _) => Apply();
+        return owner;
+    }
+
+    /// <summary>The accessible name of a template part, or null while the control has not been loaded.</summary>
+    public static string? PartName(DependencyObject owner, string part) => FindPart(owner, part) is { } found ? AutomationProperties.GetName(found) : null;
+
+    private static FrameworkElement? FindPart(DependencyObject root, string part)
+    {
+        for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is FrameworkElement { } element && element.Name == part) return element;
+            if (FindPart(child, part) is { } found) return found;
+        }
+        return null;
+    }
 }

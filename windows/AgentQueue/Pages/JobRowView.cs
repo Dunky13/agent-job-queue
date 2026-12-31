@@ -23,7 +23,7 @@ internal sealed class JobRowView : UserControl
     private readonly Border card;
     private readonly TextBlock position = new(), glyph = new() { FontFamily = new FontFamily("Segoe Fluent Icons"), VerticalAlignment = VerticalAlignment.Top };
     private readonly TextBlock title = Ui.Text("", "BodyStrongTextBlockStyle");
-    private readonly OneLinePanel detail = new() { Spacing = Ui.Space(1) };
+    private readonly FlowPanel detail = new() { Spacing = Ui.Space(1) };
     private readonly FlowPanel tags = new() { Spacing = Ui.Space(1) };
     private readonly StackPanel reasons = Ui.Column(Ui.Space(1));
     private readonly Button next, start, pause, resume, cancel, openLogButton;
@@ -235,6 +235,9 @@ internal sealed class JobRowView : UserControl
 
     protected override AutomationPeer OnCreateAutomationPeer() => new JobRowPeer(this);
 
+    /// <summary>How many of the detail line's parts are cut with an ellipsis; the launch check wants none at the default window size.</summary>
+    public int TrimmedTexts => detail.Children.OfType<TextBlock>().Count(b => b.IsTextTrimmed);
+
     /// <summary>The row's detail line as text, which the launch check compares across an update.</summary>
     public string DetailText => string.Concat(detail.Children.OfType<TextBlock>().Select(b => b.Text + " "));
 
@@ -380,7 +383,8 @@ internal sealed class JobRowView : UserControl
             foreach (var part in DetailParts(job))
             {
                 var block = part.Tone is null ? Ui.Secondary(part.Text) : Ui.Text(part.Text, tone: Ui.ToneStyle(part.Tone.Value));
-                // One line, shortened at its end when the row is narrow (the Mac's lineLimit 1).
+                // A part stays whole and the line wraps between parts, so a row with three labelled buttons shows "est. 1 GiB" in full.
+                // Only a part wider than the whole row shortens, at its end.
                 block.TextWrapping = TextWrapping.NoWrap;
                 block.MaxLines = 1;
                 block.TextTrimming = TextTrimming.CharacterEllipsis;

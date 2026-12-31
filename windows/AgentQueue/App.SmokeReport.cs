@@ -118,10 +118,12 @@ public partial class App
                 ["trayIconAdded"] = tray.IsAdded,
                 ["trayIconBounds"] = bounds is { } b ? new[] { b.Left, b.Top, b.Right, b.Bottom } : null,
                 ["overflowHintShown"] = window.OverflowHintVisible,
+                ["overflowHintCloseName"] = window.OverflowHintCloseName,
                 ["openPopups"] = popups,
                 ["queueStatusWord"] = monitor.Latest?.Queue.StatusWord,
                 ["jobs"] = monitor.Latest?.Jobs.Count,
                 ["renderedRows"] = window.RenderedJobRows(),
+                ["trimmedRowTexts"] = window.TrimmedRowTexts(),
                 ["errorBarOpen"] = window.ErrorBarOpen(),
                 ["queueLoads"] = window.QueueLoads,
                 ["queueListening"] = window.QueueListening,
@@ -245,7 +247,7 @@ public partial class App
                 Fault.Run(async () =>
                 {
                     var result = await proving;
-                    change = new { result.Acquired, result.NoticeShown, result.FocusKept };
+                    change = new { result.Acquired, result.NoticeShown, result.FocusKept, result.CloseNamed, result.NoticeExpires };
                 });
             }
             return false;

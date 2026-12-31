@@ -259,8 +259,11 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     if (-not $NoFixture) {
       Assert-That ($result.queueStatusWord -eq 'Running' -and $result.jobs -eq $Jobs) 'the Queue page did not read the fixture.'
       Assert-That ($result.renderedRows -eq $Rows) "the Queue page drew $($result.renderedRows) job rows, expected $Rows."
+      # No row's detail line is cut at the default window size (a narrowed window may shorten a part wider than the row).
+      if ($Arguments -notcontains '--window-width') { Assert-That ($result.trimmedRowTexts -eq 0) "$($result.trimmedRowTexts) parts of the rows' detail lines are cut with an ellipsis at the default window size." }
     }
     Assert-That (-not $result.overflowHintShown) 'the first-run hint showed over the recorded status.'
+    Assert-That ($result.overflowHintCloseName -eq 'Dismiss the notification area hint') "the first-run hint's close button is named '$($result.overflowHintCloseName)' to UI Automation, not for what it dismisses."
     if ($StartupBar) { Assert-That ($result.startupBar -eq $StartupBar) "the window's startup bar says '$($result.startupBar)', expected '$StartupBar'." }
     if ($Dialog) { Assert-That ($result.openPopups -ge 1) 'the confirmation dialog is not open.' } else { Assert-That ($result.openPopups -eq 0) "a popup is open: $($result.openPopups)." }
     if ($Revisit) {
@@ -284,6 +287,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$change.Acquired) 'the Run next button could not take the keyboard focus.'
       Assert-That ([bool]$change.NoticeShown) 'a change through the real path did not report the backend''s sentence.'
       Assert-That ([bool]$change.FocusKept) 'the keyboard left the job''s row after a real change.'
+      Assert-That ([bool]$change.CloseNamed) 'the change notice''s close button is not named for what it dismisses (it reads "Close", as the window''s own does).'
+      Assert-That ([bool]$change.NoticeExpires) 'the change''s sentence stayed on screen; the Mac clears it after five seconds.'
       $hidden = $result.hiddenTimer
       Assert-That ($null -ne $hidden) 'the hidden-window timer proof did not run.'
       Assert-That ([bool]$hidden.StoppedWhenHidden) 'the elapsed timer kept running while the window was hidden.'

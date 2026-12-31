@@ -22,6 +22,8 @@ public static class SchedulingWords
     public const string Reading = "Reading the headroom…";
     public const string Unreadable = "The headroom could not be read. Use Refresh to try again.";
     public const string HeadroomName = "{} headroom";
+    // Windows only: a number box's spin buttons are "Increase" and "Decrease" to a screen reader, and two boxes sit side by side.
+    public const string IncreaseName = "Increase {}", DecreaseName = "Decrease {}";
     // The advice read failure is the System page's; the headroom read failure is this page's.
     public const string ReadFailed = "Could not read the headroom. {}", AdviceReadFailed = "Could not read the queue advice. {}";
     public const string SaveFailed = "Could not save the headroom. {}";
@@ -49,6 +51,11 @@ public static class SchedulingWords
 
     /// <summary>A headroom's accessible name ("Memory headroom"); its value is the box's own number, see the handoff.</summary>
     public static string NameOf(string title) => Words.Fill(HeadroomName, title);
+
+    /// <summary>A spin button's accessible name, with its field: "Increase Memory headroom".</summary>
+    public static string IncreaseOf(string title) => Words.Fill(IncreaseName, NameOf(title));
+
+    public static string DecreaseOf(string title) => Words.Fill(DecreaseName, NameOf(title));
 
 
     /// <summary>Go's sentence that refuses a value outside the range for this setting.</summary>

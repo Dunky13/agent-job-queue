@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Dunky13/agent-job-queue/internal/winproc"
 	"github.com/Dunky13/agent-job-queue/internal/wintest"
 	"golang.org/x/sys/windows"
 )
@@ -35,6 +36,16 @@ func TestWindowsHostResourceSample(t *testing.T) {
 	disk, _ := metricUint(host["diskFreeBytes"])
 	if total == 0 || available == 0 || available > total || disk == 0 || metric(host["cpuCores"]) < 1 || host["memoryPressure"] == "" {
 		t.Fatalf("host sample %v", host)
+	}
+	// Swap is page-file use, not commit charge above physical memory (6.38 GiB on a PC whose page file held 0.18 GiB).
+	// The page file moves a little between the two reads, so the bound is generous, but commit charge is far outside it.
+	swap, _ := metricUint(host["swapUsedBytes"])
+	file, err := winproc.PageFileInUse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := max(swap, file) - min(swap, file); diff > 64<<20 {
+		t.Fatalf("swapUsedBytes %d is not the page file use %d", swap, file)
 	}
 }
 

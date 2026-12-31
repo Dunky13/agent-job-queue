@@ -1170,3 +1170,33 @@ func TestWindowsParentChainToTheWorkerRefusesStaleAndUnreadableParents(t *testin
 		}
 	}
 }
+
+// EnumPageFilesW counts pages, so the figure is pages times the page size, summed over every page file.
+func TestPageFileUseSumsPagesAsBytes(t *testing.T) {
+	pageFileLock.Lock()
+	defer pageFileLock.Unlock()
+	pageFilePages = 0
+	for _, inUse := range []uintptr{3, 4} {
+		if addPageFile(0, &enumPageFileInformation{TotalInUse: inUse}, 0) != 1 {
+			t.Fatal("the callback must ask for the next page file")
+		}
+	}
+	if pageFilePages != 7 {
+		t.Fatalf("pages in use %d, want 7", pageFilePages)
+	}
+}
+
+// The live figure is real page-file use: within the commit limit, which is physical memory plus the page files.
+func TestPageFileInUseIsWithinTheCommitLimit(t *testing.T) {
+	used, err := PageFileInUse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory, err := HostMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used > memory.TotalCommit {
+		t.Fatalf("page file use %d exceeds the commit limit %d", used, memory.TotalCommit)
+	}
+}

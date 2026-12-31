@@ -123,6 +123,10 @@ internal sealed partial class SchedulingPage
         Check("the headroom boxes show Go's values, bounded by Go's range", memoryBox.Value == recorded.HeadroomMemory && cpuBox.Value == recorded.HeadroomCpu
             && memoryBox.Minimum == recorded.Range.Min && memoryBox.Maximum == recorded.Range.Max && cpuBox.Minimum == recorded.Range.Min && cpuBox.Maximum == recorded.Range.Max);
         Check("the headroom boxes are named for what they set", AutomationProperties.GetName(memoryBox) == "Memory headroom" && AutomationProperties.GetName(cpuBox) == "CPU headroom");
+        // WinUI names a number box's spin buttons "Increase" and "Decrease" alone, which two boxes make four of the same name.
+        seen["spin buttons"] = string.Join(" | ", new[] { memoryBox, cpuBox }.SelectMany(box => new[] { "UpSpinButton", "DownSpinButton" }.Select(part => Ui.PartName(box, part))));
+        Check("the spin buttons are named with their field", Ui.PartName(memoryBox, "UpSpinButton") == "Increase Memory headroom" && Ui.PartName(memoryBox, "DownSpinButton") == "Decrease Memory headroom"
+            && Ui.PartName(cpuBox, "UpSpinButton") == "Increase CPU headroom" && Ui.PartName(cpuBox, "DownSpinButton") == "Decrease CPU headroom");
         Check("the headroom boxes say Go's range", AutomationProperties.GetHelpText(memoryBox) == recorded.Range.Text);
 
         // As UI Automation reads them.

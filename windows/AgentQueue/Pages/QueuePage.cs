@@ -34,7 +34,9 @@ internal sealed class QueuePage : UserControl
     private readonly QueueMonitor monitor;
     private readonly string? confirmationToShow;
     private readonly StackPanel body = Ui.Column(Ui.Space(3));
-    private readonly InfoBar notice = new() { IsClosable = true, IsOpen = false, Visibility = Visibility.Collapsed };
+    private readonly InfoBar notice = Ui.NameParts(new InfoBar { IsClosable = true, IsOpen = false, Visibility = Visibility.Collapsed }, ("CloseButton", NoticeWords.DismissNotice));
+    // The Mac clears a change's sentence after five seconds; an error stays until the next change, as the Mac's error does.
+    private readonly DispatcherTimer noticeTimer = new() { Interval = NoticeWords.Lifetime };
     private readonly InfoBar errorBar = new() { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
     private readonly StackPanel connecting = Ui.Column(Ui.Space(2));
     private readonly TextBlock connectingTitle = Ui.Text("Connecting to queue", "SubtitleTextBlockStyle");
@@ -108,6 +110,17 @@ internal sealed class QueuePage : UserControl
             await monitor.RefreshAsync();
             await reading;
         });
+        // The user's own Close leaves no empty bar's space behind either.
+        notice.Closed += (_, _) =>
+        {
+            noticeTimer.Stop();
+            notice.Visibility = Visibility.Collapsed;
+        };
+        noticeTimer.Tick += (_, _) =>
+        {
+            noticeTimer.Stop();
+            if (notice.Severity == InfoBarSeverity.Success) Open(notice, false);
+        };
         BuildControls();
         connecting.Children.Add(connectingTitle);
         connecting.Children.Add(Ui.Secondary("Use Refresh to reconnect to agent-heavy.", caption: false));
@@ -186,6 +199,7 @@ internal sealed class QueuePage : UserControl
     /// <summary>How many times the page has been shown, whether it is listening to the monitor now, and what it drew; the launch check reports them.</summary>
     public int Loads { get; private set; }
     public bool IsListening => listening;
+    public int TrimmedRowTexts => rows.Values.Sum(row => row.TrimmedTexts);
     public int RenderedRows => running.Items.Count + waiting.Items.Count + finished.Items.Count;
     public bool ElapsedTimerRunning => elapsed.IsEnabled;
     /// <summary>False while a job's detail was asked for at launch and its output has not been read yet; the launch check captures after it.</summary>
@@ -863,9 +877,11 @@ internal sealed class QueuePage : UserControl
 
     private void ShowNotice(InfoBarSeverity severity, string message)
     {
+        noticeTimer.Stop();
         notice.Severity = severity;
         notice.Message = message;
         Open(notice, true);
+        if (severity == InfoBarSeverity.Success) noticeTimer.Start();
     }
 
     // A closed InfoBar still takes its layout space, so a closed one is collapsed.
@@ -966,7 +982,7 @@ internal sealed class QueuePage : UserControl
     /// recorded backend, with the keyboard on that button. It must answer with the backend's sentence and leave the keyboard
     /// in the job's row; deleting the restore step from <c>ChangeAsync</c> fails this.
     /// </summary>
-    internal async Task<(bool Acquired, bool NoticeShown, bool FocusKept)> ProveChangeAsync()
+    internal async Task<(bool Acquired, bool NoticeShown, bool FocusKept, bool CloseNamed, bool NoticeExpires)> ProveChangeAsync()
     {
         var job = monitor.Latest!.Jobs.First(j => j.List == JobList.Waiting && j.Actions.Next.Visible);
         var row = rows[(JobList.Waiting, job.Id)];
@@ -978,11 +994,26 @@ internal sealed class QueuePage : UserControl
         var moved = waiting.Items.Count > 0 && waiting.Items[0].Job.Id == job.Id && ReferenceEquals(waiting.Items[0], row);
         var message = notice.IsOpen && notice.Message.StartsWith("Job #", StringComparison.Ordinal);
         var kept = FocusIsIn(row);
+        // The notice's Close is named for what it dismisses (the window's own is "Close"), and the sentence clears itself, as the Mac's does.
+        await Bounded(NextLayoutAsync(), "the layout pass that loads the notice");
+        var closeNamed = Ui.PartName(notice, "CloseButton") == NoticeWords.DismissNotice;
+        var cleared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnClosed(InfoBar sender, InfoBarClosedEventArgs args) => cleared.TrySetResult();
+        notice.Closed += OnClosed;
+        try
+        {
+            await Bounded(cleared.Task, "the change's sentence to clear itself");
+        }
+        finally
+        {
+            notice.Closed -= OnClosed;
+        }
+        var expires = !notice.IsOpen && notice.Visibility == Visibility.Collapsed;
         // Put the recorded queue back, by the same path, so the captures that follow show the fixture's own order.
         var passed = monitor.Latest!.Jobs.First(j => j.List == JobList.Waiting && j.Id != job.Id && j.Actions.Next.Visible);
         await ChangeAsync(QueueCommand.JobAction("next", passed.Id), passed.Actions.Next, false, passed);
         var restored = waiting.Items.Count > 0 && waiting.Items[0].Job.Id == passed.Id;
-        return (acquired, message && moved && restored, kept);
+        return (acquired, message && moved && restored, kept, closeNamed, expires);
     }
 
     private static string DescribeFocus(object? element) => element switch

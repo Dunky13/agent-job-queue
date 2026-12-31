@@ -4,6 +4,8 @@ package winproc
 
 import (
 	"fmt"
+	"os"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -116,4 +118,37 @@ func Paging() (in, out uint64, err error) {
 	}
 	out = uint64((*systemPerformance)(unsafe.Pointer(&buffer[0])).DirtyPagesWriteCount)
 	return out, out, nil
+}
+
+// enumPageFileInformation is ENUM_PAGE_FILE_INFORMATION. The sizes are in pages.
+type enumPageFileInformation struct {
+	Size, Reserved                   uint32
+	TotalSize, TotalInUse, PeakUsage uintptr
+}
+
+var (
+	procEnumPageFiles = kernel32.NewProc("K32EnumPageFilesW")
+	// EnumPageFilesW reports through a callback with a caller context. The callback is made once and never freed, so it
+	// adds to this guarded total instead of carrying a Go pointer through the context.
+	pageFileLock  sync.Mutex
+	pageFilePages uint64
+	pageFileEntry = windows.NewCallback(addPageFile)
+)
+
+func addPageFile(_ uintptr, info *enumPageFileInformation, _ uintptr) uintptr {
+	pageFilePages += uint64(info.TotalInUse)
+	return 1 // TRUE: go on to the next page file
+}
+
+// PageFileInUse is the bytes of every page file in use now, from EnumPageFilesW (psapi.h, Windows 7 and later). That is
+// the real page-file use, the figure Task Manager and Win32_PageFileUsage give, and unlike commit charge it needs no
+// subtraction. A machine with no page file reports 0, which is true. It needs no rights and starts no process.
+func PageFileInUse() (uint64, error) {
+	pageFileLock.Lock()
+	defer pageFileLock.Unlock()
+	pageFilePages = 0
+	if r, _, err := procEnumPageFiles.Call(pageFileEntry, 0); r == 0 {
+		return 0, fmt.Errorf("cannot read the page file use: %w", err)
+	}
+	return pageFilePages * uint64(os.Getpagesize()), nil
 }

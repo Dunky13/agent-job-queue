@@ -57,6 +57,9 @@ public class SchedulingWordsTests
         Assert.Equal("How many jobs run at a time, 1 to 8. Lowering the limit lets active jobs finish.", SchedulingWords.LimitHelp(choices));
         Assert.Equal("How many jobs run at a time. Lowering the limit lets active jobs finish.", SchedulingWords.LimitHelp([]));
         Assert.Equal("Memory headroom", SchedulingWords.NameOf("Memory"));
+        // A spin button is named with its field, so the two boxes' buttons are not four "Increase" and "Decrease".
+        Assert.Equal("Increase Memory headroom", SchedulingWords.IncreaseOf("Memory"));
+        Assert.Equal("Decrease CPU headroom", SchedulingWords.DecreaseOf("CPU"));
     }
 
     private static Advice Recorded() => StrictJson.Parse<Advice>(Repository.Fixture("learning-advice.json"), "advice");
