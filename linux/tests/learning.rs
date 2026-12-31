@@ -966,6 +966,14 @@ fn what_the_page_shows_it_sends_back_exactly() {
             change::edit(&detail, &draft("Renamed", &in_mib, &cpu, Unit::Mib)).unwrap();
         assert_eq!(body(&in_mib_renamed)["memoryFloorBytes"], bytes);
     }
+    // Go's own number is read exactly, whatever its digits: 17 significant digits are not rounded to the 15 people type.
+    let mut found = fixture("learning-detail.json");
+    found["profile"]["cpuFloorCores"] = json!(0.013000000000000001);
+    let found = parse_detail(&serde_json::to_vec(&found).unwrap()).unwrap();
+    assert_eq!(found.profile.cpu_floor_cores, Some(0.013000000000000001));
+    let (label, memory, cpu) = change::draft_of(&found, Unit::Gib);
+    let same = change::edit(&found, &draft(&label, &memory, &cpu, Unit::Gib)).unwrap();
+    assert_eq!(body(&same)["cpuFloorCores"], 0.013000000000000001);
     // A number the person typed is converted as it is and read in the unit it is in; text the parser refuses is left alone,
     // so a later fix of it is theirs (1.125 would be 1.125 MiB, not 1152).
     let detail = floors(4_294_967_296, 3.5);

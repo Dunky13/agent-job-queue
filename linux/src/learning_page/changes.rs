@@ -12,16 +12,6 @@ use super::*;
 use crate::learning::{Member, Pin, Rules};
 use crate::learning_change::{self as change, Change, Draft, Item, Selection, Unit};
 
-/// Where focus goes when a change is done.
-pub(super) enum Wish {
-    /// The control that had it, or what took its place.
-    Named(Option<String>),
-    /// Close, in the pane a merge opened over the list.
-    Close,
-    /// The row of a group.
-    Row(String),
-}
-
 /// The widgets of the changes, built once and placed by `LearningPage::new`.
 pub(super) struct Changes {
     /// The bar above the list: what a merge will take, Clear and Merge….
@@ -48,13 +38,6 @@ pub(super) struct Changes {
     pub footer: gtk::Box,
     pub reset: gtk::Button,
     pub confirming: RefCell<Option<adw::AlertDialog>>,
-    /// The control that had focus when a question opened: a change the question starts gives focus back to it, because the
-    /// question takes focus while it is open and gives it back to a button that a redraw may have replaced since.
-    pub asker: RefCell<Option<String>>,
-    /// A question is open; focus that a change wants is given again when it closes, because the question gives focus back to the
-    /// control that asked, which a redraw may have replaced.
-    pub asking: Cell<bool>,
-    pub wish: RefCell<Option<Wish>>,
     pub unit_now: Cell<Unit>,
     /// The menu that is open, dropped when it closes.
     pub popup: RefCell<Option<gtk::PopoverMenu>>,
@@ -202,9 +185,6 @@ impl Changes {
             footer,
             reset,
             confirming: RefCell::default(),
-            asker: RefCell::default(),
-            asking: Cell::new(false),
-            wish: RefCell::default(),
             unit_now: Cell::new(Unit::Gib),
             popup: RefCell::default(),
             member_toggles: RefCell::default(),
@@ -371,6 +351,9 @@ impl LearningPage {
     }
 
     fn focus_row(&self, id: &str) {
+        if !self.widget.is_mapped() {
+            return;
+        }
         if let Some((_, row)) = self.rows.borrow().iter().find(|(r, _)| r == id) {
             row.grab_focus();
         }
@@ -397,7 +380,7 @@ impl LearningPage {
         )
     }
 
-    /// Adds the item to the merge, or takes it out. A click that cannot be taken now (a read or a change is on its way, or Go's
+    /// Adds the item to the merge, or takes it out. A click that cannot be taken now (a change is on its way, or Go's
     /// sentence refuses the item) leaves the button as the selection says it is.
     pub(super) fn toggle(self: &Rc<Self>, item: &Item) {
         // A list being read does not stop a click: each item carries its own revision, and Go refuses one that went stale. Only
@@ -939,18 +922,14 @@ impl LearningPage {
 
     fn present(self: &Rc<Self>, dialog: &adw::AlertDialog) {
         *self.changes.confirming.borrow_mut() = Some(dialog.clone());
+        // A question closes before it answers: libadwaita gives focus back to the button that asked and then says `closed`, and
+        // only then the response. A redraw may have replaced that button, so focus goes to the control of the same name.
         let from = self.focus_name();
-        *self.changes.asker.borrow_mut() = from.clone();
-        self.changes.asking.set(true);
-        // When the question has closed focus goes where the change wants it, or back to the control that asked.
         dialog.connect_closed({
             let weak = Rc::downgrade(self);
             move |_| {
                 if let Some(page) = weak.upgrade() {
-                    page.changes.asking.set(false);
-                    page.changes.asker.borrow_mut().take();
-                    let wish = page.changes.wish.borrow_mut().take();
-                    page.give_focus(&wish.unwrap_or(Wish::Named(from.clone())));
+                    page.restore_focus(from.as_deref());
                 }
             }
         });
@@ -1227,9 +1206,7 @@ impl LearningPage {
             state.members_loading = false;
             (state.selected.clone(), state.select_generation)
         };
-        let focus = self
-            .focus_name()
-            .or_else(|| self.changes.asker.borrow().clone());
+        let focus = self.focus_name();
         self.render_status();
         self.render_detail();
         let Some(backend) = self.backend.borrow().clone() else {
@@ -1319,28 +1296,18 @@ impl LearningPage {
         self.render_list();
         self.render_detail();
         // After a merge the group that was kept is where focus belongs; a bar that was on screen is gone.
-        let wish = if applied && change.operation == "combine" {
+        if applied && change.operation == "combine" {
             if opened && self.collapsed() {
-                Wish::Close
+                self.focus_close(true);
             } else {
-                Wish::Row(change.id.clone())
+                self.focus_row(&change.id);
             }
         } else {
-            Wish::Named(focus)
-        };
-        self.give_focus(&wish);
-        *self.changes.wish.borrow_mut() = self.changes.asking.get().then_some(wish);
+            self.restore_focus(focus.as_deref());
+        }
         // The list is read again after a change, whatever the answer: it may have been applied even when it was not confirmed.
         let (offset, query, filter) = self.wanted();
         self.list_read(offset, query, filter, true, Some(applied));
-    }
-
-    fn give_focus(&self, wish: &Wish) {
-        match wish {
-            Wish::Named(name) => self.restore_focus(name.as_deref()),
-            Wish::Close => self.focus_close(true),
-            Wish::Row(id) => self.focus_row(id),
-        }
     }
 
     // ---- Keeping focus -------------------------------------------------------------------------------------------
@@ -1367,7 +1334,10 @@ impl LearningPage {
     }
 
     pub(super) fn restore_focus(&self, name: Option<&str>) {
-        let Some(name) = name else { return };
+        // Not into a page the person has left while a change ran.
+        let Some(name) = name.filter(|_| self.widget.is_mapped()) else {
+            return;
+        };
         let mut names = vec![name.to_string()];
         // A parameter that was ignored has its one button, the first, where the second was.
         if let Some((feature, _)) = name.strip_prefix("pin:").and_then(|n| n.rsplit_once(':')) {

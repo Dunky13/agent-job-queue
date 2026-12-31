@@ -912,10 +912,16 @@ impl LearningPage {
                     Ok(Ok(catalog)) => {
                         // A group opened while this read ran stays open.
                         let first = catalog.profiles.first().map(|p| p.id.clone());
-                        // A list that is read again (Refresh) leaves the group open or closed as the person has it; a first list,
-                        // a new search, filter or page opens one.
+                        // A list that is read again (Refresh) leaves the group open or closed as the person has it; a first list
+                        // or a page opens one, and so does a new search or filter when no group is open, as on the Mac. Nothing
+                        // opens or closes while a change runs: the group on screen is the one it is about.
+                        let new_ask =
+                            request.query != state.submitted || request.filter != state.filter;
                         if request.after.is_none()
-                            && (!request.keep_selection || state.catalog.is_none())
+                            && !state.mutating
+                            && (!request.keep_selection
+                                || state.catalog.is_none()
+                                || (new_ask && state.selected.is_none()))
                             && state.select_generation == request.generation
                         {
                             open = Some(first);
@@ -926,18 +932,18 @@ impl LearningPage {
                         // The page on screen is the page Go answered (it may be an earlier one), so steps count from it.
                         state.asked = None;
                     }
-                    Ok(Err(error)) => {
+                    failed => {
+                        // After a change that was applied the list is "saved, but could not refresh".
                         let words = if request.after == Some(true) {
                             copy::REFRESH_FAILED
                         } else {
                             copy::LOAD_FAILED
                         };
-                        state.list_error = Some(words.replace("{}", &error.to_string()));
-                        state.list_events += 1;
-                        state.asked = None;
-                    }
-                    Err(_) => {
-                        state.list_error = Some(copy::LOAD_FAILED.replace("{}", READER_STOPPED));
+                        let why = match failed {
+                            Ok(Err(error)) => error.to_string(),
+                            _ => READER_STOPPED.to_string(),
+                        };
+                        state.list_error = Some(words.replace("{}", &why));
                         state.list_events += 1;
                         state.asked = None;
                     }
@@ -962,15 +968,15 @@ impl LearningPage {
         match open {
             // A wide window shows the first group beside the list, as the Mac does; a narrow one would cover the list with it.
             Some(Some(id)) if !self.collapsed() => {
-                // A read does not take away what a change said.
-                let kept = self.notices();
+                // A read does not take away what a change said, unless another group replaces the one it was about.
+                let kept = self.kept_notices();
                 if self.select(&id, false) {
                     self.state.borrow_mut().automatic = true;
                 }
                 self.keep_notices(kept);
             }
             Some(_) => {
-                let kept = self.notices();
+                let kept = self.kept_notices();
                 self.clear_selection();
                 self.keep_notices(kept);
             }
@@ -1314,6 +1320,16 @@ impl LearningPage {
     fn notices(&self) -> (Option<String>, Option<String>) {
         let state = self.state.borrow();
         (state.change_error.clone(), state.ok.clone())
+    }
+
+    /// What to put back after a read changed the group on screen: what a change asked from the list said (no group was open), and
+    /// nothing when a group was, because a sentence about its edits does not go with another group.
+    fn kept_notices(&self) -> (Option<String>, Option<String>) {
+        if self.is_open() {
+            (None, None)
+        } else {
+            self.notices()
+        }
     }
 
     fn keep_notices(&self, (error, ok): (Option<String>, Option<String>)) {

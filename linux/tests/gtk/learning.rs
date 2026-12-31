@@ -264,6 +264,7 @@ pub fn learning(app: &adw::Application) {
     changes(app);
     outcome_of_a_merge(app);
     working_in_a_group(app);
+    page_steps_during_changes(app);
     assert_eq!(
         super::gtk_warning_count(),
         criticals,
@@ -1211,9 +1212,10 @@ fn after(id: &str, label: &str, revision: i64, message: &str) -> Value {
     group
 }
 
-/// Answers the question and closes its dialog, which gives focus back to the button that asked. libadwaita 1.5 opens a dialog's
-/// sheet only on the second frame after it is mapped and a close asked before that does nothing, so the close is asked again each
-/// frame until the dialog says it closed, within a bound (the answer itself is given once).
+/// Closes the question and then answers it, in the order libadwaita does for a button: the dialog closes (focus goes back to the
+/// button that asked, and `closed` is said), and only then the response. libadwaita 1.5 opens a dialog's sheet only on the second
+/// frame after it is mapped and a close asked before that does nothing, so the close is asked again each frame until the dialog
+/// says it closed, within a bound.
 fn respond(dialog: &adw::AlertDialog, response: &str) {
     let window = dialog
         .root()
@@ -1224,13 +1226,13 @@ fn respond(dialog: &adw::AlertDialog, response: &str) {
         let closed = closed.clone();
         move |_| closed.set(true)
     });
-    dialog.emit_by_name_with_details::<()>(
-        "response",
-        gtk::glib::Quark::from_str(response),
-        &[&response],
-    );
     for _ in 0..240 {
         if closed.get() {
+            dialog.emit_by_name_with_details::<()>(
+                "response",
+                gtk::glib::Quark::from_str(response),
+                &[&response],
+            );
             pump();
             return;
         }
@@ -1873,6 +1875,146 @@ fn outcome_of_a_merge(app: &adw::Application) {
         assert!(page.selected().is_none() && !shell.escape());
         shell.window.destroy();
     }
+}
+
+/// What a change said belongs to its group, and a page step does not hide a change or tell a false sentence: another group that
+/// opens takes the old group's sentence with it, and a page that arrives while a change runs opens nothing.
+fn page_steps_during_changes(app: &adw::Application) {
+    // Beside the list: a refused save, then Next, which opens another group, and the sentence about the first goes.
+    let (scratch, shell) = page_over(app, "learning-step");
+    let page = shell.learning();
+    let c = page.change_controls();
+    let first = page.detail().unwrap().profile.id.clone();
+    let mut other_first = json_of("learning-catalog.json");
+    other_first["profiles"].as_array_mut().unwrap().reverse();
+    let other = other_first["profiles"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(other, first);
+    scratch.put("catalog", &other_first);
+    scratch.put(
+        &format!("detail-{other}"),
+        &after(&other, "Other group", 3, ""),
+    );
+    scratch.put("revision", &json!(9));
+    scratch.answer("edit", &first, &after(&first, "Never shown", 10, ""));
+    c.name.set_text("Typed");
+    c.save.emit_clicked();
+    settled(&shell, "a refused save");
+    assert!(page.change_error_shown().is_some());
+    page.controls().next.emit_clicked();
+    settled(&shell, "Next after a refusal");
+    assert_eq!(page.selected().as_deref(), Some(other.as_str()));
+    assert!(
+        page.change_error_shown().is_none(),
+        "a sentence about the first group's edits does not stay with another group"
+    );
+    assert_eq!(c.name.text(), "Other group");
+    // The same after a save that was applied.
+    scratch.put("revision", &json!(3));
+    scratch.answer("edit", &other, &after(&other, "Renamed", 4, "Group saved."));
+    c.name.set_text("Renamed");
+    c.save.emit_clicked();
+    settled(&shell, "an applied save");
+    assert_eq!(page.applied_shown().as_deref(), Some("Group saved."));
+    scratch.put("catalog", &json_of("learning-catalog.json"));
+    page.controls().next.emit_clicked();
+    settled(&shell, "Next after a save");
+    assert_eq!(page.selected().as_deref(), Some(first.as_str()));
+    assert!(page.applied_shown().is_none());
+    // A new search or filter opens the first match when no group is open, as on the Mac.
+    assert!(page.close());
+    page.controls().significant.set_active(true);
+    settled(&shell, "a filter with no group open");
+    assert_eq!(page.selected().as_deref(), Some(first.as_str()));
+    shell.window.destroy();
+
+    // Next is on its way when a save is made, and the page arrives while the save runs: nothing opens, nothing is told.
+    let (scratch, shell) = page_over(app, "learning-step-save");
+    let page = shell.learning();
+    let c = page.change_controls();
+    let held_list = scratch.hold("list");
+    page.controls().next.emit_clicked();
+    scratch.answer("edit", &first, &after(&first, "Renamed", 4, "Group saved."));
+    let held_edit = scratch.hold("edit");
+    c.name.set_text("Renamed");
+    c.save.emit_clicked();
+    scratch.put("catalog", &page_of(120, 50));
+    scratch.release("list", held_list);
+    until(&shell, "the page to arrive", || {
+        page.catalog().is_some_and(|c| c.offset == 50)
+    });
+    scratch.release("edit", held_edit);
+    settled(&shell, "a save with a page arriving");
+    assert_eq!(page.selected().as_deref(), Some(first.as_str()));
+    assert_eq!(page.applied_shown().as_deref(), Some("Group saved."));
+    assert!(
+        !page
+            .failures_announced()
+            .iter()
+            .any(|t| t == copy::OPEN_WHEN_DONE),
+        "{:?}",
+        page.failures_announced()
+    );
+    // A person who left the page while a change ran does not have focus taken into it when the answer comes.
+    scratch.answer("edit", &first, &after(&first, "Again", 5, "Group saved."));
+    let held_edit = scratch.hold("edit");
+    c.name.set_text("Again");
+    c.save.grab_focus();
+    wait_for_focus(&shell, c.save);
+    c.save.emit_clicked();
+    shell.show(Page::Queue);
+    scratch.release("edit", held_edit);
+    settled(&shell, "a save while on another page");
+    let focus = gtk::prelude::GtkWindowExt::focus(&shell.window);
+    assert!(
+        focus.is_none_or(|f| !f.is_ancestor(&page.widget)),
+        "focus is not taken into a page that is not shown"
+    );
+    shell.window.destroy();
+
+    // The same beside nothing: a narrow window, no group open, a merge while Next is on its way. Its result is shown.
+    let (scratch, shell) = page_over(app, "learning-step-merge");
+    at(&shell, 960);
+    let page = shell.learning();
+    let ids: Vec<String> = page
+        .row_widgets()
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect();
+    let (a, b) = (ids[0].clone(), ids[1].clone());
+    assert!(page.selected().is_none());
+    let held_list = scratch.hold("list");
+    page.controls().next.emit_clicked();
+    scratch.answer(
+        "combine",
+        &b,
+        &after(
+            &b,
+            &rows_label(&page, &b),
+            4,
+            "Merged 1 group into ‘Go bench’.",
+        ),
+    );
+    let held_merge = scratch.hold("combine");
+    merge_two(&page, &a, &b);
+    scratch.put("catalog", &page_of(120, 50));
+    scratch.release("list", held_list);
+    until(&shell, "the page to arrive", || {
+        page.catalog().is_some_and(|c| c.offset == 50)
+    });
+    scratch.release("combine", held_merge);
+    settled(&shell, "a merge with a page arriving");
+    assert_eq!(page.selected().as_deref(), Some(b.as_str()));
+    until(&shell, "the result shown", || {
+        page.applied_shown().is_some()
+    });
+    assert_eq!(
+        page.applied_shown().as_deref(),
+        Some("Merged 1 group into ‘Go bench’.")
+    );
+    shell.window.destroy();
 }
 
 /// Working in a group: a narrower window does not close it over typed corrections or a change on its way, a group's add buttons
