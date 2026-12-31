@@ -21,7 +21,7 @@ internal sealed class JobRowView : UserControl
 {
     private readonly RowCommands commands;
     private readonly Border card;
-    private readonly TextBlock position = new(), glyph = new() { FontFamily = new FontFamily("Segoe Fluent Icons"), VerticalAlignment = VerticalAlignment.Top };
+    private readonly TextBlock position = new(), glyph = new() { FontFamily = Ui.Symbols, VerticalAlignment = VerticalAlignment.Top };
     private readonly TextBlock title = Ui.Text("", "BodyStrongTextBlockStyle");
     private readonly FlowPanel detail = new() { Spacing = Ui.Space(1) };
     private readonly FlowPanel tags = new() { Spacing = Ui.Space(1) };

@@ -16,7 +16,7 @@ internal sealed class StatusFooter : StackPanel
     private readonly TextBlock text = Ui.Secondary("Connecting…");
     private readonly Ellipse dot = new() { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center };
     // A change's sentence has the Mac's checkmark in the dot's place.
-    private readonly TextBlock check = new() { Text = "\uE73E", FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Segoe Fluent Icons"), FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+    private readonly TextBlock check = new() { Text = "\uE73E", FontFamily = Ui.Symbols, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
 
     public StatusFooter()
     {

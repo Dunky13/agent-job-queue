@@ -2,6 +2,7 @@ using AgentQueue.Core.Contract;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace AgentQueue.Pages;
 
@@ -11,6 +12,12 @@ internal static class Ui
     public static ResourceDictionary Resources => Application.Current.Resources;
 
     public static Style Style(string key) => (Style)Resources[key];
+
+    /// <summary>
+    /// The font of icon glyphs: WinUI's own symbol font, Segoe Fluent Icons with Segoe MDL2 Assets behind it, so Windows 10 draws
+    /// the glyphs too. No page names either font itself (a source check refuses it), and every code point is in both.
+    /// </summary>
+    public static FontFamily Symbols => (FontFamily)Resources["SymbolThemeFontFamily"];
 
     public static double Space(int step) => ((Thickness)Resources["AqSpace" + step]).Left;
 
@@ -41,7 +48,7 @@ internal static class Ui
     /// <summary>A caption-size tone style, for the status line under a title.</summary>
     public static Style ToneCaptionStyle(Tone tone) => Style($"AqTone{tone}CaptionText");
 
-    /// <summary>A button with a Segoe Fluent Icons glyph before its label; the label is also its accessible name.</summary>
+    /// <summary>A button with an icon glyph (see Symbols) before its label; the label is also its accessible name.</summary>
     public static Button IconButton(string glyph, string label)
     {
         var content = Row(Space(1));

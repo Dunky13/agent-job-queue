@@ -20,3 +20,7 @@ Windows 11, 150% scale, dark theme. Spec: [cross-platform-desktop.md](../specs/c
 
 - **Tray menu is light in a dark Windows.** `TrackPopupMenu` draws the classic menu. Windows has no documented dark mode for it; the only switch is the undocumented uxtheme ordinals (`SetPreferredAppMode`, `FlushMenuThemes`), which this change does not use. Supported options: (a) an owner-drawn menu (documented; about 150 lines of drawing and measuring, and owner-drawn items lose the system's accessible names unless set again); (b) the WinUI `MenuFlyout` in the planned quick-panel window (themed by the app, the natural home); (c) leave it light.
 - **Tab reaches an InfoBar's Close after Refresh.** Probably the first-run hint, not a defect: it sits above the page and before it in the tree, opens after the window is shown, and Tab reaches it when the order wraps to the top. Nothing is changed; the Tab sequence from the PC settles it.
+
+## Windows 10
+
+- **Icon font.** `Segoe Fluent Icons` is a Windows 11 font, so Windows 10 22H2 drew empty boxes for three hard-coded glyphs (the job row's state icon, the fold's chevron, the footer's checkmark). They take `Ui.Symbols` (WinUI's `SymbolThemeFontFamily`, which falls back to Segoe MDL2 Assets). `TestWindowsIconsNeedNoWindows11Font` refuses a hard-coded icon font and any glyph not on the list of code points checked against Microsoft's Segoe MDL2 Assets table.

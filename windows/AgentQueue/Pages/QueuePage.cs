@@ -140,7 +140,7 @@ internal sealed class QueuePage : UserControl
         // The scheduler's notes beside the status: one button that opens System, where they are explained (the Mac's status pill).
         var notesContent = Ui.Row(Ui.Space(1));
         notesContent.Children.Add(notesText);
-        notesContent.Children.Add(new TextBlock { Text = "\uE76C", FontFamily = new FontFamily("Segoe Fluent Icons"), FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Style = Ui.ToneStyle(Tone.Caution, strong: true) });
+        notesContent.Children.Add(new TextBlock { Text = "\uE76C", FontFamily = Ui.Symbols, FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Style = Ui.ToneStyle(Tone.Caution, strong: true) });
         notes.Content = notesContent;
         notes.Click += (_, _) => this.openSystem();
         line.Children.Add(notes);
