@@ -702,7 +702,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         'learning' { Assert-That ($learning.group -eq 'Edited tests' -and $learning.groupIsThePage -eq 'False' -and $learning.narrow -eq 'False') "the first group is '$($learning.group)', as the page: $($learning.groupIsThePage), narrow: $($learning.narrow)." }
         'learning-parameters' {
           Assert-That ($learning.group -eq 'project · go tests' -and $learning.groupIsThePage -eq 'False') "the group is '$($learning.group)', as the page: $($learning.groupIsThePage)."
-          foreach ($word in 'Pinned as significant', 'Pinned by you.', 'Runs with it use 8× more memory than runs without it (8 against 8 runs).', 'Runs with it use 8× less memory than runs without it (8 against 8 runs).', 'Find a workload in this group') {
+          foreach ($word in 'Pinned as significant', 'Kept apart by your pin. Only one workload has it.', 'Runs with it use 8× more memory than runs without it (8 against 8 runs).', 'Runs with it use 8× less memory than runs without it (8 against 8 runs).', 'Find a workload in this group') {
             Assert-That ($learning.text.Contains($word)) "the group's parameters do not say '$word'."
           }
         }
