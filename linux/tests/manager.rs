@@ -167,7 +167,10 @@ case "$1" in
   setup)
     echo q >> "$dir/asks"
     n=$(wc -l < "$dir/asks")
-    if [ -p "$dir/at-$n" ]; then echo inside > "$dir/at-$n"; read go < "$dir/release-$n"; fi
+    if [ -p "$dir/at-$n" ]; then
+      if [ -p "$dir/alive" ]; then exec 3>"$dir/alive"; fi
+      echo inside > "$dir/at-$n"; read go < "$dir/release-$n"
+    fi
     echo '{"schemaVersion":1,"action":"none"}' ;;
   version) cat "$dir/build" ;;
   supervise)
@@ -175,6 +178,38 @@ case "$1" in
     echo '{"type":"startup","state":"starting"}'
     echo '{"type":"startup","state":"ready"}'
     while read line; do echo '{"type":"startup","state":"failed","message":"nudged"}'; done
+    ;;
+esac
+"#;
+
+/// Setup refuses once the first launch has been made, and the first launch ends at once: the helpers crash, then a refusal.
+const CRASH_THEN_REFUSE: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup)
+    if [ -e "$dir/launches" ]; then
+      echo '{"schemaVersion":1,"action":"ask","reason":"Review it"}'
+    else echo '{"schemaVersion":1,"action":"none"}'; fi ;;
+  version) cat "$dir/build" ;;
+  supervise) echo launched >> "$dir/launches"; echo '{"type":"startup","state":"ready"}' ;;
+esac
+"#;
+
+/// The second question may be held; the helpers end when they are sent a command, as a crash would.
+const SETUP_UP_CRASH: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup)
+    echo q >> "$dir/asks"
+    n=$(wc -l < "$dir/asks")
+    if [ -p "$dir/at-$n" ]; then echo inside > "$dir/at-$n"; read go < "$dir/release-$n"; fi
+    echo '{"schemaVersion":1,"action":"none"}' ;;
+  version) cat "$dir/build" ;;
+  supervise)
+    echo launched >> "$dir/launches"
+    echo '{"type":"startup","state":"starting"}'
+    echo '{"type":"startup","state":"ready"}'
+    read line
     ;;
 esac
 "#;
@@ -256,6 +291,10 @@ const SCENARIOS: &[(&str, &str)] = &[
     ("up-mismatch", SETUP_FLIPS),
     ("up-slow", SETUP_UP_SLOW),
     ("up-quit", SETUP_UP_SLOW),
+    ("up-nudge", SETUP_UP_SLOW),
+    ("up-crash", SETUP_UP_CRASH),
+    ("crash-refuse", CRASH_THEN_REFUSE),
+    ("pin-setup", UPDATE_DURING_THE_FIRST_RUN),
     ("alternate", SETUP_ALTERNATES),
     ("table-junk", EXIT_THEN_STAY),
     ("table-refuse", SETUP_ASKS),
@@ -906,6 +945,15 @@ fn every_attempt_has_one_outcome_that_the_line_and_the_page_share() {
                 }
             }
         });
+        // Everything the attempt told is counted, including what came after its startup line: up to the end.
+        assert!(run.handle.quit());
+        run.until("quit", |update| {
+            if let Update::Setup(found) = update {
+                told.borrow_mut().push(found.clone());
+            }
+            *update == Update::Stopped
+        });
+        run.thread.join().unwrap();
         let told = told.into_inner();
         assert_eq!(
             told.len(),
@@ -927,7 +975,6 @@ fn every_attempt_has_one_outcome_that_the_line_and_the_page_share() {
             (Outcome::Clear, None) => {}
             other => panic!("{}: {other:?}", row.scenario),
         }
-        run.finish();
     }
     // The program that is not there, and the helpers that stopped by themselves, are outcomes too.
     let run = manager_without_a_program(Duration::from_secs(600));
@@ -938,15 +985,92 @@ fn every_attempt_has_one_outcome_that_the_line_and_the_page_share() {
     run.until("quit", |u| *u == Update::Stopped);
     run.thread.join().unwrap();
 
+    // Helpers that stop by themselves are their own failure, not an answer to a setup question: the startup line says so, as on main,
+    // and the setup page is told nothing (nor does it count as a refusal).
     let run = manager("table-stop", 0, "0\n", Duration::from_secs(600));
     assert_eq!(run.next_setup().outcome, Outcome::Clear, "started");
-    let stopped = run.next_setup();
+    let told = std::cell::Cell::new(0);
+    run.until("the line", |update| {
+        told.set(told.get() + usize::from(setup_update(update).is_some()));
+        status(STOPPED_UNEXPECTEDLY)(update)
+    });
+    assert!(run.handle.quit());
+    run.until("quit", |update| {
+        told.set(told.get() + usize::from(setup_update(update).is_some()));
+        *update == Update::Stopped
+    });
+    run.thread.join().unwrap();
     assert_eq!(
-        refusal(&stopped).reason,
-        STOPPED_UNEXPECTEDLY,
-        "then stopped"
+        told.get(),
+        0,
+        "a crash of the helpers tells the page nothing"
     );
-    run.until("the line", status(STOPPED_UNEXPECTEDLY));
+}
+
+/// A crash is not a sighting: the first refusal found after one is the first, so a holder that is only exiting does not open the page.
+#[test]
+fn a_crash_does_not_make_the_next_refusal_stand() {
+    let run = manager("crash-refuse", 7, "7\n", Duration::from_millis(20));
+    assert_eq!(run.next_setup().outcome, Outcome::Clear);
+    let refused = run.next_setup();
+    assert_eq!(
+        refusal(&refused).reason,
+        "Review it",
+        "setup's refusal, not the crash"
+    );
+    assert!(!refused.standing, "the first refusal after a crash");
+    run.finish();
+}
+
+/// The same for a mismatch: files replaced while the helpers run, the helpers end, and the relaunch finds the new build. It is the
+/// update flow and stands only for a person who asks.
+#[test]
+fn a_mismatch_found_after_a_crash_does_not_stand() {
+    let run = manager("pin-setup", 7, "7\n", Duration::from_millis(20));
+    assert_eq!(run.next_setup().outcome, Outcome::Clear);
+    let found = run.next_setup();
+    assert_eq!(refusal(&found).reason, changed_build(8, 7));
+    assert!(!found.standing);
+    run.finish();
+}
+
+/// A person who asks while an old question is still held, and whose helpers were replaced under it, is still answered.
+#[test]
+fn an_ask_is_not_lost_to_an_answer_from_before_a_crash() {
+    let dir = scenario("up-crash");
+    fifo(&dir, &["at-2", "release-2"]);
+    let run = manager("up-crash", 7, "7\n", Duration::from_millis(20));
+    assert_eq!(run.next_setup().outcome, Outcome::Clear);
+    run.ready("the first launch");
+    run.handle.check_setup();
+    rendezvous(&dir, "at-2");
+    // The helpers end while that question is held, and are started again.
+    run.handle.retry();
+    run.until("the crash", status(STOPPED_UNEXPECTEDLY));
+    run.until("the relaunch", status("Starting…"));
+    // The person asks: the held question is still the one in flight, and its answer is from before the relaunch.
+    run.handle.check_setup();
+    release(&dir, "release-2");
+    assert_eq!(
+        run.next_setup().outcome,
+        Outcome::Clear,
+        "the ask is answered"
+    );
+    run.finish();
+}
+
+/// The helpers' own failure is told when it is current, and never with the words of a setup refusal.
+#[test]
+fn a_helper_failure_is_not_hidden_by_a_refusal_of_setup() {
+    let run = manager("up-nudge", 7, "7\n", Duration::from_secs(600));
+    assert_eq!(run.next_setup().outcome, Outcome::Clear);
+    run.ready("the launch");
+    std::fs::write(run.dir.join("build"), "8\n").unwrap();
+    run.handle.check_setup();
+    run.next_setup();
+    run.until("the mismatch line", status(&changed_build(8, 7)));
+    run.handle.retry();
+    run.until("the helpers' failure", status("nudged"));
     run.finish();
 }
 
@@ -985,20 +1109,32 @@ fn a_slow_question_with_helpers_up_blocks_nothing() {
     run.finish();
 }
 
-/// Quit ends a question that is held with the helpers up, without waiting for it.
+/// Quit ends a question that is held with the helpers up, and the process of that question with it: the stand-in holds a pipe open for
+/// as long as it lives, so the pipe's end says when it is gone.
 #[test]
 fn quit_ends_a_question_held_with_helpers_up() {
     let dir = scenario("up-quit");
-    fifo(&dir, &["at-2", "release-2"]);
+    fifo(&dir, &["at-2", "release-2", "alive"]);
+    let (gone, ended) = std::sync::mpsc::channel();
+    let alive = dir.join("alive");
+    std::thread::spawn(move || {
+        // Opens when the stand-in does, and reads until every writer is gone.
+        let mut text = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::fs::File::open(alive).unwrap(), &mut text);
+        let _ = gone.send(());
+    });
     let run = manager("up-quit", 7, "7\n", Duration::from_secs(600));
     assert_eq!(run.next_setup().outcome, Outcome::Clear);
     run.ready("the launch");
     run.handle.check_setup();
     rendezvous(&dir, "at-2");
-    // Never released: Quit alone ends it.
+    // Never released: only Quit can end it, and the question's own deadline is longer than this wait.
     assert!(run.handle.quit());
     run.until("quit", |u| *u == Update::Stopped);
     run.thread.join().unwrap();
+    ended
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the question's process was left running after Quit");
 }
 
 /// With the helpers up, Check again only asks: the answer is published even though it is the one shown, and nothing is relaunched.

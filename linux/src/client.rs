@@ -388,7 +388,9 @@ impl Client {
                 let text = format!("Could not start {}: {e}", executable.display());
                 let gone = matches!(
                     e.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                    std::io::ErrorKind::NotFound
+                        | std::io::ErrorKind::NotADirectory
+                        | std::io::ErrorKind::PermissionDenied
                 ) || e.raw_os_error() == Some(libc::ENOEXEC);
                 if gone {
                     ClientError::Missing(text)

@@ -523,7 +523,8 @@ struct Manager {
     /// How many refusals in a row, whatever their reasons: the second makes a refusal stand.
     refusals: u32,
     asked: bool,
-    /// A question is on its way on its own thread (asked with the helpers up): one at a time.
+    /// A question is on its way on its own thread (asked with the helpers up): one at a time. A launch attempt asks on the manager's
+    /// thread and does not look at it; the two can overlap for a moment after a crash, which only repeats a read.
     questioning: bool,
     /// While helpers run, a refusal is asked again at the throttle until it clears: when.
     recheck: Option<Instant>,
@@ -568,6 +569,28 @@ pub fn start(
     };
     let thread = thread::spawn(move || manager.run());
     (handle, thread)
+}
+
+/// Answers for a question's thread even if it dies: a panic still ends in an answer, so asking never stops working.
+struct Answering {
+    outbox: mpsc::Sender<Msg>,
+    generation: u64,
+    sent: bool,
+}
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        if !self.sent {
+            let _ = self.outbox.send(Msg::Answered(
+                self.generation,
+                Outcome::Needs(Report::unavailable(
+                    "Setup's question stopped unexpectedly.",
+                    Reinstall::No,
+                )),
+                true,
+            ));
+        }
+    }
 }
 
 /// The question of every attempt and every check, with the helpers up or down: the build check first (a mismatch is told as one, and
@@ -684,10 +707,9 @@ impl Manager {
         self.state = State::default();
         self.setup_line = None;
         if self.wanted {
-            self.settle(Outcome::Needs(Report::unavailable(
-                STOPPED_UNEXPECTEDLY,
-                Reinstall::No,
-            )));
+            // The helpers' own failure, as on main: the line only. It is no answer to a setup question, so it is neither a
+            // refusal to count nor something the setup page says; the attempt that follows asks again.
+            self.failure = Some(STOPPED_UNEXPECTEDLY.to_string());
             self.schedule();
         }
         self.publish();
@@ -720,6 +742,8 @@ impl Manager {
             Outcome::Needs(_) => {
                 self.settle(outcome);
                 if again {
+                    // The throttle runs from the end of a check that was slow, as it did on main for a build that could not be read.
+                    self.last_start = Some(Instant::now());
                     self.schedule();
                 }
             }
@@ -793,19 +817,42 @@ impl Manager {
             self.outbox.clone(),
             self.generation,
         );
-        thread::spawn(move || {
+        let answer = Answering {
+            outbox: outbox.clone(),
+            generation,
+            sent: false,
+        };
+        let spawned = thread::Builder::new().spawn(move || {
+            let mut answer = answer;
             let (outcome, again) = ask(&settings, &quitting);
-            let _ = outbox.send(Msg::Answered(generation, outcome, again));
+            answer.sent = true;
+            let _ = answer
+                .outbox
+                .send(Msg::Answered(generation, outcome, again));
         });
+        if let Err(error) = spawned {
+            // No thread to ask on: a failed question that is asked again, and the manager lives on.
+            self.questioning = false;
+            self.settle(Outcome::Needs(Report::unavailable(
+                format!("Setup could not ask its question ({error})."),
+                Reinstall::No,
+            )));
+            self.recheck = Some(Instant::now() + self.settings.throttle);
+            self.publish();
+        }
     }
 
     fn answered(&mut self, generation: u64, outcome: Outcome, again: bool) {
         self.questioning = false;
-        // Under another `supervise`, or none, the attempt that follows asks for itself; Quit ends it all.
+        // Under another `supervise`, or none, this answer is old and is dropped. An attempt that comes after it asks for itself, but one
+        // that came before it has gone by: a person waiting is asked for again, so Check again is never left on "Checking…".
         if generation != self.generation
             || self.running.is_none()
             || self.quitting.load(Ordering::SeqCst)
         {
+            if self.asked && self.running.is_some() && !self.quitting.load(Ordering::SeqCst) {
+                self.start_question();
+            }
             return;
         }
         if self.settle(outcome) && again {
@@ -815,7 +862,7 @@ impl Manager {
     }
 
     /// The one outcome of an attempt or a question. The startup line and the setup page both read it, so neither can say what the
-    /// other does not: a refusal is the line (with the helpers up, beside theirs) and a refusal for the page; a clear outcome takes a
+    /// other does not: a refusal is the line (with the helpers up, in place of their ordinary line, never over their failure) and a refusal for the page; a clear outcome takes a
     /// refusal that was told with the helpers up away. True when it is a refusal.
     fn settle(&mut self, outcome: Outcome) -> bool {
         let refused = match &outcome {
@@ -843,7 +890,9 @@ impl Manager {
         let asked = std::mem::take(&mut self.asked);
         let refused = matches!(outcome, Outcome::Needs(_));
         self.refusals = if refused { self.refusals + 1 } else { 0 };
-        let standing = refused && self.refusals >= 2;
+        // A mismatch waits for a restart and is the update flow: it stands only for a person who asked.
+        let mismatch = matches!(&outcome, Outcome::Needs(r) if r.reinstall == Reinstall::IfItStays);
+        let standing = refused && self.refusals >= 2 && (!mismatch || asked);
         let news = self.last_setup.as_ref() != Some(&outcome) || (standing && self.refusals == 2);
         self.last_setup = Some(outcome.clone());
         if asked || news {
@@ -855,9 +904,17 @@ impl Manager {
 
     fn publish(&mut self) {
         let view = View {
+            // Two facts: the helpers' own failure, and a refusal of setup. The helpers' failure is told when it is current, and never
+            // with the refusal's words.
             status: self
                 .failure
                 .clone()
+                .or_else(|| {
+                    self.state
+                        .failed()
+                        .then(|| self.state.status_line())
+                        .flatten()
+                })
                 .or_else(|| self.setup_line.clone())
                 .or_else(|| self.state.status_line()),
             // Retry asks a running `supervise` only when it reported the failure; the app's own failure has
