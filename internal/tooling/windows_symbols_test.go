@@ -14,7 +14,7 @@ import (
 var symbolCodePoints = map[string]string{
 	"E711": "Cancel", "E713": "Setting", "E72C": "Refresh", "E72E": "Lock", "E73E": "CheckMark", "E74A": "Up", "E756": "CommandPrompt",
 	"E768": "Play", "E769": "Pause", "E76C": "ChevronRight", "E783": "Error", "E7BA": "Warning", "E7F4": "TVMonitor", "E838": "FolderOpen",
-	"E8A5": "Document", "E8A7": "OpenInNewWindow", "E8C8": "Copy", "E8EA": "CellPhone", "E8FD": "BulletedList", "E916": "Stopwatch",
+	"E896": "Download", "E8A5": "Document", "E8A7": "OpenInNewWindow", "E8C8": "Copy", "E8EA": "CellPhone", "E8FD": "BulletedList", "E916": "Stopwatch",
 	"E930": "Completed", "E946": "Info", "E9D9": "Diagnostic", "E9E9": "Equalizer",
 }
 

@@ -1,6 +1,7 @@
 package tooling
 
 import (
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"os"
@@ -269,6 +270,7 @@ fi
 		"windows-app":           {"dotnet build windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 -p:RestoreLockedMode=true", "dotnet publish windows/AgentQueue/AgentQueue.csproj", "./scripts/test-windows-app.ps1"},
 		"windows-app-supervise": {"go build -p 2 -trimpath -o windows/publish/agent-heavy.exe ./cmd/agent-heavy", "./scripts/test-windows-app-supervise.ps1"},
 		"windows-installer":     {"./scripts/test-windows-installer.ps1"},
+		"windows-update":        {"./scripts/test-windows-update.ps1"},
 		"windows-winget":        {"./scripts/test-winget-manifest.ps1"},
 		"tooling-tests":         {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
 		"macos-source-checks":   {"bash scripts/test-go-tooling.sh macos"},
@@ -311,7 +313,7 @@ fi
 		t.Errorf("windows-tests must run both partitions on windows-2022 and windows-2025: %s %v", windows.RunsOn, windows.Strategy.Matrix)
 	}
 	// The Windows app builds and launches on the hosted image the support floor names for new work.
-	for _, name := range []string{"windows-app-tests", "windows-app", "windows-app-supervise", "windows-installer", "windows-winget"} {
+	for _, name := range []string{"windows-app-tests", "windows-app", "windows-app-supervise", "windows-installer", "windows-update", "windows-winget"} {
 		if workflow.Jobs[name].RunsOn != "windows-2025" {
 			t.Errorf("%s must run on windows-2025: %s", name, workflow.Jobs[name].RunsOn)
 		}
@@ -774,9 +776,84 @@ func TestDeliveryJobShapeAndPagesDeployment(t *testing.T) {
 	if upload.With["path"] != "${{ runner.temp }}/site" || !strings.Contains(verify.Run, "--output-dir \"$RUNNER_TEMP/site\"") || !strings.Contains(verify.Run, "--artifact-dir dist") {
 		t.Fatalf("assembled site must be uploaded and read back: %+v %+v", upload, verify)
 	}
-	for _, item := range []*step{deploy, verify} {
-		if len(item.Env) != 0 {
-			t.Errorf("step %q needs no environment: %v", item.Name, item.Env)
+	if len(deploy.Env) != 0 {
+		t.Errorf("step %q needs no environment: %v", deploy.Name, deploy.Env)
+	}
+	// The read-back needs only the installer's path, and only when the Windows feed is on (see TestWindowsFeedIsSwitchedOffWithoutTheOwnersKey).
+	if !reflect.DeepEqual(verify.Env, map[string]string{"WINDOWS_INSTALLER": "${{ steps.windows-installer.outputs.path }}"}) {
+		t.Errorf("step %q needs only the Windows installer's path: %v", verify.Name, verify.Env)
+	}
+}
+
+// The Windows update feed (ADR 0015) is wired in so far that nothing is fetched, signed or published without the owner's key: its private key reaches one step, only when the
+// feed is on, and the feed is on only with that secret and the committed public key. Delivery does not wait for the Windows job, whose signing environment may hold reviewers.
+func TestWindowsFeedIsSwitchedOffWithoutTheOwnersKey(t *testing.T) {
+	type step struct {
+		Name, Uses, Run, Shell, If, ID string
+		Env                            map[string]string
+	}
+	var dist struct {
+		Jobs map[string]struct {
+			Needs []string
+			Steps []step
+		}
+	}
+	readWorkflow(t, "distribution.yml", &dist)
+	delivery := dist.Jobs["delivery"]
+	if slices.Contains(delivery.Needs, "windows") {
+		t.Error("delivery must not wait for the Windows signing job")
+	}
+	const key = "secrets.WINDOWS_UPDATE_ED_PRIVATE_KEY"
+	seen := map[string]bool{}
+	for _, job := range dist.Jobs {
+		for _, item := range job.Steps {
+			for _, value := range item.Env {
+				if !strings.Contains(value, key) {
+					continue
+				}
+				seen[item.Name] = true
+				switch item.Name {
+				case "Look for the Windows update feed configuration":
+					if value != "${{ "+key+" != '' }}" {
+						t.Errorf("the configuration step may only test the key for presence: %s", value)
+					}
+				case "Verify the release, sign the feed and assemble the site":
+					if value != "${{ steps.windows-feed.outputs.enabled == 'true' && "+key+" || '' }}" {
+						t.Errorf("the key must reach the prepare step only when the feed is on: %s", value)
+					}
+				default:
+					t.Errorf("the Windows update key leaked into step %q", item.Name)
+				}
+			}
+		}
+	}
+	if len(seen) != 2 {
+		t.Errorf("the Windows key must be named by exactly the presence test and the prepare step: %v", seen)
+	}
+	for _, item := range delivery.Steps {
+		switch item.Name {
+		case "Look for the Windows update feed configuration":
+			if !strings.Contains(item.Run, "packaging/windows/update-public-key.txt") || !strings.Contains(item.Run, "enabled=false") || item.ID != "windows-feed" {
+				t.Errorf("the configuration step must require the committed public key and say it is off: %+v", item)
+			}
+		case "Fetch the Windows installer of the release":
+			if item.If != "steps.windows-feed.outputs.enabled == 'true'" || item.ID != "windows-installer" || len(item.Env) != 1 || item.Env["GH_TOKEN"] != "${{ github.token }}" {
+				t.Errorf("the installer is fetched only when the feed is on, with the token and nothing else: %+v", item)
+			}
+		case "Verify the release, sign the feed and assemble the site":
+			if !strings.Contains(item.Run, "${WINDOWS_INSTALLER:+--windows-installer \"$WINDOWS_INSTALLER\"}") || item.Env["WINDOWS_INSTALLER"] != "${{ steps.windows-installer.outputs.path }}" {
+				t.Errorf("the prepare step must pass the installer only when there is one: %+v", item)
+			}
+		}
+	}
+	if len(delivery.Steps) == 0 {
+		t.Fatal("no delivery steps")
+	}
+	// Until the owner commits the key, no Windows build is told to trust one: a committed key is one base64 line of a 32-byte key, and without it the feed is off.
+	if body, err := os.ReadFile("../../packaging/windows/update-public-key.txt"); err == nil {
+		raw, decodeErr := base64.StdEncoding.DecodeString(strings.TrimSuffix(string(body), "\n"))
+		if decodeErr != nil || len(raw) != 32 || strings.Count(string(body), "\n") > 1 {
+			t.Errorf("packaging/windows/update-public-key.txt must be one base64 line of a 32-byte Ed25519 key")
 		}
 	}
 }
@@ -956,6 +1033,7 @@ func TestWindowsAndLinuxJobsCoverTheSupportedMatrix(t *testing.T) {
 		"windows-app":           {runsOn: "windows-2025", commands: []string{`./scripts/test-windows-app.ps1 -Publish windows/publish -Output "$env:RUNNER_TEMP/windows-app"`}},
 		"windows-app-supervise": {runsOn: "windows-2025", commands: []string{`./scripts/test-windows-app-supervise.ps1 -Publish windows/publish -Output "$env:RUNNER_TEMP/windows-app-supervise"`}},
 		"windows-installer":     {runsOn: "windows-2025", commands: []string{`./scripts/test-windows-installer.ps1 -Output "$env:RUNNER_TEMP/windows-installer"`}},
+		"windows-update":        {runsOn: "windows-2025", commands: []string{`./scripts/test-windows-update.ps1 -Output "$env:RUNNER_TEMP/windows-update"`}},
 		"windows-winget":        {runsOn: "windows-2025", commands: []string{`./scripts/test-winget-manifest.ps1 -Output "$env:RUNNER_TEMP/winget"`}},
 	} {
 		got, ok := workflow.Jobs[name]

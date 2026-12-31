@@ -77,3 +77,14 @@ Nothing submits a manifest. When there is a signed release:
    and confirm the install, the Start menu entry and `agent-heavy` on PATH. This check is manual and not done yet.
 
 The in-app updater stays the update path; winget is a second way to install.
+
+## The update feed
+
+The in-app updater ([ADR 0015](adr/0015-windows-install-and-updates.md#updates-as-built-wp13), [updates](updates.md#windows)) is built and tested, and **switched off**: a build without an update key built in says so on its About and updates page and never contacts a feed, and the distribution workflow writes, signs and publishes nothing Windows until the steps below are done. None of them is done, and none is done by an agent.
+
+1. **Make the update signing key.** An Ed25519 key pair, separate from Sparkle's (one leaked key must not reach the other platform). Sparkle's `generate_keys` makes the same kind of key; any tool that writes the seed and the public key as one base64 line each works. Keep the private line out of every chat and file.
+2. **Commit the public key** as `packaging/windows/update-public-key.txt` (one base64 line of 32 bytes). `scripts/build-windows-payload.ps1 -Published` builds it into the app (`-p:UpdatePublicKey`), which is what lets a published build check.
+3. **Store the private key** as the secret `WINDOWS_UPDATE_ED_PRIVATE_KEY` of the `github-pages` environment (the `delivery` job reads it; it reaches the one step that signs).
+4. **Attach the signed installer to the release.** `publish` uploads only the macOS assets today; the installer named `Agent-Queue-Setup-<version>-x64.exe` (or `...-unsigned.exe`) must be one asset of the public release `build-<n>-<sha>` before the feed names it.
+5. **Optional: name the signer.** A build made with `-p:UpdateSigner="<certificate simple name>"` also requires the installer's Authenticode signature to be valid and to carry that name (needs the certificate above).
+6. **Run the distribution workflow.** With the secret and the committed key present, `delivery` fetches the release's installer, `queue-pages prepare --windows-installer` signs the feed and the installer, verifies both with the public key before the site is assembled, and `verify-live` reads both back from the deployed site. Without either, the run says "Windows feed: not published" and changes nothing else.

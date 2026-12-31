@@ -276,7 +276,7 @@ jobs:
           $build = [int](go run -p 2 ./cmd/queue-build-info --version $env:BUILD_VERSION --field build)
           if ($build -lt 1) { throw "A release needs a tracked build number, got $build." }
           "build=$build" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          ./scripts/build-windows-payload.ps1 -Output "$env:RUNNER_TEMP/payload" -Build $build -Version $env:BUILD_VERSION
+          ./scripts/build-windows-payload.ps1 -Output "$env:RUNNER_TEMP/payload" -Build $build -Version $env:BUILD_VERSION -Published
       - name: Sign every unsigned program of the payload
         id: sign
         shell: pwsh
@@ -402,17 +402,46 @@ jobs:
         run: |
           dir=$(packaging/sparkle/fetch.sh "$RUNNER_TEMP/sparkle")
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
+      # The Windows feed (ADR 0015) is switched off until the owner has made its key (docs/windows-signing.md): without the secret and the committed public key nothing
+      # Windows is fetched, signed or published, and the Windows key never reaches the environment.
+      - name: Look for the Windows update feed configuration
+        id: windows-feed
+        env:
+          HAS_WINDOWS_UPDATE_KEY: ${{ secrets.WINDOWS_UPDATE_ED_PRIVATE_KEY != '' }}
+        run: |
+          if [[ "$HAS_WINDOWS_UPDATE_KEY" == true && -f packaging/windows/update-public-key.txt ]]; then
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'enabled=false' >> "$GITHUB_OUTPUT"
+            echo '::notice::The Windows update feed is switched off: it needs the WINDOWS_UPDATE_ED_PRIVATE_KEY secret and packaging/windows/update-public-key.txt. See docs/windows-signing.md.'
+          fi
+      - name: Fetch the Windows installer of the release
+        id: windows-installer
+        if: steps.windows-feed.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/windows"
+          gh release download "$BUILD_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'Agent-Queue-Setup-*-x64*.exe' --dir "$RUNNER_TEMP/windows"
+          installers=("$RUNNER_TEMP"/windows/Agent-Queue-Setup-*-x64*.exe)
+          if [[ ${#installers[@]} -ne 1 || ! -f "${installers[0]}" ]]; then
+            echo '::error::The release must carry exactly one Windows installer before its Windows feed is published. See docs/windows-signing.md.'
+            exit 1
+          fi
+          echo "path=${installers[0]}" >> "$GITHUB_OUTPUT"
       - name: Verify the release, sign the feed and assemble the site
         id: prepare
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          WINDOWS_UPDATE_ED_PRIVATE_KEY: ${{ steps.windows-feed.outputs.enabled == 'true' && secrets.WINDOWS_UPDATE_ED_PRIVATE_KEY || '' }}
+          WINDOWS_INSTALLER: ${{ steps.windows-installer.outputs.path }}
           SPARKLE_DIR: ${{ steps.sparkle.outputs.dir }}
         run: |
           "$RUNNER_TEMP/queue-pages" prepare --expected-tag "$BUILD_TAG" --expected-commit "$BUILD_SHA" \
             --artifact-dir dist --site-dir site --output-dir "$RUNNER_TEMP/site" --result-file "$GITHUB_OUTPUT" \
-            --sign-update "$SPARKLE_DIR/bin/sign_update" >"$RUNNER_TEMP/prepare-summary.md"
+            --sign-update "$SPARKLE_DIR/bin/sign_update" ${WINDOWS_INSTALLER:+--windows-installer "$WINDOWS_INSTALLER"} >"$RUNNER_TEMP/prepare-summary.md"
       - name: Summarize the delivery decision
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: tee -a "$GITHUB_STEP_SUMMARY" <"$RUNNER_TEMP/prepare-summary.md"
@@ -428,5 +457,7 @@ jobs:
       - name: Read the live site back
         if: steps.prepare.outputs.deploy == 'true'
         shell: bash
+        env:
+          WINDOWS_INSTALLER: ${{ steps.windows-installer.outputs.path }}
         run: |
-          "$RUNNER_TEMP/queue-pages" verify-live --artifact-dir dist --output-dir "$RUNNER_TEMP/site" | tee -a "$GITHUB_STEP_SUMMARY"
+          "$RUNNER_TEMP/queue-pages" verify-live --artifact-dir dist --output-dir "$RUNNER_TEMP/site" ${WINDOWS_INSTALLER:+--windows-installer "$WINDOWS_INSTALLER"} | tee -a "$GITHUB_STEP_SUMMARY"

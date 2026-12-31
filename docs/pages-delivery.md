@@ -31,6 +31,10 @@ The delivery job runs on `macos-15` from the exact automation commit of the dist
 
 A missing secret fails the job visibly and points here. Pull requests receive neither Pages permissions nor the Sparkle key.
 
+## The Windows feed
+
+When the owner has made the Windows update key ([signing and winget](windows-signing.md#the-update-feed)), the same delivery also publishes `appcast-windows.xml` and its detached `appcast-windows.xml.signature` for the release's Windows installer, signed by `queue-pages` with `WINDOWS_UPDATE_ED_PRIVATE_KEY`, verified with `packaging/windows/update-public-key.txt` before the site is assembled and read back after it is deployed. Without the key, the secret or an installer on the release, nothing Windows is written and the summary says "Windows feed: not published".
+
 ## One-time setup
 
 Key creation and Pages settings need the repository owner's GitHub session. Keep private key contents out of chat and source files.
