@@ -111,6 +111,10 @@ const
   ReleaseLooks = 50;
   CREATE_NO_WINDOW = $08000000;
   ATTRIBUTE_NORMAL = $80;
+  // The list of the files this product put in the folder, one path relative to it per line: written by scripts/build-windows-installer.ps1
+  // from the payload, and kept cumulative by the installer (what an older version installed and this one does not ship stays on it).
+  // The uninstaller deletes the files on it, the renamed images of the helpers and its own, and nothing else (ADR 0015).
+  ManifestName = 'agent-queue-files.txt';
   // The quit request ends within the time it is given; the process gets this much more to start and to end.
   QuitGraceSeconds = 10;
   ReleasePauseMilliseconds = 200;
@@ -143,6 +147,8 @@ procedure GetSystemTime(var Time: TSystemTimeRecord);
   external 'GetSystemTime@kernel32.dll stdcall';
 function CreateFileW(Name: String; Access, Share, Security, Disposition, Flags, Template: Cardinal): Integer;
   external 'CreateFileW@kernel32.dll stdcall';
+function GetFileAttributesW(Name: String): Integer;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
 function SetFileAttributesW(Name: String; Attributes: Cardinal): Integer;
   external 'SetFileAttributesW@kernel32.dll stdcall';
 function CreateProcessW(Application, CommandLine: String; ProcessAttributes, ThreadAttributes: Cardinal; InheritHandles: Boolean; CreationFlags, Environment, CurrentDirectory: Cardinal; var Startup: TStartupInfoW; var Info: TProcessInfo): Integer;
@@ -169,6 +175,8 @@ var
   // This run asked the app to quit and it did (so it has to be started again if the run stops), and why asking did not help otherwise.
   AppWasQuit: Boolean;
   QuitNote: String;
+  // The record of installed files as it was before this install copied anything (the shipped list then replaces it on disk).
+  PreviousEntries: TStringList;
 
 // LaunchAfterInstall is false for a bare /NoLaunch. {param:NoLaunch} only matches /NoLaunch=value, so the switch the docs and
 // scripts pass would have been ignored. /NoLaunch=0 still launches and any other value does not, as before. /WaitForPid and
@@ -525,13 +533,14 @@ end;
 // deletion is refused (a handle that does not share delete), and so is opening a program or a library for writing (a running image, a
 // loaded DLL). Neither probe writes anything. A read-only file is refused for another reason, which the uninstaller removes anyway, so
 // it is not counted.
-function FileInUse(Name: String; Attributes: Integer): Boolean;
+function FileInUse(Name: String): Boolean;
 var
-  Handle: Integer;
+  Handle, Attributes: Integer;
   Extension: String;
 begin
   Result := False;
-  if Attributes and ATTRIBUTE_READONLY <> 0 then
+  Attributes := GetFileAttributesW(Name);
+  if (Attributes = -1) or (Attributes and ATTRIBUTE_READONLY <> 0) then
     exit;
   Handle := CreateFileW(Name, ACCESS_PROBE, SHARE_ALL, 0, OPEN_EXISTING, 0, 0);
   if Handle = -1 then begin
@@ -559,45 +568,173 @@ begin
   Result := ((Pos('agent-heavy', Lower) = 1) or (Pos('agent-remote', Lower) = 1)) and (ExtractFileExt(Lower) = '.exe');
 end;
 
-// FirstInUse names a file under Directory that is in use, or returns ''. The uninstaller's own files (unins*) are the running
-// uninstaller's and are skipped, and so are the helpers when WithHelpers is false. A folder that is a link is not followed.
-function FirstInUse(Directory: String; Top, WithHelpers: Boolean): String;
+// NextPart cuts the first name off a relative path: Rest loses it and its backslash.
+function NextPart(var Rest: String): String;
+var
+  Separator: Integer;
+begin
+  Separator := Pos('\', Rest);
+  if Separator = 0 then begin
+    Result := Rest;
+    Rest := '';
+  end else begin
+    Result := Copy(Rest, 1, Separator - 1);
+    Rest := Copy(Rest, Separator + 1, Length(Rest));
+  end;
+end;
+
+// SafeEntry says a line of the list names a file below the install folder: no drive, no root, no wildcard, no . or .. part. The list is
+// a file in a folder the user owns, so it is read as input, not trusted.
+function SafeEntry(Entry: String): Boolean;
+var
+  Rest, Part: String;
+begin
+  Result := (Entry <> '') and (Pos(':', Entry) = 0) and (Pos('*', Entry) = 0) and (Pos('?', Entry) = 0) and (Pos('/', Entry) = 0)
+    and (Copy(Entry, 1, 1) <> '\') and (Copy(Entry, Length(Entry), 1) <> '\');
+  if not Result then
+    exit;
+  Rest := Entry;
+  while Rest <> '' do begin
+    Part := NextPart(Rest);
+    if (Part = '') or (Part = '.') or (Part = '..') then begin
+      Result := False;
+      exit;
+    end;
+  end;
+end;
+
+// NoLink says no folder between the install folder and the file, and not the file itself, is a link (a junction or a symbolic link):
+// nothing is looked at or deleted through one. The install folder itself may be one, which setup allows (ADR 0015).
+function NoLink(Entry: String): Boolean;
+var
+  Path, Rest: String;
+  Attributes: Integer;
+begin
+  Result := True;
+  Path := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  Rest := Entry;
+  while Rest <> '' do begin
+    Path := Path + '\' + NextPart(Rest);
+    Attributes := GetFileAttributesW(Path);
+    if (Attributes <> -1) and (Attributes and ATTRIBUTE_REPARSE_POINT <> 0) then begin
+      Result := False;
+      exit;
+    end;
+  end;
+end;
+
+// AddOldImages adds the renamed images of the two helpers (<name>.old-<stamp>.exe) that an update left in the folder.
+procedure AddOldImages(List: TStringList);
 var
   Found: TFindRec;
-  Path: String;
+  Pattern: Integer;
+  Names: array[0..1] of String;
 begin
-  Result := '';
+  Names[0] := 'agent-heavy.old-*.exe';
+  Names[1] := 'agent-remote.old-*.exe';
+  for Pattern := 0 to 1 do begin
+    if FindFirst(AddBackslash(ExpandConstant('{app}')) + Names[Pattern], Found) then begin
+      try
+        repeat
+          if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0) and (Found.Attributes and ATTRIBUTE_REPARSE_POINT = 0) then
+            List.Add(AddBackslash(ExpandConstant('{app}')) + Found.Name);
+        until not FindNext(Found);
+      finally
+        FindClose(Found);
+      end;
+    end;
+  end;
+end;
+
+// OurFiles fills List with the full paths of the files this product put in the folder and that are there: the list's entries (the ones
+// that are safe and not behind a link), its own file, and the helpers' renamed images. It returns whether the list was there; without
+// it (an install from a build that wrote none) nothing is known, and the caller must not treat the answer as complete.
+function OurFiles(List: TStringList): Boolean;
+var
+  Lines: TStringList;
+  Index: Integer;
+  Entry, Path: String;
+begin
+  Path := AddBackslash(ExpandConstant('{app}')) + ManifestName;
+  Result := FileExists(Path);
+  if Result then begin
+    Lines := TStringList.Create;
+    try
+      Lines.LoadFromFile(Path);
+      for Index := 0 to Lines.Count - 1 do begin
+        Entry := Trim(Lines[Index]);
+        if Entry <> '' then begin
+          if SafeEntry(Entry) and NoLink(Entry) then begin
+            if FileExists(AddBackslash(ExpandConstant('{app}')) + Entry) then
+              List.Add(AddBackslash(ExpandConstant('{app}')) + Entry);
+          end else
+            Log('Ignored the entry "' + Entry + '" of ' + ManifestName + ': it is not a plain file below the install folder.');
+        end;
+      end;
+    finally
+      Lines.Free;
+    end;
+    List.Add(Path);
+  end;
+  AddOldImages(List);
+end;
+
+// WalkFiles adds every file below Directory, but the uninstaller's own, and never follows a link. It stands in for the list only to look
+// at a folder an older build installed into, where nothing is known: looking at too much can only refuse more.
+procedure WalkFiles(Directory: String; Top: Boolean; List: TStringList);
+var
+  Found: TFindRec;
+begin
   if FindFirst(AddBackslash(Directory) + '*', Found) then begin
     try
       repeat
-        if (Found.Name <> '.') and (Found.Name <> '..') then begin
-          Path := AddBackslash(Directory) + Found.Name;
-          if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then begin
-            if Found.Attributes and ATTRIBUTE_REPARSE_POINT = 0 then
-              Result := FirstInUse(Path, False, WithHelpers);
-          end else if not (Top and (Pos('unins', Lowercase(Found.Name)) = 1)) and (WithHelpers or not (Top and IsHelperImage(Found.Name))) then begin
-            if FileInUse(Path, Found.Attributes) then
-              Result := Path;
-          end;
+        if (Found.Name <> '.') and (Found.Name <> '..') and (Found.Attributes and ATTRIBUTE_REPARSE_POINT = 0) then begin
+          if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+            WalkFiles(AddBackslash(Directory) + Found.Name, False, List)
+          else if not (Top and (Pos('unins', Lowercase(Found.Name)) = 1)) then
+            List.Add(AddBackslash(Directory) + Found.Name);
         end;
-      until (Result <> '') or not FindNext(Found);
+      until not FindNext(Found);
     finally
       FindClose(Found);
     end;
   end;
 end;
 
-// InUseFile is FirstInUse in the install folder, looked at again for about ten seconds: a process that has just exited (the app
-// and its helpers, once it quit) still has its image mapped for an instant. The wait ends on the first look that finds nothing.
+// FirstInUse names a file of this product in the install folder that is in use, or returns ''. Other files in the folder are nobody's
+// business here: a person's open document does not stop an uninstall. The helpers' images are left out when WithHelpers is false.
+function FirstInUse(WithHelpers: Boolean): String;
+var
+  List: TStringList;
+  Index: Integer;
+begin
+  Result := '';
+  List := TStringList.Create;
+  try
+    if not OurFiles(List) then
+      WalkFiles(ExpandConstant('{app}'), True, List);
+    for Index := 0 to List.Count - 1 do begin
+      if (Result = '') and (WithHelpers or not IsHelperImage(ExtractFileName(List[Index]))) then begin
+        if FileInUse(List[Index]) then
+          Result := List[Index];
+      end;
+    end;
+  finally
+    List.Free;
+  end;
+end;
+
+// InUseFile is FirstInUse, looked at again for about ten seconds: a process that has just exited (the app and its helpers, once it
+// quit) still has its image mapped for an instant. The wait ends on the first look that finds nothing.
 function InUseFile(WithHelpers: Boolean): String;
 var
   Look: Integer;
 begin
-  Result := FirstInUse(ExpandConstant('{app}'), True, WithHelpers);
+  Result := FirstInUse(WithHelpers);
   Look := 1;
   while (Result <> '') and (Look < ReleaseLooks) do begin
     Sleep(ReleasePauseMilliseconds);
-    Result := FirstInUse(ExpandConstant('{app}'), True, WithHelpers);
+    Result := FirstInUse(WithHelpers);
     Look := Look + 1;
   end;
 end;
@@ -721,7 +858,7 @@ begin
   Result := '';
   AppWasQuit := False;
   QuitNote := '';
-  if FirstInUse(ExpandConstant('{app}'), True, WithHelpers) = '' then
+  if FirstInUse(WithHelpers) = '' then
     exit;
   if AppRunning and FileExists(ExpandConstant('{app}\AgentQueue.exe')) then
     AskAppToQuit(Seconds);
@@ -773,18 +910,62 @@ begin
   end;
 end;
 
+// RememberRecord keeps the list of installed files as it is before this install copies anything: the shipped list replaces it on disk.
+procedure RememberRecord;
+var
+  Path: String;
+begin
+  PreviousEntries := TStringList.Create;
+  Path := AddBackslash(ExpandConstant('{app}')) + ManifestName;
+  if FileExists(Path) then
+    PreviousEntries.LoadFromFile(Path);
+end;
+
+// KeepRecord makes the list on disk cumulative: the files this build ships (its list, just installed) and every one an earlier install
+// put there, so an uninstall still knows files a later version no longer ships. Nothing is written when this build shipped no list.
+procedure KeepRecord;
+var
+  Merged: TStringList;
+  Path, Entry: String;
+  Index, Other: Integer;
+  Known: Boolean;
+begin
+  Path := AddBackslash(ExpandConstant('{app}')) + ManifestName;
+  if (PreviousEntries = nil) or not FileExists(Path) then
+    exit;
+  Merged := TStringList.Create;
+  try
+    Merged.LoadFromFile(Path);
+    for Index := 0 to PreviousEntries.Count - 1 do begin
+      Entry := Trim(PreviousEntries[Index]);
+      Known := Entry = '';
+      for Other := 0 to Merged.Count - 1 do
+        if CompareText(Trim(Merged[Other]), Entry) = 0 then
+          Known := True;
+      if not Known then
+        Merged.Add(Entry);
+    end;
+    Merged.SaveToFile(Path);
+  finally
+    Merged.Free;
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then begin
     // An update the app started (/WaitForPid) finds it gone and the lock free. A person who runs a newer installer by hand finds
     // it in the tray: it is asked to quit first, because its own files cannot be replaced while it runs.
-    if (not WizardSilent) and AppRunning and (FirstInUse(ExpandConstant('{app}'), True, False) <> '') then
+    if (not WizardSilent) and AppRunning and (FirstInUse(False) <> '') then
       if MsgBox('Agent Queue is running. It has to quit before it can be updated; running jobs keep running. Quit it now?', mbConfirmation, MB_OKCANCEL) <> IDOK then
         Abort;
     RequireFreeFolder(False, WizardSilent, 'The install');
+    RememberRecord;
     RenameImages;
-  end else if CurStep = ssPostInstall then
+  end else if CurStep = ssPostInstall then begin
+    KeepRecord;
     Committed := True;
+  end;
 end;
 
 // Inno's rollback covers only what it logged, so an install that stops after the renames puts the images back here.
@@ -808,8 +989,40 @@ begin
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'AgentQueue');
 end;
 
-// LeftBehind names a file still in the install folder, or returns ''. The uninstaller's own files (unins*) are not counted.
-function LeftBehind(Directory: String; Top: Boolean): String;
+// RemoveOurs deletes the files this product put in the folder (OurFiles), a held one retried for about two seconds, a read-only one
+// after the attribute is cleared as Inno's own delete does, and returns the first that is still there. Nothing else is touched: not a
+// person's file, not a folder, nothing behind a link. Inno removes what it logged, and the folders that are then empty.
+function RemoveOurs: String;
+var
+  List: TStringList;
+  Index: Integer;
+  ListFile: String;
+begin
+  Result := '';
+  ListFile := AddBackslash(ExpandConstant('{app}')) + ManifestName;
+  List := TStringList.Create;
+  try
+    OurFiles(List);
+    for Index := 0 to List.Count - 1 do begin
+      // The list's own file stays until everything else is gone: it is what a run that follows a failed one needs.
+      if CompareText(List[Index], ListFile) <> 0 then begin
+        SetFileAttributesW(List[Index], ATTRIBUTE_NORMAL);
+        if not RemoveImage(List[Index]) and (Result = '') then
+          Result := List[Index];
+      end;
+    end;
+    if (Result = '') and FileExists(ListFile) then begin
+      SetFileAttributesW(ListFile, ATTRIBUTE_NORMAL);
+      if not RemoveImage(ListFile) then
+        Result := ListFile;
+    end;
+  finally
+    List.Free;
+  end;
+end;
+
+// Strangers names up to three files that are still in the folder once the uninstall has run (they are somebody else's), or ''.
+function Strangers(Directory: String; Top: Boolean; var Count: Integer): String;
 var
   Found: TFindRec;
 begin
@@ -819,37 +1032,11 @@ begin
       repeat
         if (Found.Name <> '.') and (Found.Name <> '..') and not (Top and (Pos('unins', Lowercase(Found.Name)) = 1)) then begin
           if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and (Found.Attributes and ATTRIBUTE_REPARSE_POINT = 0) then
-            Result := LeftBehind(AddBackslash(Directory) + Found.Name, False)
-          else if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
-            Result := AddBackslash(Directory) + Found.Name;
-        end;
-      until (Result <> '') or not FindNext(Found);
-    finally
-      FindClose(Found);
-    end;
-  end;
-end;
-
-// RemovePayload deletes every file in the install folder but the uninstaller's own, a held one retried for about two seconds, and
-// returns what is left (see CurUninstallStepChanged). Inno skips what is already gone. A read-only file loses that attribute first,
-// as Inno's own delete does. Folders stay for Inno to remove. Files a person put in this folder go too, which is why only the default
-// folder is handled so (an earlier build let a person choose the folder: that one is left to Inno).
-procedure RemovePayload(Directory: String; Top: Boolean);
-var
-  Found: TFindRec;
-  Path: String;
-begin
-  if FindFirst(AddBackslash(Directory) + '*', Found) then begin
-    try
-      repeat
-        if (Found.Name <> '.') and (Found.Name <> '..') and not (Top and (Pos('unins', Lowercase(Found.Name)) = 1)) then begin
-          Path := AddBackslash(Directory) + Found.Name;
-          if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) then begin
-            if Found.Attributes and ATTRIBUTE_REPARSE_POINT = 0 then
-              RemovePayload(Path, False);
-          end else begin
-            SetFileAttributesW(Path, ATTRIBUTE_NORMAL);
-            RemoveImage(Path);
+            Result := Result + Strangers(AddBackslash(Directory) + Found.Name, False, Count)
+          else begin
+            Count := Count + 1;
+            if Count <= 3 then
+              Result := Result + ' ' + ExtractRelativePath(AddBackslash(ExpandConstant('{app}')), AddBackslash(Directory) + Found.Name);
           end;
         end;
       until not FindNext(Found);
@@ -861,7 +1048,8 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Left: String;
+  Left, Others: String;
+  Count: Integer;
 begin
   // After the person confirmed and before the progress page: the app is asked to quit and the folder is checked first, so an
   // uninstall that cannot finish removes nothing, and leaves the entry, the shortcut, the PATH entry and the uninstaller where
@@ -869,15 +1057,11 @@ begin
   if CurUninstallStep = usAppMutexCheck then
     RequireFreeFolder(True, UninstallSilent, 'The uninstall');
   // Inno ends with success however many files it could not delete: by usPostUninstall its uninstall data is gone and the first phase
-  // has been told it succeeded. Here, before it runs, the exit code is still 1 and the uninstaller and the entry still exist, so the
-  // files go first, by this script, and anything that stays (a program that opened a file after the look above) aborts the uninstall
-  // as a failure that running the uninstaller again can finish. The PATH and sign-in entries go only after that.
+  // has been told it succeeded. Here, before it runs, the exit code is still 1 and the uninstaller and the entry still exist, so this
+  // product's files go first, by this script, and one of them that stays (a program that opened it after the look above) aborts the
+  // uninstall as a failure that running the uninstaller again can finish. The PATH and sign-in entries go only after that.
   if CurUninstallStep = usUninstall then begin
-    Left := '';
-    if DefaultFolder then begin
-      RemovePayload(ExpandConstant('{app}'), True);
-      Left := LeftBehind(ExpandConstant('{app}'), True);
-    end;
+    Left := RemoveOurs;
     if Left <> '' then begin
       Log('The uninstall stopped: ' + Left + ' could not be removed. Run the uninstaller again once nothing uses it.');
       if not UninstallSilent then
@@ -888,5 +1072,16 @@ begin
     // waits for it) before usPostUninstall runs, so a PATH entry removed there would outlive that sign.
     RemoveFromPath(ExpandConstant('{app}'));
     RemoveSignInEntry;
+  end;
+  // What is still in the folder now is not this product's (Inno has removed what it logged): it stays, with the folders that hold it,
+  // and the uninstall has succeeded. The person is told which files, as far as a silent run can tell: in the log.
+  if CurUninstallStep = usPostUninstall then begin
+    Count := 0;
+    Others := Strangers(ExpandConstant('{app}'), True, Count);
+    if Count > 0 then begin
+      Log('The folder ' + ExpandConstant('{app}') + ' was kept because it holds other files (' + IntToStr(Count) + '):' + Others + '.');
+      if not UninstallSilent then
+        MsgBox('Agent Queue was removed, but its folder was kept because it holds other files:' + Others + '. ' + ExpandConstant('{app}'), mbInformation, MB_OK);
+    end;
   end;
 end;

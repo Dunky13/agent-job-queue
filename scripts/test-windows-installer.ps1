@@ -77,7 +77,8 @@ function Assert-PreflightClean([string]$Directory) {
 
 function Show-Log([string]$Log) { if (Test-Path $Log) { Write-Host "--- $Log"; Get-Content $Log | Select-Object -Last 40 | ForEach-Object { Write-Host $_ } } }
 
-function Uninstall([string]$Directory, [string]$Log, [switch]$Silent) {
+# -FolderStays: the folder holds files that are not the product's and is kept, the rest is gone.
+function Uninstall([string]$Directory, [string]$Log, [switch]$Silent, [switch]$FolderStays) {
   $remover = Join-Path $Directory 'unins000.exe'
   Assert-That (Test-Path $remover) "There is no uninstaller in $Directory."
   $code = Invoke-Setup $remover @() $Log -Silent:$Silent
@@ -86,7 +87,7 @@ function Uninstall([string]$Directory, [string]$Log, [switch]$Silent) {
   # deletes unins000.exe before it removes the folder, so the work is done when that copy has exited and the folder is gone.
   Wait-Until { -not (Test-Path (Join-Path $Directory 'unins000.exe')) } 60 'the uninstaller to remove itself'
   Wait-Until { -not (Get-CimInstance Win32_Process -Filter "Name = '_unins.tmp'" | Where-Object { $_.CommandLine -like "*$Directory*" }) } 60 'the uninstaller copy to exit'
-  Wait-Until { -not (Test-Path $Directory) } 60 "the uninstaller to remove $Directory"
+  if (-not $FolderStays) { Wait-Until { -not (Test-Path $Directory) } 60 "the uninstaller to remove $Directory" }
   Assert-That ((Old-Images $Directory).Count -eq 0) "Uninstall left renamed images: $((Old-Images $Directory).Name -join ', ')"
 }
 
@@ -731,6 +732,46 @@ try {
 Uninstall $installDir (Join-Path $logs 'late-uninstall-2.log') -Silent
 Assert-Installed $false 'After the uninstall that was run again'
 Write-Host 'An uninstall that could not remove a file failed, kept its uninstaller, and finished when run again.'
+
+# 8i. The folder holds files that are not the product's: they stay, with the folders that hold them, the uninstall succeeds and says so in
+# its log, and nothing is deleted through a link, even when the list of installed files has been edited to reach through one.
+Assert-That ((Invoke-Setup $installers[3] @() (Join-Path $logs 'strangers-1.log')) -eq 0) 'The install of the real app failed.'
+$outside = Join-Path $Output 'outside-the-folder'
+New-Item -ItemType Directory -Force -Path $outside | Out-Null
+Set-Content -LiteralPath (Join-Path $outside 'victim.txt') -Value 'behind a junction'
+$aside = Join-Path (Split-Path $installDir) 'agent-queue-keep-outside.txt'
+Set-Content -LiteralPath $aside -Value 'beside the install folder'
+$notes = Join-Path $installDir 'notes.txt'
+Set-Content -LiteralPath $notes -Value 'a person''s file'
+New-Item -ItemType Directory -Force -Path (Join-Path $installDir 'my-stuff'), (Join-Path $installDir 'notes') | Out-Null
+Set-Content -LiteralPath (Join-Path $installDir 'my-stuff\keep.txt') -Value 'a person''s file in a person''s folder'
+# Names like the product's own, in a folder the product never made.
+Set-Content -LiteralPath (Join-Path $installDir 'notes\AgentQueue.dll') -Value 'not the product''s'
+Set-Content -LiteralPath (Join-Path $installDir 'notes\agent-heavy.exe') -Value 'not the product''s'
+New-Item -ItemType Junction -Path (Join-Path $installDir 'linked') -Target $outside | Out-Null
+# A list that was edited to reach through the junction and out of the folder: both entries must be ignored.
+Add-Content -LiteralPath (Join-Path $installDir 'agent-queue-files.txt') -Value @('linked\victim.txt', '..\agent-queue-keep-outside.txt')
+# A person's file that another program holds open does not stop an uninstall either.
+$notesHeld = [System.IO.File]::Open($notes, 'Open', 'Read', 'None')
+try {
+  $log = Join-Path $logs 'strangers-uninstall.log'
+  Uninstall $installDir $log -Silent -FolderStays
+} finally {
+  $notesHeld.Dispose()
+}
+$text = Get-Content -Raw $log
+Assert-That ($text -match 'was kept because it holds other files \(4\)') 'The log does not say that the folder was kept, and how many files it holds.'
+Assert-That ($text -match 'keep\.txt') 'The log does not name the person''s files.'
+foreach ($name in 'AgentQueue.exe', 'agent-heavy.exe', 'agent-remote.exe', 'AgentQueue.dll', 'agent-queue-files.txt', 'unins000.exe') { Assert-That (-not (Test-Path (Join-Path $installDir $name))) "$name was left by the uninstall." }
+Assert-Installed $false 'After the uninstall that kept a folder'
+foreach ($kept in $notes, (Join-Path $installDir 'my-stuff\keep.txt'), (Join-Path $installDir 'notes\AgentQueue.dll'), (Join-Path $installDir 'notes\agent-heavy.exe'), $aside, (Join-Path $outside 'victim.txt')) {
+  Assert-That (Test-Path -LiteralPath $kept) "The uninstall deleted $kept, which it did not install."
+}
+Assert-That ((Get-Item -LiteralPath (Join-Path $installDir 'linked')).LinkType -eq 'Junction') 'The uninstall removed the junction in the folder.'
+# The junction goes first, as a link (rmdir never follows it), then what the test made.
+cmd /c rmdir "$(Join-Path $installDir 'linked')"
+Remove-Item -LiteralPath $installDir, $outside, $aside -Recurse -Force
+Write-Host 'An uninstall left a person''s files and folders alone, kept the folder, followed no link, and succeeded.'
 
 Write-Host 'Installer acceptance passed.'
 exit 0
