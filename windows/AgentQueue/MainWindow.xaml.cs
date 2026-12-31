@@ -20,6 +20,7 @@ public sealed partial class MainWindow : Window
     private AgentsPage? agentsPage;
     private PhonePage? phonePage;
     private PermissionsPage? permissionsPage;
+    private LearningPage? learningPage;
     private readonly LoginItem login;
     private readonly AssistSession assist;
 
@@ -194,6 +195,11 @@ public sealed partial class MainWindow : Window
 
     internal bool SchedulingListening => schedulingPage?.IsListening ?? false;
 
+    /// <summary>Whether the Learning page, if it is the open one, has an outcome for its first read and for the group the launch asked for; whether it is listening.</summary>
+    internal bool LearningRead => (learningPage?.HasRead ?? options.DebugPlaceholder) && (learningPage?.GroupReady ?? true);
+
+    internal bool LearningListening => learningPage?.IsListening ?? false;
+
     /// <summary>What the Phone access page does once Go has recorded a change: tells the helper supervisor to start or stop the service. The app sets it; a recorded run sets nothing.</summary>
     internal Func<bool, Task> HelpersPhoneAccess { get; set; } = _ => Task.CompletedTask;
 
@@ -224,6 +230,10 @@ public sealed partial class MainWindow : Window
     internal Task<PageProof>? ProveAssistAsync() => systemPage?.ProveAssistAsync();
 
     internal Dictionary<string, string>? AssistShown() => systemPage?.Assistance?.Shown();
+
+    internal Task<PageProof>? ProveLearningAsync() => learningPage?.ProveAsync();
+
+    internal Dictionary<string, string>? LearningShown() => learningPage?.Shown();
 
     internal Task<PageProof>? ProvePhoneAsync() => phonePage?.ProveAsync();
 
@@ -280,8 +290,24 @@ public sealed partial class MainWindow : Window
     // Mac's keep (the window is narrower than the Mac's minimum plus a 260 px pane).
     private QueuePage NewQueuePage()
     {
-        var page = new QueuePage(monitor, options.Confirm, options.OpenJob, _ => ShowPage("learning"), () => ShowPage("system"));
+        var page = new QueuePage(monitor, options.Confirm, options.OpenJob, ShowLearning, () => ShowPage("system"));
         page.InspectorChanged += SetPaneForInspector;
+        return page;
+    }
+
+    // A job's Learning link and "Open learned workload": the Learning page, with that group open beside the list.
+    private void ShowLearning(string id)
+    {
+        ShowPage("learning");
+        learningPage?.OpenGroup(id);
+    }
+
+    // Learning's group is in the same column beside the list, so the pane is icons only while one is open, as it is for a job's detail.
+    private LearningPage NewLearningPage()
+    {
+        var page = new LearningPage(monitor);
+        page.InspectorChanged += SetPaneForInspector;
+        if (options.SelectGroup is { } group) page.OpenGroup(group);
         return page;
     }
 
@@ -358,13 +384,14 @@ public sealed partial class MainWindow : Window
     {
         if (args.SelectedItemContainer?.Tag is not string id) return;
         var page = AppDestination.All.First(d => d.Id == id);
-        SetPaneForInspector(id == "queue" && queuePage?.InspectorIsOpen == true);
+        SetPaneForInspector((id == "queue" && queuePage?.InspectorIsOpen == true) || (id == "learning" && learningPage?.InspectorIsOpen == true));
         UIElement view = id switch
         {
             // The placeholder a page replaced, for a capture of the page as it was (the launch check's "before").
             _ when options.DebugPlaceholder && id == options.Page => PageScaffold.Placeholder(page),
             "queue" => queuePage ??= NewQueuePage(),
             "system" => systemPage ??= new SystemPage(monitor, () => ShowPage("scheduling"), assist, options.AssistOpen, options.AssistSend),
+            "learning" => learningPage ??= NewLearningPage(),
             "scheduling" => schedulingPage ??= new SchedulingPage(monitor),
             "general" => generalPage ??= new GeneralPage(login, monitor.Backend.Desktop),
             "agents" => agentsPage ??= new AgentsPage(monitor.Backend),

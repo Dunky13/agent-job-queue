@@ -102,7 +102,15 @@ public static class Words
     // the time in the culture's own clock. The date is built from the order alone, not from the culture's long pattern, whose words and
     // literals differ between Windows and ICU. The two parts are formatted apart: in a custom pattern a lone t is only the first letter
     // of the AM/PM designator.
-    private static string Abbreviated(DateTimeOffset local, string timeFormat, CultureInfo culture)
+    private static string Abbreviated(DateTimeOffset local, string timeFormat, CultureInfo culture) => $"{AbbreviatedDate(local, culture)} at {local.ToString(timeFormat, culture)}";
+
+    /// <summary>"Dec 20, 2026" or "20 Dec 2026": the Mac's abbreviated date with no time, in a given time zone (<c>date: .abbreviated, time: .omitted</c>).</summary>
+    public static string Day(DateTimeOffset moment, CultureInfo culture, TimeZoneInfo zone) => AbbreviatedDate(TimeZoneInfo.ConvertTime(moment, zone), culture);
+
+    /// <summary>"Dec 20, 2026 at 3:04 PM": the abbreviated date and the shortened time (<c>date: .abbreviated, time: .shortened</c>), in a given time zone.</summary>
+    public static string DayAndTime(DateTimeOffset moment, CultureInfo culture, TimeZoneInfo zone) => Abbreviated(TimeZoneInfo.ConvertTime(moment, zone), "t", culture);
+
+    private static string AbbreviatedDate(DateTimeOffset local, CultureInfo culture)
     {
         // Only the pattern's date tokens count: quoted literals and escaped characters are dropped, and the weekday (ddd, dddd) is not the day.
         var order = System.Text.RegularExpressions.Regex.Replace(culture.DateTimeFormat.ShortDatePattern, @"'(?:[^'\\]|\\.)*'|""(?:[^""\\]|\\.)*""|\\.", " ");
@@ -110,10 +118,9 @@ public static class Words
         var (day, month, year) = (Of("(?<!d)dd?(?!d)"), Of("M+"), Of("y+"));
         var monthName = CultureInfo.InvariantCulture.DateTimeFormat.GetAbbreviatedMonthName(local.Month);
         var monthFirst = month < day && month < year;
-        var date = monthFirst
+        return monthFirst
             ? $"{monthName} {local.Day.ToString(CultureInfo.InvariantCulture)}, {local.Year.ToString(CultureInfo.InvariantCulture)}"
             : $"{local.Day.ToString(CultureInfo.InvariantCulture)} {monthName} {local.Year.ToString(CultureInfo.InvariantCulture)}";
-        return $"{date} at {local.ToString(timeFormat, culture)}";
     }
 
     /// <summary>

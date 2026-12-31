@@ -12,7 +12,8 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
     bool Background, string? SettingsFixture, string? LoginFixture, bool ProveScheduling, bool ProveGeneral, bool Setup, bool OpenWindow, string? CommandLog,
     string? AgentsFixture, bool ProveAgents, string? AgentsUnavailable, bool AgentsJournal, bool AgentsHold, string? AgentsRefuse, bool DebugPlaceholder,
     string? PhoneFixture, string? NotificationsFixture, bool ProvePhone, bool ProvePermissions,
-    string? AssistFixture, string? AssistAnswer, bool AssistOpen, bool AssistSend, bool ProveAssist)
+    string? AssistFixture, string? AssistAnswer, bool AssistOpen, bool AssistSend, bool ProveAssist,
+    string? LearningCatalog, string? LearningDetail, string? SelectGroup, bool ProveLearning)
 {
     /// <summary>What this launch asks of the app, which a second launch would send to a running one.</summary>
     public AgentQueue.Core.Shell.LaunchRequest Request => new(Page, Setup, OpenWindow, Background);
@@ -29,6 +30,8 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
         int? quitGrace = null, openJob = null, windowWidth = null;
         DateTimeOffset? fixedNow = null;
         string? assistFixture = null, assistAnswer = null, phoneFixture = null, notificationsFixture = null, commandLog = null, fixture = null, agentsFixture = null, agentsUnavailable = null, agentsRefuse = null, settingsFixture = null, loginFixture = null, adviceFixture = null, startupFixture = null, page = null, theme = null, confirm = null, report = null, culture = null;
+        string? learningCatalog = null, learningDetail = null, selectGroup = null;
+        var proveLearning = false;
         for (var i = 0; i < args.Count; i++)
         {
             string Value() => i + 1 < args.Count ? args[++i] : throw new ArgumentException($"{args[i]} needs a value.");
@@ -60,6 +63,10 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
                 case "--assist-open": assistOpen = true; break;
                 case "--assist-send": assistSend = true; break;
                 case "--prove-assist": proveAssist = true; break;
+                case "--learning-catalog": learningCatalog = Value(); break;
+                case "--learning-detail": learningDetail = Value(); break;
+                case "--select-group": selectGroup = Value(); break;
+                case "--prove-learning": proveLearning = true; break;
                 case "--page": page = Value(); break;
                 case "--theme": theme = Value(); break;
                 case "--confirm": confirm = Value(); break;
@@ -106,10 +113,14 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
         if (assistOpen && assistFixture is null) throw new ArgumentException("--assist-open needs --assist-fixture.");
         if (assistSend && (!assistOpen || assistAnswer is null)) throw new ArgumentException("--assist-send needs --assist-open and --assist-answer.");
         if (proveAssist && (!assistOpen || assistAnswer is null || report is null)) throw new ArgumentException("--prove-assist needs --assist-open, --assist-answer and --smoke-report.");
+        if ((learningCatalog is null) != (learningDetail is null) || (learningCatalog is not null && (page != "learning" || fixture is null))) throw new ArgumentException("--learning-catalog and --learning-detail go together and need --page Learning and --status-fixture.");
+        if (selectGroup is not null && learningCatalog is null) throw new ArgumentException("--select-group needs --learning-catalog.");
+        if (proveLearning && (learningCatalog is null || report is null)) throw new ArgumentException("--prove-learning needs --learning-catalog, --learning-detail and --smoke-report.");
         if (loginFixture is not (null or "enabled" or "notRegistered" or "turnedOff" or "different" or "notInstalled" or "unreadable")) throw new ArgumentException("--login-fixture is enabled, notRegistered, turnedOff, different, notInstalled or unreadable.");
         if (startupFixture is not (null or "starting" or "failed")) throw new ArgumentException("--startup-fixture is starting or failed.");
         if (theme is not (null or "light" or "dark")) throw new ArgumentException("--theme is light or dark.");
         if (confirm is not (null or "next" or "last" or "start" or "cancel")) throw new ArgumentException("--confirm is next, last, start or cancel.");
-        return new StartupOptions(fixture, page, theme, confirm, report, revisit, fixedNow, awaitStartup, startupFixture, quitWhenJobRuns, quitGrace, openTrayMenu, openJob, culture is null ? null : System.Globalization.CultureInfo.GetCultureInfo(culture).Name, windowWidth, adviceFixture, proveSystem, background, settingsFixture, loginFixture, proveScheduling, proveGeneral, setup, openWindow, commandLog, agentsFixture, proveAgents, agentsUnavailable, agentsJournal, agentsHold, agentsRefuse, debugPlaceholder, phoneFixture, notificationsFixture, provePhone, provePermissions, assistFixture, assistAnswer, assistOpen, assistSend, proveAssist);
+        return new StartupOptions(fixture, page, theme, confirm, report, revisit, fixedNow, awaitStartup, startupFixture, quitWhenJobRuns, quitGrace, openTrayMenu, openJob, culture is null ? null : System.Globalization.CultureInfo.GetCultureInfo(culture).Name, windowWidth, adviceFixture, proveSystem, background, settingsFixture, loginFixture, proveScheduling, proveGeneral, setup, openWindow, commandLog, agentsFixture, proveAgents, agentsUnavailable, agentsJournal, agentsHold, agentsRefuse, debugPlaceholder, phoneFixture, notificationsFixture, provePhone, provePermissions, assistFixture, assistAnswer, assistOpen, assistSend, proveAssist,
+            learningCatalog, learningDetail, selectGroup, proveLearning);
     }
 }

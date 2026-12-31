@@ -46,7 +46,10 @@ internal sealed class RecordedAssist(string? preparedPath, string? answerPath) :
                 var sent = command.Input is { } input ? (int?)JsonNode.Parse(input)?["revision"]?.GetValue<int>() : null;
                 if (sent != current) throw new ClientException("Learning changed since you opened it; refresh before saving");
                 revision = current + 1;
-                return Task.FromResult($"{{\"revision\": {revision}}}");
+                // Go answers a change with the group after it, which the recorded one is at the revision the change made.
+                var group = JsonNode.Parse(File.ReadAllText(Path.Combine(Path.GetDirectoryName(preparedPath!)!, "learning-detail.json")))!.AsObject();
+                group["revision"] = revision;
+                return Task.FromResult(group.ToJsonString());
             }
             default:
                 return Task.FromResult("""{"message": "Done."}""");

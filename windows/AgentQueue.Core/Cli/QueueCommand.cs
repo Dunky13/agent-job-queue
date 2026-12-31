@@ -136,6 +136,31 @@ public sealed record QueueCommand
     public static QueueCommand AssistParse(string path) => new() { Arguments = ["assist", "parse", path, "--json"] };
 
     /// <summary>
+    /// <c>profiles list</c>: one page of learned groups with the search and the filters (the Mac's <c>profilesList</c>). A read, so a failure is Go's own sentence when it has one.
+    /// The page is never negative; a filter that is any is not sent.
+    /// </summary>
+    public static QueueCommand ProfilesList(int offset, int limit, string query, LearningFilter filter)
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        List<string> arguments = ["profiles", "list", "--offset", Math.Max(0, offset).ToString(inv), "--limit", limit.ToString(inv), "--query", query];
+        if (filter.Project is { } project) arguments.AddRange(["--project", project]);
+        if (filter.Tool is { } tool) arguments.AddRange(["--tool", tool]);
+        if (filter.Confidence is { } confidence) arguments.AddRange(["--confidence", confidence]);
+        if (filter.Significant) arguments.Add("--significant");
+        arguments.Add("--json");
+        return new() { Arguments = arguments, DecodesStructuredErrors = true };
+    }
+
+    /// <summary><c>profiles show ID</c>: one group, and with a workload search (<paramref name="members"/>) that page of its workloads. The Mac's <c>profilesShow</c>.</summary>
+    public static QueueCommand ProfilesShow(string id, (string Query, int Offset)? members = null)
+    {
+        List<string> arguments = ["profiles", "show", id];
+        if (members is { } page) arguments.AddRange(["--members-query", page.Query, "--members-offset", Math.Max(0, page.Offset).ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+        arguments.Add("--json");
+        return new() { Arguments = arguments, DecodesStructuredErrors = true };
+    }
+
+    /// <summary>
     /// One workload correction of Learning (<c>profiles merge|split|edit|significance ID</c>), whose JSON request is on the controller's private standard input and
     /// carries the revision it was made against, so a change made elsewhere since refuses as stale. The Mac's <c>profilesChange</c>.
     /// </summary>
