@@ -10,6 +10,8 @@
 param(
   [Parameter(Mandatory)][string]$Output,
   [Parameter(Mandatory)][int]$Build,
+  # The release version the helpers report (`agent-heavy version`); the repository's VERSION unless a release names one.
+  [string]$Version = ((Get-Content -Raw (Join-Path (Join-Path $PSScriptRoot '..') 'VERSION')).Trim()),
   [switch]$StubApp
 )
 $ErrorActionPreference = 'Stop'
@@ -25,7 +27,7 @@ function Invoke-Native {
 
 Push-Location $root
 try {
-  $link = "-s -w -X github.com/Dunky13/agent-job-queue/internal/buildinfo.build=$Build"
+  $link = "-s -w -X github.com/Dunky13/agent-job-queue/internal/buildinfo.build=$Build -X github.com/Dunky13/agent-job-queue/internal/buildinfo.version=$Version"
   foreach ($program in 'agent-heavy', 'agent-remote') {
     Invoke-Native go @('build', '-p', '2', '-trimpath', "-ldflags=$link", '-o', (Join-Path $Output "$program.exe"), "./cmd/$program")
   }
@@ -40,4 +42,6 @@ try {
 }
 $linked = (& (Join-Path $Output 'agent-heavy.exe') version --build).Trim()
 if ($linked -ne "$Build") { throw "agent-heavy links build $linked, expected $Build." }
+$report = (& (Join-Path $Output 'agent-heavy.exe') version --json) | ConvertFrom-Json
+if ($report.version -ne $Version -or $report.build -ne $Build) { throw "agent-heavy reports version $($report.version) build $($report.build), expected $Version build $Build." }
 Write-Host "Payload for build $Build is in $Output."

@@ -4,6 +4,9 @@ package winproc
 
 import (
 	"fmt"
+	"os"
+	"sync"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -116,4 +119,47 @@ func Paging() (in, out uint64, err error) {
 	}
 	out = uint64((*systemPerformance)(unsafe.Pointer(&buffer[0])).DirtyPagesWriteCount)
 	return out, out, nil
+}
+
+// enumPageFileInformation is ENUM_PAGE_FILE_INFORMATION. The sizes are in pages.
+type enumPageFileInformation struct {
+	Size, Reserved                   uint32
+	TotalSize, TotalInUse, PeakUsage uintptr
+}
+
+var (
+	procEnumPageFiles = kernel32.NewProc("K32EnumPageFilesW")
+	// EnumPageFilesW reports through a callback with a caller context. The callback is made once and never freed, so it
+	// adds to this guarded total instead of carrying a Go pointer through the context.
+	pageFileLock  sync.Mutex
+	pageFilePages uint64
+	pageFileEntry = windows.NewCallback(addPageFile)
+)
+
+func addPageFile(_ uintptr, info *enumPageFileInformation, _ uintptr) uintptr {
+	pageFilePages += uint64(info.TotalInUse)
+	return 1 // TRUE: go on to the next page file
+}
+
+// PageFileInUse is the bytes of every page file in use now, from EnumPageFilesW (psapi.h, Windows 7 and later), which Microsoft
+// documents as calling back "for each installed pagefile" with sizes "in pages". That is the real page-file use, the figure
+// Win32_PageFileUsage gives, and unlike commit charge it needs no subtraction. It needs no rights and starts no process.
+func PageFileInUse() (uint64, error) {
+	pageFileLock.Lock()
+	defer pageFileLock.Unlock()
+	pageFilePages = 0
+	r, _, err := procEnumPageFiles.Call(pageFileEntry, 0)
+	return pageFileBytes(r != 0, err, pageFilePages)
+}
+
+// pageFileBytes turns the call's answer into bytes. A machine with no page file has nothing to call back for and uses none:
+// the page says nothing of a FALSE answer for it, so a FALSE that carries no error (ERROR_SUCCESS) reads as none. Any other
+// error is the API failing, and is returned.
+func pageFileBytes(succeeded bool, err error, pages uint64) (uint64, error) {
+	if !succeeded {
+		if errno, ok := err.(syscall.Errno); !ok || errno != 0 {
+			return 0, fmt.Errorf("cannot read the page file use: %w", err)
+		}
+	}
+	return pages * uint64(os.Getpagesize()), nil
 }

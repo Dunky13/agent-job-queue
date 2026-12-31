@@ -12,7 +12,7 @@ namespace AgentQueue.Pages;
 /// </summary>
 internal sealed class NoticeLine : Grid
 {
-    public const string Warning = "\uE7BA", Done = "\uE930"; // Segoe Fluent Icons: Warning, Completed
+    public const string Warning = "\uE7BA", Done = "\uE930"; // Segoe MDL2 Assets and Segoe Fluent Icons: Warning, Completed
 
     private readonly FontIcon icon = new() { FontSize = 14, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 3, 0, 0) };
     private readonly TextBlock text = Ui.Text("");

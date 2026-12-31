@@ -34,7 +34,13 @@ internal sealed class QueuePage : UserControl
     private readonly QueueMonitor monitor;
     private readonly string? confirmationToShow;
     private readonly StackPanel body = Ui.Column(Ui.Space(3));
-    private readonly InfoBar notice = new() { IsClosable = true, IsOpen = false, Visibility = Visibility.Collapsed };
+    // A failed change. Its result sentence goes to the footer instead, as on the Mac (see footerNotice).
+    private static readonly (string Part, string Name)[] NoticeParts = [("CloseButton", NoticeWords.DismissNotice)];
+    private readonly InfoBar notice = Ui.NameParts(new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = true, IsOpen = false, Visibility = Visibility.Collapsed }, NoticeParts);
+    // What a change answered: the footer's line takes its place for five seconds and the list never changes height (the Mac's QueueFooter).
+    // The timer runs only while the page is on screen, as the Mac's task belongs to the footer view.
+    private readonly DispatcherTimer noticeTimer = new() { Interval = NoticeWords.Lifetime };
+    private string? footerNotice;
     private readonly InfoBar errorBar = new() { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
     private readonly StackPanel connecting = Ui.Column(Ui.Space(2));
     private readonly TextBlock connectingTitle = Ui.Text("Connecting to queue", "SubtitleTextBlockStyle");
@@ -108,6 +114,21 @@ internal sealed class QueuePage : UserControl
             await monitor.RefreshAsync();
             await reading;
         });
+        // A closed bar gives its space back, and the user's own Close leaves the keyboard on Refresh, not wherever WinUI would put it.
+        notice.Closed += (bar, args) =>
+        {
+            notice.Visibility = Visibility.Collapsed;
+            if (args.Reason == InfoBarCloseReason.CloseButton) _ = refresh.Focus(FocusState.Programmatic);
+        };
+        noticeTimer.Tick += (_, _) =>
+        {
+            noticeTimer.Stop();
+            footerNotice = null;
+            ShowFooter();
+#if TEST_HOOKS
+            NoticeCleared?.Invoke();
+#endif
+        };
         BuildControls();
         connecting.Children.Add(connectingTitle);
         connecting.Children.Add(Ui.Secondary("Use Refresh to reconnect to agent-heavy.", caption: false));
@@ -119,7 +140,7 @@ internal sealed class QueuePage : UserControl
         // The scheduler's notes beside the status: one button that opens System, where they are explained (the Mac's status pill).
         var notesContent = Ui.Row(Ui.Space(1));
         notesContent.Children.Add(notesText);
-        notesContent.Children.Add(new TextBlock { Text = "\uE76C", FontFamily = new FontFamily("Segoe Fluent Icons"), FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Style = Ui.ToneStyle(Tone.Caution, strong: true) });
+        notesContent.Children.Add(new TextBlock { Text = "\uE76C", FontFamily = Ui.Symbols, FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Style = Ui.ToneStyle(Tone.Caution, strong: true) });
         notes.Content = notesContent;
         notes.Click += (_, _) => this.openSystem();
         line.Children.Add(notes);
@@ -186,12 +207,13 @@ internal sealed class QueuePage : UserControl
     /// <summary>How many times the page has been shown, whether it is listening to the monitor now, and what it drew; the launch check reports them.</summary>
     public int Loads { get; private set; }
     public bool IsListening => listening;
+    public int TrimmedRowTexts => rows.Values.Sum(row => row.TrimmedTexts);
     public int RenderedRows => running.Items.Count + waiting.Items.Count + finished.Items.Count;
     public bool ElapsedTimerRunning => elapsed.IsEnabled;
     /// <summary>False while a job's detail was asked for at launch and its output has not been read yet; the launch check captures after it.</summary>
     public bool DetailReady => jobToShow is null || (detailId == jobToShow && inspector.OutputText.Length > 0 && inspector.OutputText != JobDetailText.LoadingOutput);
 
-    public bool ShowsError => monitor.Error is not null || (notice.IsOpen && notice.Severity == InfoBarSeverity.Error);
+    public bool ShowsError => monitor.Error is not null || notice.IsOpen;
 
     private sealed record FocusMemory(int Id, int[] Neighbours, bool OnRow);
 
@@ -260,6 +282,9 @@ internal sealed class QueuePage : UserControl
     {
         if (listening && monitor.WindowVisible) elapsed.Start();
         else elapsed.Stop();
+        // A sentence expires while it is seen: it starts its five seconds again when the page or the window comes back.
+        if (footerNotice is not null && listening && monitor.WindowVisible) { if (!noticeTimer.IsEnabled) noticeTimer.Start(); }
+        else noticeTimer.Stop();
     }
 
     /// <summary>The fold's toggle, as its click takes it.</summary>
@@ -281,7 +306,7 @@ internal sealed class QueuePage : UserControl
         }
         catch (ContractException error)
         {
-            ShowNotice(InfoBarSeverity.Error, error.Message);
+            ShowError(error.Message);
         }
     }
 
@@ -672,7 +697,7 @@ internal sealed class QueuePage : UserControl
     }
 
     // The last change, or what is happening now, with a dot in the Mac's two colors: normal and a connection problem.
-    private void ShowFooter() => footer.Show(monitor, changing);
+    private void ShowFooter() => footer.Show(monitor, changing, footerNotice);
 
     // Shows a job's detail beside the page, and remembers the row that opened it so Done returns the keyboard there.
     private void ShowDetails(Job job, bool moveFocus)
@@ -737,7 +762,7 @@ internal sealed class QueuePage : UserControl
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
-            ShowNotice(InfoBarSeverity.Error, $"Cannot {what}: {error.Message}");
+            ShowError($"Cannot {what}: {error.Message}");
             return false;
         }
     }
@@ -770,15 +795,17 @@ internal sealed class QueuePage : UserControl
             if (!accepted) return;
         }
         changing = true;
+        // The footer says "Updating queue…" and the last sentence gives way to it, as on the Mac.
+        footerNotice = null;
+        UpdateElapsedTimer();
         ShowFooter();
-        ShowNotice(InfoBarSeverity.Informational, "Updating queue…");
         try
         {
-            ShowNotice(InfoBarSeverity.Success, await monitor.Backend.ChangeAsync(command, CancellationToken.None));
+            ShowResult(await monitor.Backend.ChangeAsync(command, CancellationToken.None));
         }
         catch (Exception error) when (error is ClientException or ContractException)
         {
-            ShowNotice(InfoBarSeverity.Error, error.Message);
+            ShowError(error.Message);
         }
         finally
         {
@@ -861,11 +888,26 @@ internal sealed class QueuePage : UserControl
         ShowDetails(job, moveFocus: true);
     }
 
-    private void ShowNotice(InfoBarSeverity severity, string message)
+    // A change's answer replaces the footer's line for five seconds, told to a screen reader once. A failure before it is over.
+    private void ShowResult(string message)
     {
-        notice.Severity = severity;
+        Open(notice, false);
+        footerNotice = message;
+        noticeTimer.Stop();
+        UpdateElapsedTimer();
+        ShowFooter();
+        Announce.Say(footer, message, refusal: false);
+    }
+
+    // A failure stays in the bar, said at once, until it is closed or a change succeeds: a short-lived error could be missed.
+    // The Mac's clears at the next good read, which is two seconds at most.
+    private void ShowError(string message)
+    {
         notice.Message = message;
         Open(notice, true);
+        // The template exists once the bar is measured, and WinUI names its close button then: name it again, now.
+        Ui.NamePartsNow(notice, NoticeParts);
+        Announce.Say(notice, message, refusal: true);
     }
 
     // A closed InfoBar still takes its layout space, so a closed one is collapsed.
@@ -966,24 +1008,53 @@ internal sealed class QueuePage : UserControl
     /// recorded backend, with the keyboard on that button. It must answer with the backend's sentence and leave the keyboard
     /// in the job's row; deleting the restore step from <c>ChangeAsync</c> fails this.
     /// </summary>
-    internal async Task<(bool Acquired, bool NoticeShown, bool FocusKept)> ProveChangeAsync()
+    internal async Task<(bool Acquired, bool NoticeShown, bool FocusKept, bool CloseNamed, bool NoticeExpires, bool ErrorAnnounced, bool LayoutStable)> ProveChangeAsync()
     {
         var job = monitor.Latest!.Jobs.First(j => j.List == JobList.Waiting && j.Actions.Next.Visible);
         var row = rows[(JobList.Waiting, job.Id)];
         var acquired = row.FocusFirstButton();
-        notice.IsOpen = false;
-        await ChangeAsync(QueueCommand.JobAction("next", job.Id), job.Actions.Next, false, job);
-        // The recorded backend applied Run next: the job's row moved to the front, lost its Run next button, and the
-        // keyboard followed it there through the restore step of ChangeAsync.
-        var moved = waiting.Items.Count > 0 && waiting.Items[0].Job.Id == job.Id && ReferenceEquals(waiting.Items[0], row);
-        var message = notice.IsOpen && notice.Message.StartsWith("Job #", StringComparison.Ordinal);
-        var kept = FocusIsIn(row);
-        // Put the recorded queue back, by the same path, so the captures that follow show the fixture's own order.
-        var passed = monitor.Latest!.Jobs.First(j => j.List == JobList.Waiting && j.Id != job.Id && j.Actions.Next.Visible);
-        await ChangeAsync(QueueCommand.JobAction("next", passed.Id), passed.Actions.Next, false, passed);
-        var restored = waiting.Items.Count > 0 && waiting.Items[0].Job.Id == passed.Id;
-        return (acquired, message && moved && restored, kept);
+        Open(notice, false);
+        double Top() => waiting.Root.TransformToVisual(body).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+        var top = Top();
+        var said = Announce.Log.Count;
+        // Listening starts before the change: its five seconds begin inside it, and a slow runner must not miss the clearing.
+        var cleared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnCleared() => cleared.TrySetResult();
+        NoticeCleared += OnCleared;
+        try
+        {
+            await ChangeAsync(QueueCommand.JobAction("next", job.Id), job.Actions.Next, false, job);
+            // The recorded backend applied Run next: the job's row moved to the front, lost its Run next button, and the
+            // keyboard followed it there through the restore step of ChangeAsync.
+            var moved = waiting.Items.Count > 0 && waiting.Items[0].Job.Id == job.Id && ReferenceEquals(waiting.Items[0], row);
+            // The sentence is the footer's line, told once, and nothing on the page moved for it.
+            var message = Announce.Log.Skip(said).Count(m => m.StartsWith("Job #", StringComparison.Ordinal)) == 1 && (footer.Text.StartsWith("Job #", StringComparison.Ordinal) || cleared.Task.IsCompleted);
+            var stable = Top() == top && !notice.IsOpen;
+            var kept = FocusIsIn(row);
+            await Bounded(cleared.Task, "the change's sentence to clear itself");
+            var expires = !footer.Text.StartsWith("Job #", StringComparison.Ordinal) && Top() == top;
+            // A failure is the bar's, and its Close is named for what it dismisses the first time it shows (the window's own is "Close").
+            var errors = Announce.Log.Count;
+            const string failure = "The proof's failure.";
+            ShowError(failure);
+            var named = Ui.PartName(notice, "CloseButton") == NoticeWords.DismissNotice;
+            await Bounded(NextLayoutAsync(), "the layout pass that measures the bar");
+            var closeNamed = named && Ui.PartName(notice, "CloseButton") == NoticeWords.DismissNotice;
+            var errorSaid = Announce.Log.Count == errors + 1 && Announce.Log[errors] == failure;
+            Open(notice, false);
+            // Put the recorded queue back, by the same path, so the captures that follow show the fixture's own order.
+            var passed = monitor.Latest!.Jobs.First(j => j.List == JobList.Waiting && j.Id != job.Id && j.Actions.Next.Visible);
+            await ChangeAsync(QueueCommand.JobAction("next", passed.Id), passed.Actions.Next, false, passed);
+            var restored = waiting.Items.Count > 0 && waiting.Items[0].Job.Id == passed.Id;
+            return (acquired, message && moved && restored, kept, closeNamed, expires, errorSaid, stable);
+        }
+        finally
+        {
+            NoticeCleared -= OnCleared;
+        }
     }
+
+    private event Action? NoticeCleared;
 
     private static string DescribeFocus(object? element) => element switch
     {
