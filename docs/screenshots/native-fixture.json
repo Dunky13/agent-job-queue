@@ -52,6 +52,7 @@
       "canCancel": true,
       "canReorder": false,
       "canStart": false,
+      "command": "go test -p 2 -parallel 2 ./internal/search ./internal/index -run 'TestSearch|TestIndex' -count=1 -timeout 10m",
       "countsAsFailure": false,
       "directory": "/example/example-api",
       "elapsedTone": "neutral",

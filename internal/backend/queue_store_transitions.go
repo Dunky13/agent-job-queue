@@ -107,6 +107,9 @@ func (s *queueStore) jobIDByToken(value string) (int, error) {
 	return id, e
 }
 
+// queueCommandsKept is how many job IDs back a finished job keeps its command line.
+const queueCommandsKept = 200
+
 // enqueue creates a queued job and reserves the next ID in one transaction. publish makes the job's private files and
 // runs first, before the write lock is taken: a failed side effect leaves no job behind, and the lock is never held while
 // the files are written. That matters on Windows, where a scanner holding a new file makes each private write retry (up
@@ -145,6 +148,11 @@ func (s *queueStore) enqueue(id int, value string, task Object, publish func() e
 		return e
 	}
 	if _, e = tx.Exec("UPDATE queue_settings SET next_id=? WHERE id=1", id+1); e != nil {
+		return e
+	}
+	// Job rows are never deleted, so a finished job gives up its command once it is long out of the status. The window
+	// is wider than one job so that one still active at its turn is reached by a later submission.
+	if _, e = tx.Exec("UPDATE queue_jobs SET task=json_remove(task,'$.command_line') WHERE phase='done' AND id BETWEEN ? AND ?", id-2*queueCommandsKept, id-queueCommandsKept); e != nil {
 		return e
 	}
 	return tx.Commit()

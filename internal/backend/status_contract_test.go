@@ -54,6 +54,7 @@ func statusCommand(token string, status Object, priority int) Object {
 	task := Object{"command": "echo SECRET", "path": "/example/project", "priority": priority, "created_at": statusSubmittedAt, "status": status}
 	if token != "" {
 		task["token"] = token
+		task["command_line"] = "python3 validate.py --suite 'all checks'"
 	}
 	return task
 }

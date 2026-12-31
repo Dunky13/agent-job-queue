@@ -148,7 +148,7 @@ func TestInstallAppControllerIsolatesEnvironment(t *testing.T) {
 func TestInstallTestModeWithoutFixtureRefusesNativeOperations(t *testing.T) {
 	app := filepath.Join(t.TempDir(), "Agent Queue.app")
 	executed := filepath.Join(t.TempDir(), "executed")
-	integrationTestWrite(t, filepath.Join(app, "Contents/MacOS/AgentQueue"), []byte("#!/bin/sh\n: > "+installQuote(executed)+"\n"))
+	integrationTestWrite(t, filepath.Join(app, "Contents/MacOS/AgentQueue"), []byte("#!/bin/sh\n: > "+shellQuote(executed)+"\n"))
 	if err := os.Chmod(filepath.Join(app, "Contents/MacOS/AgentQueue"), 0700); err != nil {
 		t.Fatal(err)
 	}

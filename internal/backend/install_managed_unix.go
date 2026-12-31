@@ -940,7 +940,7 @@ func (install *installer) managedWrapper(name string) []byte {
 }
 
 func managedWrapperFor(app, name string) []byte {
-	return []byte("#!/bin/sh\nexec " + installQuote(filepath.Join(app, "Contents/MacOS", name)) + " \"$@\"\n")
+	return []byte("#!/bin/sh\nexec " + shellQuote(filepath.Join(app, "Contents/MacOS", name)) + " \"$@\"\n")
 }
 
 // Exact generated content is required in addition to no-follow ownership
@@ -1037,7 +1037,7 @@ func (install *installer) managedStopMenu(ctx context.Context) error {
 func (install *installer) managedRemovalNotFound(ctx context.Context, service string) error {
 	label := map[string]string{"queue": "io.went.agent-heavy", "resources": "io.went.agent-resources", "remote": "io.went.agent-remote"}[service]
 	if label == "" {
-		return fmt.Errorf("%w. Quit Agent Queue if it is running, register it again with agent-heavy install --app-bundle %s, then run removal again", errInstallLoginUnverified, installQuote(install.app))
+		return fmt.Errorf("%w. Quit Agent Queue if it is running, register it again with agent-heavy install --app-bundle %s, then run removal again", errInstallLoginUnverified, shellQuote(install.app))
 	}
 	if _, loaded, err := install.inspectService(ctx, label); err != nil {
 		return err

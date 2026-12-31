@@ -51,6 +51,7 @@ pub fn fields(job: &Job) -> Vec<Field> {
         text("Branch", &job.branch),
         text("Directory", &job.directory),
         text("Executable", &job.executable),
+        text("Command", job.command.as_deref().unwrap_or_default()),
     ];
     // The phase only when it says more than the status above.
     if !job.phase_text.is_empty() {
@@ -410,6 +411,11 @@ impl Detail {
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .selectable(true)
                 .build();
+            if field.label() == "Command" {
+                // The whole command shows. An ellipsized label without a line limit would stop at one line.
+                value.set_ellipsize(gtk::pango::EllipsizeMode::None);
+                value.set_lines(-1);
+            }
             match field {
                 Field::Text { value: text, .. } => {
                     value.set_label(&shown_value(text));
