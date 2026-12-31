@@ -71,7 +71,7 @@ func TestRealDaemonWorkerSurvivesInterruptsWhilePublishing(t *testing.T) {
 func TestRealDaemonLimitPreservesPausedJobAndQueue(t *testing.T) {
 	f := daemonAcceptance(t)
 	client := f.launch(testShell, "-c", "echo started > paused; while [ ! -f release ]; do sleep 0.1; done")
-	fixtureUntil(t, 8*time.Second, func() bool { _, err := os.Stat(filepath.Join(f.root, "paused")); return err == nil })
+	f.untilStarted(client, "paused")
 	ids := f.taskIDs()
 	if len(ids) != 1 {
 		t.Fatal(ids)

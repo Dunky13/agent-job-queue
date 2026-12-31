@@ -58,7 +58,7 @@ func (f *daemonFixture) launchLane(lane string, args ...string) *queueClient {
 	if err = client.command.Start(); err != nil {
 		f.t.Fatal(err)
 	}
-	go func() { client.done <- client.command.Wait(); close(client.done) }()
+	client.watch()
 	f.clients = append(f.clients, client)
 	return client
 }

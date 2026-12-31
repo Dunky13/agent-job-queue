@@ -134,7 +134,7 @@ func TestReplacedBinaryKeepsWorkersAndCLIsOnTheDaemonsBuild(t *testing.T) {
 
 	script := `echo $PPID > ppid; : > started; while [ ! -f release ]; do sleep .05; done`
 	client := f.launch("/bin/sh", "-c", script)
-	fixtureUntil(t, 20*time.Second, func() bool { return f.fileExists("started") })
+	f.untilStarted(client, "started")
 	client.stillRunning(t)
 	worker, err := strconv.Atoi(strings.TrimSpace(readFile(t, filepath.Join(f.root, "ppid"))))
 	if err != nil {
@@ -214,7 +214,7 @@ func TestRunWaitingAcrossARestartIntoANewerBuildFinishesOnce(t *testing.T) {
 	// The new CLI re-executes into the old daemon. One job holds the only slot and
 	// the second waits behind it.
 	holder := f.launch("/bin/sh", "-c", `: > holding; while [ ! -f release ]; do sleep .05; done`)
-	fixtureUntil(t, 20*time.Second, func() bool { return f.fileExists("holding") })
+	f.untilStarted(holder, "holding")
 	waiting := f.launch("/bin/sh", "-c", `echo ran >> runs; exit 0`)
 	f.waitJobs(2)
 	waiting.stillRunning(t)
@@ -388,7 +388,7 @@ func TestRunWaitingOutADrainProbesBeforeSubmitting(t *testing.T) {
 	queueRestartFixture(t, f)
 	f.executable = installed
 	f.cli("undrain").wait(t, 0)
-	fixtureUntil(t, 20*time.Second, func() bool { return f.fileExists("started") })
+	f.untilStarted(nil, "started")
 	if !strings.Contains(readProc(t, waiting.command.Process.Pid, "cmdline"), "--reexec-build=400") {
 		t.Fatalf("the waiting run submitted as the newer build: %q", readProc(t, waiting.command.Process.Pid, "cmdline"))
 	}

@@ -20,7 +20,7 @@ func TestRealDaemonOnDrainDirectOwnsItsSessionAndProcessGroup(t *testing.T) {
 	f := daemonAcceptance(t)
 	f.cli("drain").wait(t, 0)
 	client := f.launchOnDrain("direct", testShell, "-c", `sleep 60 & echo $! > child; echo $$ > shell; ps -o pgid= -p $$ > pgid; ps -o stat= -p $$ > stat; echo ready > ready; wait`)
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("ready") })
+	f.untilStarted(nil, "ready")
 	number := func(name string) int {
 		value, err := strconv.Atoi(strings.TrimSpace(readText(t, filepath.Join(f.root, name))))
 		if err != nil {
@@ -52,7 +52,7 @@ func TestRealDaemonOnDrainDirectOwnsItsSessionAndProcessGroup(t *testing.T) {
 func TestRealDaemonDrainInterruptReportsAJobThatFinishedDuringTheGap(t *testing.T) {
 	f := daemonAcceptance(t)
 	client := f.launch(testShell, "-c", `printf x >> "$1"; while [ ! -f "$2" ]; do sleep .05; done; echo final-output; exit 23`, "fixture", filepath.Join(f.root, "attempts"), filepath.Join(f.root, "release"))
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("attempts") })
+	f.untilStarted(client, "attempts")
 	id := f.taskIDs()[0]
 	f.cli("drain").wait(t, 0)
 	f.stopDaemon()
@@ -106,7 +106,7 @@ func TestRealDaemonOnDrainDirectForwardsSignals(t *testing.T) {
 	f := daemonAcceptance(t)
 	f.cli("drain").wait(t, 0)
 	client := f.launchOnDrain("direct", testShell, "-c", `trap 'echo term > term; exit 3' TERM; echo ready > ready; while :; do sleep 0.05; done`)
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("ready") })
+	f.untilStarted(nil, "ready")
 	if err := client.command.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +356,7 @@ func TestRealDaemonDrainSignalEndsAWaitingCallerWithNothingBehind(t *testing.T) 
 func TestRealDaemonDrainDetachesAnInterruptedCallerWithoutCancelling(t *testing.T) {
 	f := daemonAcceptance(t)
 	client := f.launch(testShell, "-c", `printf x >> "$1"; while [ ! -f "$2" ]; do sleep .05; done; exit 23`, "fixture", filepath.Join(f.root, "attempts"), filepath.Join(f.root, "release"))
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("attempts") })
+	f.untilStarted(client, "attempts")
 	id := f.taskIDs()[0]
 	f.cli("drain").wait(t, 0)
 	f.stopDaemon()
@@ -429,7 +429,7 @@ func TestRealDaemonOnDrainDirectForwardsSIGQUIT(t *testing.T) {
 	f.cli("drain").wait(t, 0)
 	// Go's default for SIGQUIT would end only the caller and strand the command.
 	trapped := f.launchOnDrain("direct", testShell, "-c", `trap 'echo quit > quit; exit 9' QUIT; echo ready > ready; while :; do sleep 0.05; done`)
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("ready") })
+	f.untilStarted(nil, "ready")
 	if err := trapped.command.Process.Signal(syscall.SIGQUIT); err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +440,7 @@ func TestRealDaemonOnDrainDirectForwardsSIGQUIT(t *testing.T) {
 	// A command that does not handle it dies of it, and the caller reports that
 	// the way it reports any signalled command.
 	killed := f.launchOnDrain("direct", testShell, "-c", `echo ready2 > ready2; exec sleep 60`)
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("ready2") })
+	f.untilStarted(nil, "ready2")
 	if err := killed.command.Process.Signal(syscall.SIGQUIT); err != nil {
 		t.Fatal(err)
 	}
