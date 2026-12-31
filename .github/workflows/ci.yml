@@ -1237,6 +1237,26 @@ jobs:
           path: ${{ runner.temp }}/windows-installer/logs/*
           if-no-files-found: warn
           retention-days: 14
+      # So a CI build can be installed: the installer test-windows-installer.ps1 builds with the real app (3.0.0, the one case that is
+      # not a stub), with its hash. It carries no signature (signing is in the distribution workflow only), and only a passing
+      # acceptance step reaches these steps.
+      - name: Stage the unsigned installer and its hash
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'windows-installer/Agent-Queue-Setup-3.0.0-x64.exe'
+          $stage = Join-Path $env:RUNNER_TEMP 'windows-installer-unsigned'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -LiteralPath $installer -Destination $stage -ErrorAction Stop
+          $name = Split-Path -Leaf $installer
+          $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $stage $name)).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -Path (Join-Path $stage "$name.sha256") -Encoding ascii
+      - name: Retain the unsigned installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Windows-installer-unsigned-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/windows-installer-unsigned/*
+          if-no-files-found: error
+          retention-days: 14
       - name: Save the Go cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
