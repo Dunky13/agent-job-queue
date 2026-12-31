@@ -47,9 +47,10 @@ function Build-Of([string]$Directory) { (& (Join-Path $Directory 'agent-heavy.ex
 function Old-Images([string]$Directory) { @(Get-ChildItem -Path $Directory -Filter '*.old-*.exe' -ErrorAction SilentlyContinue) }
 
 # Runs an installer or uninstaller to its end and returns its exit code. A run that does not end is killed and fails the case.
-# The app is not launched afterwards unless -Launch leaves /NoLaunch out.
-function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [int]$Seconds = 240, [switch]$Launch) {
-  $all = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') + $(if ($Launch) { @() } else { @('/NoLaunch') }) + @("/LOG=$Log") + $Arguments
+# The app is not launched afterwards unless -Launch leaves /NoLaunch out. -Silent runs /SILENT, the switch of the real-PC report, which
+# shows no wizard but does not suppress message boxes: a dialog from the script would stop the run, so a silent run must never show one.
+function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [int]$Seconds = 240, [switch]$Launch, [switch]$Silent) {
+  $all = @($(if ($Silent) { '/SILENT' } else { '/VERYSILENT' }), '/SUPPRESSMSGBOXES', '/NORESTART') + $(if ($Launch) { @() } else { @('/NoLaunch') }) + @("/LOG=$Log") + $Arguments
   $process = Start-Process -FilePath $Path -ArgumentList $all -PassThru -WindowStyle Hidden -WorkingDirectory $Output
   if (-not $process.WaitForExit($Seconds * 1000)) {
     Stop-Process -Id $process.Id -Force
@@ -72,10 +73,10 @@ function Assert-PreflightClean([string]$Directory) {
 
 function Show-Log([string]$Log) { if (Test-Path $Log) { Write-Host "--- $Log"; Get-Content $Log | Select-Object -Last 40 | ForEach-Object { Write-Host $_ } } }
 
-function Uninstall([string]$Directory, [string]$Log) {
+function Uninstall([string]$Directory, [string]$Log, [switch]$Silent) {
   $remover = Join-Path $Directory 'unins000.exe'
   Assert-That (Test-Path $remover) "There is no uninstaller in $Directory."
-  $code = Invoke-Setup $remover @() $Log
+  $code = Invoke-Setup $remover @() $Log -Silent:$Silent
   Assert-That ($code -eq 0) "The uninstaller exited with $code."
   # The uninstaller hands over to a copy of itself (`_unins.tmp`, started with this folder's unins000.exe as its /SECONDPHASE), which
   # deletes unins000.exe before it removes the folder, so the work is done when that copy has exited and the folder is gone.
@@ -346,18 +347,34 @@ Write-Host 'A scanner that stayed aborted the install and every original name wa
 # --- 4. An update that fails after the renames leaves a working agent-heavy.exe. ----------------------------------------
 Write-Host '=== aborted update'
 Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'abort-1.log')) -eq 0) 'The first install failed.'
-# The app's own file is not renamed, so a hold on it makes the copy fail after both helpers were renamed.
-$holder = [System.IO.File]::Open((Join-Path $installDir 'AgentQueue.exe'), 'Open', 'Read', 'None')
+# The app's own file is not renamed, so a hold on it makes the copy fail after both helpers were renamed. The installer looks at the folder
+# before it renames anything, and a hold on AgentQueue.exe then stops it with nothing changed (the 'launch and quit' section checks that); so
+# the hold must start after that look. A scanner holds agent-remote.exe, which the installer retries for about two seconds after it renamed
+# agent-heavy.exe: once its log shows that, AgentQueue.exe is held and then the scanner lets go (no guessed delay).
+$scanner = [System.IO.File]::Open((Join-Path $installDir 'agent-remote.exe'), 'Open', 'Read', 'Read')
+$holder = $null
+$setup = $null
+$abortLog = Join-Path $logs 'abort-2.log'
 try {
-  $code = Invoke-Setup $installers[2] @() (Join-Path $logs 'abort-2.log')
-  Show-Log (Join-Path $logs 'abort-2.log')
-  Assert-That ($code -ne 0) 'The update succeeded although it could not replace AgentQueue.exe.'
-  Assert-That (Select-String -Path (Join-Path $logs 'abort-2.log') -Pattern 'Renamed .*agent-heavy' -Quiet) 'The failure came before the helpers were renamed, so the rollback was not exercised.'
+  $setup = Start-Process -FilePath $installers[2] -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NoLaunch', "/LOG=$abortLog") -PassThru -WindowStyle Hidden -WorkingDirectory $Output
+  Wait-Until {
+    Assert-That (-not $setup.HasExited) "The installer ended with $($setup.ExitCode) before it met the scanner."
+    try { (Get-Content -Raw $abortLog -ErrorAction Stop) -match 'agent-remote\.exe was refused with error (32|5); retrying' } catch { $false }
+  } 120 'the installer to meet the scanner'
+  $holder = [System.IO.File]::Open((Join-Path $installDir 'AgentQueue.exe'), 'Open', 'Read', 'None')
+} finally {
+  $scanner.Dispose()
+  if ($setup -and -not $setup.WaitForExit(240 * 1000)) { Stop-Process -Id $setup.Id -Force }
+}
+try {
+  Show-Log $abortLog
+  Assert-That ($setup.ExitCode -ne 0) 'The update succeeded although it could not replace AgentQueue.exe.'
+  Assert-That (Select-String -Path $abortLog -Pattern 'Renamed .*agent-heavy' -Quiet) 'The failure came before the helpers were renamed, so the rollback was not exercised.'
   foreach ($name in 'agent-heavy.exe', 'agent-remote.exe') { Assert-That (Test-Path (Join-Path $installDir $name)) "$name is missing after the aborted update." }
   Assert-That ((Old-Images $installDir).Count -eq 0) "The aborted update left renamed images: $((Old-Images $installDir).Name -join ', ')"
   Assert-That ((Build-Of $installDir) -eq '1') 'agent-heavy.exe does not work, or is not the original, after the aborted update.'
 } finally {
-  $holder.Dispose()
+  if ($holder) { $holder.Dispose() }
 }
 Uninstall $installDir (Join-Path $logs 'abort-uninstall.log')
 Write-Host 'The aborted update left a working agent-heavy.exe.'
@@ -438,5 +455,127 @@ try {
 }
 Uninstall $installDir (Join-Path $logs 'launch-uninstall.log')
 Write-Host 'A bare /NoLaunch and /NoLaunch=1 start no app; an install without it does.'
+
+# --- 8. The app is running when the installer or the uninstaller runs. -----------------------------------------------------
+# With the real app (build 3) in the tray, `unins000.exe /SILENT` used to exit 0 and log success while every file stayed (in use, error 5),
+# and the entry, the shortcut, the PATH entry and the uninstaller were gone: a half app with no way to remove it. Now the app is asked to quit
+# first, the way its own Quit does it, and what cannot be freed stops the run with nothing changed and a failure status.
+Write-Host '=== running app'
+$lockFile = Join-Path $env:LOCALAPPDATA 'AgentQueue\app\instance.lock'
+$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Agent Queue.lnk'
+function Test-AppLock {
+  try { [System.IO.File]::Open($lockFile, 'Open', 'ReadWrite', 'None').Dispose(); return $false }
+  catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] { return $false }
+  catch [System.IO.IOException] { return $true }
+}
+# The real app, started as a person starts it, once its helpers answer: the uninstall must stop those too.
+function Start-InstalledApp {
+  $process = Start-Process -FilePath (Join-Path $installDir 'AgentQueue.exe') -PassThru
+  Wait-Until { Test-AppLock } 120 'the app to take its lock'
+  Wait-Until { & $heavy status --json 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 120 'the app to start its helpers'
+  return $process
+}
+# Everything the uninstaller removes, or all of it still there.
+function Assert-Installed([bool]$Present, [string]$What) {
+  $state = @{
+    'the uninstaller'     = Test-Path (Join-Path $installDir 'unins000.exe')
+    'AgentQueue.exe'      = Test-Path (Join-Path $installDir 'AgentQueue.exe')
+    'agent-heavy.exe'     = Test-Path $heavy
+    'the uninstall entry' = Test-Path $uninstallKey
+    'the shortcut'        = Test-Path $shortcut
+    'the PATH entry'      = (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $installDir)
+  }
+  foreach ($name in $state.Keys) { Assert-That ($state[$name] -eq $Present) "$What`: $name is $(if ($state[$name]) { 'still there' } else { 'gone' })." }
+}
+function Stop-HeldApp($Holder) {
+  if ($Holder -and -not $Holder.HasExited) { Stop-Process -Id $Holder.Id -Force }
+  Wait-Until { -not (Test-AppLock) } 60 'the held lock to be let go'
+}
+# A program that holds the app's lock and does not behave as the app: 'silent' has no pipe to answer, 'answers' says yes and stays.
+$holderScript = Join-Path $Output 'hold-app-lock.ps1'
+Set-Content -LiteralPath $holderScript -Value @'
+param([string]$Mode)
+$directory = Join-Path $env:LOCALAPPDATA 'AgentQueue\app'
+New-Item -ItemType Directory -Force -Path $directory | Out-Null
+$lock = [System.IO.File]::Open((Join-Path $directory 'instance.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+if ($Mode -eq 'answers') {
+  $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $pipe = [System.IO.Pipes.NamedPipeServerStream]::new("AgentQueue.Launch.$sid", 'InOut', 1, 'Byte', 'CurrentUserOnly')
+  $pipe.WaitForConnection()
+  $buffer = New-Object byte[] 512
+  $null = $pipe.Read($buffer, 0, $buffer.Length)
+  $reply = [System.Text.Encoding]::UTF8.GetBytes("Served`n")
+  $pipe.Write($reply, 0, $reply.Length)
+  $pipe.Flush()
+  $pipe.WaitForPipeDrain()
+  $pipe.Dispose()
+}
+# Held until the test ends it: this program stands for an app, not for a wait.
+while ($true) { Start-Sleep -Seconds 1 }
+'@
+
+# 8a. Uninstall over the running app, as the report did it.
+Assert-That ((Invoke-Setup $installers[3] @() (Join-Path $logs 'running-1.log')) -eq 0) 'The install of the real app failed.'
+$app = Start-InstalledApp
+Uninstall $installDir (Join-Path $logs 'running-uninstall.log') -Silent
+Assert-That (-not (Test-AppLock)) 'The app still holds its lock after the uninstall.'
+Assert-That ($app.WaitForExit(60000)) 'The app did not end with the uninstall.'
+Assert-Installed $false 'After the uninstall over the running app'
+Assert-That (-not (Test-Path $uninstallKey)) 'The uninstall entry is still there.'
+Assert-That ((Installed-Processes).Count -eq 0) "The uninstall left programs running from the install folder: $((Installed-Processes | ForEach-Object { $_.Name }) -join ', ')"
+Write-Host 'Uninstall quit the running app and removed everything.'
+
+# 8b. A newer installer run by hand over the running app.
+Assert-That ((Invoke-Setup $installers[3] @() (Join-Path $logs 'running-2.log')) -eq 0) 'The install of the real app failed.'
+$app = Start-InstalledApp
+Assert-That ((Invoke-Setup $installers[2] @() (Join-Path $logs 'running-update.log') -Silent) -eq 0) 'An update run by hand over the running app failed.'
+Assert-That ($app.WaitForExit(60000)) 'The app did not end with the update.'
+Assert-That ((Build-Of $installDir) -eq '2') 'The update over the running app did not install.'
+Assert-That (-not (Test-AppLock)) 'The app still holds its lock after the update.'
+Uninstall $installDir (Join-Path $logs 'running-update-uninstall.log')
+Write-Host 'An update run by hand quit the running app and installed.'
+
+# 8c. An app that does not quit: nothing changes, the run fails, and the same run works once the app is gone.
+Assert-That ((Invoke-Setup $installers[3] @() (Join-Path $logs 'refuse-1.log')) -eq 0) 'The install of the real app failed.'
+foreach ($mode in 'silent', 'answers') {
+  $held = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-File', $holderScript, $mode) -PassThru -WindowStyle Hidden
+  try {
+    Wait-Until { Test-AppLock } 60 'the stand-in app to take the lock'
+    $log = Join-Path $logs "refuse-uninstall-$mode.log"
+    $code = Invoke-Setup (Join-Path $installDir 'unins000.exe') @('/WaitSeconds=3') $log -Silent
+    Show-Log $log
+    Assert-That ($code -ne 0) "The uninstall exited with 0 although the app ($mode) did not quit."
+    Assert-Installed $true "After an uninstall the app ($mode) did not allow"
+    Assert-That ((Get-Content -Raw $log) -match 'The uninstall stopped, nothing was changed') 'The log does not say why the uninstall stopped.'
+    $log = Join-Path $logs "refuse-update-$mode.log"
+    $code = Invoke-Setup $installers[2] @('/WaitSeconds=3') $log -Silent
+    Assert-That ($code -ne 0) "The update exited with 0 although the app ($mode) did not quit."
+    Assert-That ((Build-Of $installDir) -eq '3' -and (Old-Images $installDir).Count -eq 0) "An update the app ($mode) did not allow changed files."
+    Assert-That ((Get-Content -Raw $log) -match 'The install stopped, nothing was changed') 'The log does not say why the install stopped.'
+  } finally {
+    Stop-HeldApp $held
+  }
+}
+Uninstall $installDir (Join-Path $logs 'refuse-uninstall.log')
+Write-Host 'An app that did not quit stopped the uninstall and the update with nothing changed.'
+
+# 8d. A running job still uses the helper programs: the app quits, the job goes on, and the uninstall stops with nothing removed.
+Assert-That ((Invoke-Setup $installers[3] @() (Join-Path $logs 'job-uninstall-1.log')) -eq 0) 'The install of the real app failed.'
+$jobDaemon = Start-Process -FilePath $heavy -ArgumentList 'daemon' -PassThru -WindowStyle Hidden
+Wait-Until { & $heavy status --json 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 60 'the daemon to answer'
+$jobClient = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden
+Wait-Until { $status = & $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue; $status -and @($status.jobs | Where-Object { $_.list -eq 'running' -and $_.kind -eq 'command' }).Count -ge 1 } 90 'the queue job to start'
+$log = Join-Path $logs 'job-uninstall-2.log'
+$code = Invoke-Setup (Join-Path $installDir 'unins000.exe') @('/WaitSeconds=3') $log -Silent
+Show-Log $log
+Assert-That ($code -ne 0) 'The uninstall exited with 0 although a queue job still uses the helper programs.'
+Assert-Installed $true 'After an uninstall a running job did not allow'
+Assert-That ((Get-Content -Raw $log) -match 'agent-heavy\.exe is in use') 'The log does not name the program that is in use.'
+Assert-That (-not $jobClient.HasExited) 'The refused uninstall ended the job.'
+foreach ($process in @(Get-Process ping -ErrorAction SilentlyContinue) + @($jobClient, $jobDaemon)) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
+Wait-Until { -not (Installed-Processes | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $_ }) } 60 'the job and the helpers to end'
+Uninstall $installDir (Join-Path $logs 'job-uninstall-3.log')
+Write-Host 'A running job stopped the uninstall with nothing removed, and it went through once the job ended.'
+
 Write-Host 'Installer acceptance passed.'
 exit 0

@@ -93,6 +93,20 @@ const
   // About two seconds in all, the budget of winsec.Replace and of Go's cmd/go (internal/robustio) for the same failure.
   MoveRetries = 40;
   MovePauseMilliseconds = 50;
+  // CreateFileW and the attributes the in-use check reads. The probe asks for DELETE and shares everything, so closing it is no write
+  // for a scanner to look at, and it is refused only for what would refuse the deletion: a running image or a handle that does not
+  // share delete.
+  ACCESS_PROBE = $00010080; // DELETE and FILE_READ_ATTRIBUTES
+  SHARE_ALL = 7;
+  OPEN_EXISTING = 3;
+  ATTRIBUTE_READONLY = 1;
+  ATTRIBUTE_REPARSE_POINT = $400;
+  ERROR_FILE_NOT_FOUND = 2;
+  ERROR_PATH_NOT_FOUND = 3;
+  // How long a file that was just freed (the app has quit, its helpers are stopping) may stay in use before it counts as in use:
+  // 50 looks at 200 ms.
+  ReleaseLooks = 50;
+  ReleasePauseMilliseconds = 200;
 
 type
   TSystemTimeRecord = record
@@ -109,6 +123,8 @@ function CloseHandle(Handle: Cardinal): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
 procedure GetSystemTime(var Time: TSystemTimeRecord);
   external 'GetSystemTime@kernel32.dll stdcall';
+function CreateFileW(Name: String; Access, Share, Security, Disposition, Flags, Template: Cardinal): Integer;
+  external 'CreateFileW@kernel32.dll stdcall';
 // Inno's RenameFile and DeleteFile hide the error code, which the retry below needs.
 function MoveFileW(Existing, NewName: String): Integer;
   external 'MoveFileW@kernel32.dll stdcall';
@@ -452,11 +468,185 @@ begin
   end;
 end;
 
+// LockFilePath is the file the app holds open, exclusively, for as long as it runs (SingleInstance.cs): one app per user,
+// across sessions, and the system lets go of it if the app dies.
+function LockFilePath: String;
+begin
+  Result := ExpandConstant('{localappdata}\AgentQueue\app\instance.lock');
+end;
+
+// AppRunning says the app holds its lock. A lock file that is not there, or that opens, is not held;
+// any other refusal is read as held, because asking the app to quit is then the safe thing to try.
+function AppRunning: Boolean;
+var
+  Handle, Code: Integer;
+begin
+  Result := False;
+  Handle := CreateFileW(LockFilePath, ACCESS_PROBE, SHARE_ALL, 0, OPEN_EXISTING, 0, 0);
+  if Handle = -1 then begin
+    Code := DLLGetLastError;
+    Result := (Code <> ERROR_FILE_NOT_FOUND) and (Code <> ERROR_PATH_NOT_FOUND);
+  end else
+    CloseHandle(Cardinal(Handle));
+end;
+
+// FileInUse says Windows will not let this file be deleted or replaced because a process runs it or holds it open: opening it for
+// deletion is refused (a running image, a loaded DLL, a handle that does not share delete). A read-only file is refused for another
+// reason, which the uninstaller removes anyway, so it is not counted.
+function FileInUse(Name: String; Attributes: Integer): Boolean;
+var
+  Handle: Integer;
+begin
+  Result := False;
+  if Attributes and ATTRIBUTE_READONLY <> 0 then
+    exit;
+  Handle := CreateFileW(Name, ACCESS_PROBE, SHARE_ALL, 0, OPEN_EXISTING, 0, 0);
+  if Handle = -1 then
+    Result := Retryable(DLLGetLastError)
+  else
+    CloseHandle(Cardinal(Handle));
+end;
+
+// IsHelperImage says a file in the install folder is a helper program or one of its renamed images; an update renames those away
+// before it copies anything, so a running job that uses one does not stop it.
+function IsHelperImage(Name: String): Boolean;
+var
+  Lower: String;
+begin
+  Lower := Lowercase(Name);
+  Result := ((Pos('agent-heavy', Lower) = 1) or (Pos('agent-remote', Lower) = 1)) and (ExtractFileExt(Lower) = '.exe');
+end;
+
+// FirstInUse names a file under Directory that is in use, or returns ''. The uninstaller's own files (unins*) are the running
+// uninstaller's and are skipped, and so are the helpers when WithHelpers is false. A folder that is a link is not followed.
+function FirstInUse(Directory: String; Top, WithHelpers: Boolean): String;
+var
+  Found: TFindRec;
+  Path: String;
+begin
+  Result := '';
+  if FindFirst(AddBackslash(Directory) + '*', Found) then begin
+    try
+      repeat
+        if (Found.Name <> '.') and (Found.Name <> '..') then begin
+          Path := AddBackslash(Directory) + Found.Name;
+          if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then begin
+            if Found.Attributes and ATTRIBUTE_REPARSE_POINT = 0 then
+              Result := FirstInUse(Path, False, WithHelpers);
+          end else if not (Top and (Pos('unins', Lowercase(Found.Name)) = 1)) and (WithHelpers or not (Top and IsHelperImage(Found.Name))) then begin
+            if FileInUse(Path, Found.Attributes) then
+              Result := Path;
+          end;
+        end;
+      until (Result <> '') or not FindNext(Found);
+    finally
+      FindClose(Found);
+    end;
+  end;
+end;
+
+// InUseFile is FirstInUse in the install folder, looked at again for a couple of seconds: a process that has just exited (the app
+// and its helpers, once it quit) still has its image mapped for an instant. The wait ends on the first look that finds nothing.
+function InUseFile(WithHelpers: Boolean): String;
+var
+  Look: Integer;
+begin
+  Result := FirstInUse(ExpandConstant('{app}'), True, WithHelpers);
+  Look := 1;
+  while (Result <> '') and (Look < ReleaseLooks) do begin
+    Sleep(ReleasePauseMilliseconds);
+    Result := FirstInUse(ExpandConstant('{app}'), True, WithHelpers);
+    Look := Look + 1;
+  end;
+end;
+
+// WaitSecondsParam is /WaitSeconds as the command line gives it (ParamStr, because {param:} may not be there in the uninstaller),
+// the default when it is absent, and -1 when it is not a whole number in range.
+function WaitSecondsParam: Integer;
+var
+  Index: Integer;
+  Argument: String;
+begin
+  Result := DefaultWaitSeconds;
+  for Index := 1 to ParamCount do begin
+    Argument := ParamStr(Index);
+    if CompareText(Copy(Argument, 1, 13), '/WaitSeconds=') = 0 then begin
+      Result := StrToIntDef(Copy(Argument, 14, Length(Argument)), -1);
+      if (Result < 0) or (Result > MaxWaitSeconds) then
+        Result := -1;
+    end;
+  end;
+end;
+
+// ReleaseAppFiles asks the running app to quit and then looks for a file that is still in use. It returns '' when the folder is
+// free, else a sentence for the person that says what is in the way. The app is asked the way its own Quit does it (its helpers
+// stop, running jobs go on), by its own program, which only the app installed here may do (AgentQueue.exe --quit); nothing is
+// ended by name or by force.
+function ReleaseAppFiles(WithHelpers: Boolean; Seconds: Integer): String;
+var
+  Code: Integer;
+  Blocked: String;
+begin
+  Result := '';
+  if AppRunning then begin
+    Log('Agent Queue is running; asking it to quit, for up to ' + IntToStr(Seconds) + ' seconds.');
+    if not Exec(ExpandConstant('{app}\AgentQueue.exe'), '--quit --wait-seconds ' + IntToStr(Seconds), '', SW_HIDE, ewWaitUntilTerminated, Code) then begin
+      Log('Could not start ' + ExpandConstant('{app}\AgentQueue.exe') + ' to ask the running app to quit.');
+      Result := 'Agent Queue is running, and it could not be asked to quit.';
+      exit;
+    end;
+    Log('The request to quit ended with ' + IntToStr(Code) + ' (0 quit or not running, 1 not reached or refused, 2 still running after the wait).');
+    if Code = 1 then
+      Result := 'Agent Queue is running and did not accept the request to quit. It may be running as administrator or in another sign-in session, or be another copy of the app.'
+    else if Code = 2 then
+      Result := 'Agent Queue is running and did not quit within ' + IntToStr(Seconds) + ' seconds.'
+    else if Code <> 0 then
+      Result := 'Agent Queue is running, and asking it to quit failed (code ' + IntToStr(Code) + ').';
+    if Result <> '' then
+      exit;
+  end;
+  Blocked := InUseFile(WithHelpers);
+  if Blocked <> '' then begin
+    Log(Blocked + ' is in use.');
+    Result := 'A program of Agent Queue is still running (' + ExtractFileName(Blocked) + '), for example the programs of a queue job that has not finished.';
+  end;
+end;
+
+// RequireFreeFolder stops the install or the uninstall, before anything is changed, unless the folder is free. Interactively
+// the person can quit what is in the way and retry; a silent run logs why and ends, which is a failure to whoever started it.
+procedure RequireFreeFolder(WithHelpers, Silent: Boolean; What, Advice: String);
+var
+  Reason: String;
+  Seconds: Integer;
+begin
+  Seconds := WaitSecondsParam;
+  if Seconds < 0 then begin
+    Log('/WaitSeconds must be a whole number from 0 to ' + IntToStr(MaxWaitSeconds) + '; nothing was changed.');
+    Seconds := DefaultWaitSeconds;
+  end;
+  while True do begin
+    Reason := ReleaseAppFiles(WithHelpers, Seconds);
+    if Reason = '' then
+      exit;
+    Log(What + ' stopped, nothing was changed: ' + Reason);
+    if Silent then
+      Abort;
+    if MsgBox(Reason + ' ' + Advice + ' Nothing was changed.', mbError, MB_RETRYCANCEL) <> IDRETRY then
+      Abort;
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssInstall then
-    RenameImages
-  else if CurStep = ssPostInstall then
+  if CurStep = ssInstall then begin
+    // An update the app started (/WaitForPid) finds it gone and the lock free. A person who runs a newer installer by hand finds
+    // it in the tray: it is asked to quit first, because its own files cannot be replaced while it runs.
+    if (not WizardSilent) and AppRunning then
+      if MsgBox('Agent Queue is running. It has to quit before it can be updated; running jobs keep running. Quit it now?', mbConfirmation, MB_OKCANCEL) <> IDOK then
+        Abort;
+    RequireFreeFolder(False, WizardSilent, 'The install', 'Quit Agent Queue from the notification area, then try again.');
+    RenameImages;
+  end else if CurStep = ssPostInstall then
     Committed := True;
 end;
 
@@ -478,12 +668,51 @@ begin
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'AgentQueue');
 end;
 
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+// LeftBehind names a file still in the install folder once the uninstall has run, or returns ''.
+function LeftBehind(Directory: String; Top: Boolean): String;
+var
+  Found: TFindRec;
 begin
+  Result := '';
+  if FindFirst(AddBackslash(Directory) + '*', Found) then begin
+    try
+      repeat
+        if (Found.Name <> '.') and (Found.Name <> '..') and not (Top and (Pos('unins', Lowercase(Found.Name)) = 1)) then begin
+          if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and (Found.Attributes and ATTRIBUTE_REPARSE_POINT = 0) then
+            Result := LeftBehind(AddBackslash(Directory) + Found.Name, False)
+          else if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
+            Result := AddBackslash(Directory) + Found.Name;
+        end;
+      until (Result <> '') or not FindNext(Found);
+    finally
+      FindClose(Found);
+    end;
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Left: String;
+begin
+  // After the person confirmed and before the progress page: the app is asked to quit and the folder is checked first, so an
+  // uninstall that cannot finish removes nothing, and leaves the entry, the shortcut, the PATH entry and the uninstaller where
+  // they are. Aborting here ends the uninstaller with a failure; Inno's own deletions report success whatever they could not remove.
+  if CurUninstallStep = usAppMutexCheck then
+    RequireFreeFolder(True, UninstallSilent, 'The uninstall', 'Quit Agent Queue from the notification area, or let its queue jobs finish or cancel them, then try again.');
   // Before the files go, not after: the uninstaller deletes its own file (the sign of a finished uninstall to a script that
   // waits for it) before usPostUninstall runs, so a PATH entry removed there would outlive that sign.
   if CurUninstallStep = usUninstall then begin
     RemoveFromPath(ExpandConstant('{app}'));
     RemoveSignInEntry;
+  end;
+  // Inno ends with success however many files it could not delete, and by now its uninstall data is gone; the check before makes
+  // this a race (a program that opened a file in between), and when it happens the log and the person are told.
+  if CurUninstallStep = usPostUninstall then begin
+    Left := LeftBehind(ExpandConstant('{app}'), True);
+    if Left <> '' then begin
+      Log('The uninstall did not finish: ' + Left + ' is still there.');
+      if not UninstallSilent then
+        MsgBox('Agent Queue could not remove everything: ' + Left + ' is still in ' + ExpandConstant('{app}') + '. Close the program that uses it and delete the folder by hand.', mbError, MB_OK);
+    end;
   end;
 end;

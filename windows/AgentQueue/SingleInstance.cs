@@ -48,6 +48,20 @@ internal static class SingleInstance
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ProcessIdToSessionId(int processId, out int sessionId);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out int processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeProcessHandle OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, int processId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageNameW(Microsoft.Win32.SafeHandles.SafeProcessHandle process, uint flags, char[] name, ref int size);
+
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private static volatile Func<bool>? quitApp;
+
     /// <summary>
     /// True for the first app of this user, which then listens; false when another is running. Only a sharing violation means "held". The first pipe
     /// instance is made here, before XAML: it is the first of the name (<see cref="PipeOptions.FirstPipeInstance"/>), so a program that made the name
@@ -103,6 +117,9 @@ internal static class SingleInstance
 
     /// <summary>From here on a request is answered "quitting": the helpers are stopping and no window will be shown again.</summary>
     public static void BeginQuitting() => quitting = true;
+
+    /// <summary>What the app does when the installer or the uninstaller asks it to quit (<see cref="QuitCommand"/>): it returns whether the quit was started.</summary>
+    public static void AcceptQuit(Func<bool> quit) => quitApp = quit;
 
     public static void Release()
     {
@@ -182,10 +199,86 @@ internal static class SingleInstance
         if (end < 0) reply = LaunchReply.Refused(LaunchReply.RefusedBy + "the request is longer than a request can be.");
         else if (quitting) reply = LaunchReply.Quitting;
         else if (!LaunchRequest.TryFromWire(Encoding.UTF8.GetString(buffer, 0, end), out var request, out var refusal)) reply = LaunchReply.Refused(LaunchReply.RefusedBy + refusal);
+        else if (request.Quit) reply = await QuitOnRequestAsync(pipe, token);
         else reply = await (await Ready.Task.WaitAsync(token))(request);
         await pipe.WriteAsync(Encoding.UTF8.GetBytes(reply.ToWire()), token);
         // No wait for the client to read: closing this end leaves what was written readable (only DisconnectNamedPipe would drop it), and the client ends
         // its read at the close. Waiting would hold a thread and the handle for a client that never reads.
+    }
+
+    // A quit is for the program this app runs from and for no other: the pipe admits only this user, and a program of this user can still open it.
+    private static async Task<LaunchReply> QuitOnRequestAsync(NamedPipeServerStream pipe, CancellationToken token)
+    {
+        if (!QuitCommand.IsThisProgram(ClientImage(pipe), Environment.ProcessPath))
+            return LaunchReply.Refused(LaunchReply.RefusedBy + "only the Agent Queue installed beside this one may ask it to quit.");
+        await Ready.Task.WaitAsync(token); // the app is up: a quit asked of one that is still starting waits for it
+        return quitApp is { } quit && quit() ? LaunchReply.Served : LaunchReply.Quitting;
+    }
+
+    // The program file of the process on the other end of the pipe; null when Windows will not say.
+    private static string? ClientImage(NamedPipeServerStream pipe)
+    {
+        if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var id)) return null;
+        using var process = OpenProcess(ProcessQueryLimitedInformation, false, id);
+        if (process.IsInvalid) return null;
+        var name = new char[1024];
+        var size = name.Length;
+        return QueryFullProcessImageNameW(process, 0, name, ref size) ? new string(name, 0, size) : null;
+    }
+
+    /// <summary>Whether an app holds the lock now. Only a sharing violation means held, as in <see cref="TryClaim"/>; no lock file, or one that opens, is no app.</summary>
+    public static bool IsRunning()
+    {
+        try
+        {
+            using var probe = new FileStream(LockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            return false;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException || (error is IOException io && (io.HResult & 0xFFFF) == SharingViolation))
+        {
+            return true; // held, or a lock this user may not open: either way something else is there
+        }
+    }
+
+    /// <summary>
+    /// <c>AgentQueue.exe --quit</c> (<see cref="QuitCommand"/>): asks the running app to quit and waits, at most <paramref name="wait"/> for its answer and
+    /// again for its process to end. Silent, whatever happens: the status is the answer.
+    /// </summary>
+    public static int RequestQuit(TimeSpan wait)
+    {
+        try
+        {
+            if (!IsRunning()) return QuitCommand.Gone;
+            return RequestQuitAsync(wait).GetAwaiter().GetResult();
+        }
+        catch (Exception error) when (error is TimeoutException or OperationCanceledException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // Held but not answering (the pipe is missing, another user's or elevated differently): not reached. An app that went away meanwhile is gone.
+            return IsRunning() ? QuitCommand.NotReached : QuitCommand.Gone;
+        }
+    }
+
+    private static async Task<int> RequestQuitAsync(TimeSpan wait)
+    {
+        using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        using var answering = new CancellationTokenSource(wait);
+        try { await pipe.ConnectAsync(answering.Token); }
+        catch (OperationCanceledException) { throw new TimeoutException(); }
+        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var runningId)) throw new IOException("Windows did not say which process answers.");
+        // The process is opened before the request, so its end is seen even when the id is reused a moment later.
+        using var running = System.Diagnostics.Process.GetProcessById(runningId);
+        _ = running.SafeHandle;
+        await pipe.WriteAsync(Encoding.UTF8.GetBytes(new LaunchRequest(null, false, false, false, Quit: true).ToWire() + "\n\n"), answering.Token);
+        using var answer = new MemoryStream();
+        await pipe.CopyToAsync(answer, answering.Token);
+        var reply = answer.Length == 0 ? null : LaunchReply.FromWire(Encoding.UTF8.GetString(answer.GetBuffer(), 0, (int)answer.Length));
+        // No reply at all is a quit that closed the pipe before it was answered (nothing to stop); what counts is that the process ends.
+        if (reply is { Outcome: LaunchReply.Kind.Refused }) return QuitCommand.NotReached;
+        return running.WaitForExit(wait) ? QuitCommand.Gone : QuitCommand.StillRunning;
     }
 
     /// <summary>
