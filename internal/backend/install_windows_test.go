@@ -292,8 +292,71 @@ func TestWindowsInstallFollowsEveryJunctionLayout(t *testing.T) {
 			if len(report.Issues) != 1 || report.Issues[0].ID != "app-location" || !strings.Contains(report.Issues[0].Detail, "Programs") {
 				t.Errorf("%s: a junction held by a folder others can change reports %+v", how, report.Issues)
 			}
+			// The installation check says so, as it always did; the start is not stopped by it.
+			answer := windowsSetupAnswer(spelling, t.TempDir())
+			if answer.Action != setupNone || !strings.Contains(answer.Reason, "Agent Queue starts, though ") {
+				t.Errorf("%s: setup answers %+v for a folder above that others can change", how, answer)
+			}
 		}
 	})
+}
+
+// The default access list of a data drive's root gives Authenticated Users Modify, so a profile or Local AppData moved to one has a folder above the install that others may
+// replace, and starts today. The installation check says so as it always did (#250), and the start is not stopped by it; what is wrong with the install folder or its files still is.
+func TestWindowsSetupStartsBehindAFolderOthersMayReplace(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "h")
+	data := filepath.Join(root, "data") // stands for D:\, whose root grants Authenticated Users Modify
+	app := filepath.Join(data, "Local", "Programs", "Agent Queue")
+	if err := os.MkdirAll(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	me, err := winsec.CurrentSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + me.String() + ")(A;;0x1301bf;;;AU)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := descriptor.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(data, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+	windowsInstallPrograms(t, app)
+	if err := os.MkdirAll(filepath.Join(home, "AppData"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	windowsInstallLink(t, filepath.Join(home, "AppData", "Local"), filepath.Join(data, "Local"))
+	t.Setenv("AGENT_HEAVY_TEST_HOME", home)
+	state := t.TempDir()
+	through := filepath.Join(home, "AppData", "Local", "Programs", "Agent Queue")
+
+	// As merged: the installation check reports it, once for each program it cannot clear.
+	if report := installPreflight(app); len(report.Issues) != 3 || report.Issues[0].ID != "app-file" {
+		t.Fatalf("the installation check reports %+v", report.Issues)
+	}
+	// And the start goes on, saying so.
+	for how, spelling := range map[string]string{"as it really is": app, "through the junction": through} {
+		answer := windowsSetupAnswer(spelling, state)
+		if answer.Action != setupNone || len(answer.Issues) != 0 || !strings.Contains(answer.Reason, "Agent Queue starts, though others can write or replace ") {
+			t.Errorf("%s: setup answers %+v", how, answer)
+		}
+	}
+	// What is wrong with the install folder or its files is refused all the same.
+	windowsInstallAllowOthers(t, app)
+	if answer := windowsSetupAnswer(app, state); answer.Action != setupAsk || len(answer.Issues) != 3 {
+		t.Errorf("an install folder others may write: setup answers %+v", answer)
+	}
+	if err := wintest.SetMode(filepath.Join(app, "agent-heavy.exe"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if answer := windowsSetupAnswer(app, state); answer.Action != setupAsk {
+		t.Errorf("a program others may write: setup answers %+v", answer)
+	}
 }
 
 func TestWindowsInstallValidInstallation(t *testing.T) {

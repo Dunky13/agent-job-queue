@@ -24,8 +24,9 @@ import (
 type windowsSetupFacts struct {
 	// installer is whether an installer is running now.
 	installer bool
-	// report is the installation check's report.
+	// report is the installation check's report, as the start reads it (installPreflightForStart), and notes what it says without stopping anything.
 	report installPreflightReport
+	notes  []string
 	// locks are the lifetime locks with a holder that is exiting or refused; free locks and owned holders are not listed.
 	locks []setupLock
 }
@@ -73,6 +74,10 @@ func decideSetupNextWindows(facts windowsSetupFacts) setupNextResult {
 		// not ours can: the app does not end another process.
 		result.Action, result.Reason = setupWait, "A queue process of the previous start is still exiting: "+who+". If it does not end by itself, quit it in Task Manager."
 	}
+	if result.Action == setupNone && len(facts.notes) > 0 {
+		// Information, not a stop: the install starts, as it does today, and says what the installation check also says (as an issue, where it has always been one).
+		result.Reason = "Agent Queue starts, though " + facts.notes[0] + "."
+	}
 	return result
 }
 
@@ -84,7 +89,7 @@ func windowsSetupAnswer(directory, state string) setupNextResult {
 	if facts.installer {
 		return decideSetupNextWindows(facts)
 	}
-	facts.report = installPreflight(directory)
+	facts.report, facts.notes = installPreflightForStart(directory)
 	// A profile that cannot be read is no fault of the installation and shows nothing wrong with it: today's app starts, and so it does here. (The installation
 	// check's own report, `install --preflight`, still says it.)
 	facts.report.Issues = slices.DeleteFunc(facts.report.Issues, func(issue installPreflightIssue) bool { return strings.HasPrefix(issue.ID, "profile-folder") })

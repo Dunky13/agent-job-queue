@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -254,6 +255,13 @@ var (
 // open, and every child is opened relative to its parent's handle by the kernel, never by a path: no name is looked up
 // twice, and none is followed when it is a reparse point. The trust anchor is the profile, as in the agent integration.
 func installWalk(root, filename string) (*integrationDirectory, error) {
+	return installWalkNoting(root, filename, nil)
+}
+
+// installWalkNoting is installWalk that, when noted is not nil, does not stop at a folder above the install folder that others may write or replace: it says so in noted and
+// goes on to check the install folder and the file, which are refused for it as ever. Only that fault is passed over: a folder above that is not a directory, or is owned by
+// someone who may not own one, still stops the walk, and so does a reparse point anywhere in it.
+func installWalkNoting(root, filename string, noted *[]string) (*integrationDirectory, error) {
 	if !integrationValidPath(root) || filepath.Clean(root) != root || !integrationValidPath(filename) || filepath.Clean(filename) != filename || !installUnder(root, filename) {
 		return nil, errors.New("Installer read escapes its canonical payload boundary")
 	}
@@ -287,16 +295,23 @@ func installWalk(root, filename string) (*integrationDirectory, error) {
 		return nil, installOpenFailure(err)
 	}
 	underHome, anchored := haveHome && installUnder(home, directory.path), false
-	check := func(identity integrationIdentity, inside bool) error {
+	check := func(identity integrationIdentity, inside bool, name string) error {
 		anchored = anchored || (haveHome && identity.volume == homeIdentity.volume && identity.id == homeIdentity.id) || (!underHome && identity.owned)
-		return installDirectorySafe(identity, anchored, inside)
+		err := installDirectorySafe(identity, anchored, inside)
+		if err != nil && noted != nil && !inside && errors.Is(err, errInstallParent) && identity.directory && identity.trustedOwner {
+			if note := fmt.Sprintf("others can write or replace %s, which holds Agent Queue's folder", name); !slices.Contains(*noted, note) {
+				*noted = append(*noted, note)
+			}
+			return nil
+		}
+		return err
 	}
 	top, identity, err := integrationOpenDirectory(volume+`\`, windows.FILE_LIST_DIRECTORY, integrationShareWrite)
 	if err != nil {
 		return nil, installOpenFailure(err)
 	}
 	directory.chain = append(directory.chain, top)
-	if err := check(identity, false); err != nil {
+	if err := check(identity, false, volume+`\`); err != nil {
 		return fail(err)
 	}
 	current := volume + `\`
@@ -314,7 +329,7 @@ func installWalk(root, filename string) (*integrationDirectory, error) {
 		if identity, err = integrationInspect(file); err != nil {
 			return fail(fmt.Errorf("Installer payload could not be inspected: %w", err))
 		}
-		if err := check(identity, index >= len(rootParts)-1); err != nil {
+		if err := check(identity, index >= len(rootParts)-1, current); err != nil {
 			return fail(err)
 		}
 		if installSettled != nil {
@@ -415,25 +430,50 @@ func installAction(id string) installRecoveryAction {
 // installPreflight reports what is wrong with the installation in app, and reads nothing else: where it is, and whether
 // each of the three programs the app starts is a sound file there.
 func installPreflight(app string) installPreflightReport {
+	report, _ := installPreflightNoting(app, false)
+	return report
+}
+
+// installPreflightForStart is the installation check as the start of the helpers reads it: the same check, except that a folder above the install folder that others may write
+// or replace (the root of a data drive, whose default access list gives Authenticated Users Modify, or a folder above a moved Local AppData) does not stop anything. It is said
+// in the notes, and `install --preflight` reports it as it always did. What is wrong with the install folder or its files, and a junction inside it, is still refused.
+func installPreflightForStart(app string) (installPreflightReport, []string) {
+	return installPreflightNoting(app, true)
+}
+
+func installPreflightNoting(app string, forStart bool) (installPreflightReport, []string) {
 	home, err := homeDirectory()
 	if err != nil {
 		err = installProfileError{fmt.Errorf("Your profile folder cannot be read, so the installation cannot be verified: %w", err)}
 	} else {
 		err = installValidateAppPath(home, app)
 	}
-	report := installReport(app, err)
+	var notes []string
+	var noted *[]string
+	if forStart {
+		noted = &notes
+	}
+	report := installReportNoting(app, err, noted)
 	if err == nil {
 		if local, localErr := installLocal(home); localErr == nil {
 			if through := installReachedThrough(app, filepath.Join(local, installApp)); through != nil {
-				report.add("app-location", "Agent Queue is reached through a folder others can change", through.Error(), app, "download-release")
+				if forStart {
+					notes = append(notes, through.Error())
+				} else {
+					report.add("app-location", "Agent Queue is reached through a folder others can change", through.Error(), app, "download-release")
+				}
 			}
 		}
 	}
-	return report
+	return report, notes
 }
 
 // installReport is the report for app, given what the location check said.
 func installReport(app string, location error) installPreflightReport {
+	return installReportNoting(app, location, nil)
+}
+
+func installReportNoting(app string, location error, noted *[]string) installPreflightReport {
 	report := installPreflightReport{SchemaVersion: 1, Issues: []installPreflightIssue{}}
 	var profile installProfileError
 	switch {
@@ -449,7 +489,7 @@ func installReport(app string, location error) installPreflightReport {
 	// The walk checks the folder as it really is (see installRealPath), whichever way the app reached it; what is said of a file keeps the spelling it was given.
 	real := installResolve(app)
 	for _, filename := range []string{chain.app, chain.heavy, chain.remote} {
-		if err := installInspectPayload(real, filepath.Join(real, filepath.Base(filename))); err != nil {
+		if err := installInspectPayloadNoting(real, filepath.Join(real, filepath.Base(filename)), noted); err != nil {
 			report.add("app-file", "Agent Queue has a file that cannot be verified", filepath.Base(filename)+": "+err.Error(), filename, "download-release", "reveal")
 		}
 	}
@@ -457,7 +497,11 @@ func installReport(app string, location error) installPreflightReport {
 }
 
 func installInspectPayload(root, filename string) error {
-	directory, err := installWalk(root, filename)
+	return installInspectPayloadNoting(root, filename, nil)
+}
+
+func installInspectPayloadNoting(root, filename string, noted *[]string) error {
+	directory, err := installWalkNoting(root, filename, noted)
 	if err != nil {
 		return err
 	}
