@@ -76,8 +76,9 @@ public class JobDetailTests
     public void ARunningJobWithResourcesSaysWhatTheMacSays()
     {
         var rows = JobDetailText.Rows(Job(1), English);
-        Assert.Equal(["Project", "Branch", "Directory", "Executable", "Submitted", "Started", "Prediction", "Expected duration", "Measured usage", "CPU cost"], rows.Select(r => r.Label).ToArray());
+        Assert.Equal(["Project", "Branch", "Directory", "Executable", "Command", "Submitted", "Started", "Prediction", "Expected duration", "Measured usage", "CPU cost"], rows.Select(r => r.Label).ToArray());
         string Value(string label) => rows.Single(r => r.Label == label).Value;
+        Assert.Equal("python3 validate.py --suite 'all checks'", Value("Command"));
         Assert.Equal("Estimate 2 GiB · 2 CPU cores · low confidence (3 runs, family)", Value("Prediction"));
         Assert.Equal("1m", Value("Expected duration"));
         Assert.Equal("Memory 1 GiB · peak 1.5 GiB · 1.5 CPU cores · partial sample coverage", Value("Measured usage"));

@@ -133,7 +133,7 @@ func TestManagedFreshInstallUsesOnlyBundleHelpers(t *testing.T) {
 	}
 	for _, name := range []string{"agent-heavy", "agent-remote"} {
 		raw, err := os.ReadFile(filepath.Join(i.home, ".local/bin", name))
-		if err != nil || !strings.Contains(string(raw), installQuote(filepath.Join(i.app, "Contents/MacOS", name))) || strings.Contains(string(raw), "share/agent-heavy/bin") {
+		if err != nil || !strings.Contains(string(raw), shellQuote(filepath.Join(i.app, "Contents/MacOS", name))) || strings.Contains(string(raw), "share/agent-heavy/bin") {
 			t.Fatalf("incorrect wrapper: %s %v", raw, err)
 		}
 	}

@@ -168,7 +168,8 @@ func (api *queueAPI) invoke(w http.ResponseWriter, r *http.Request, arguments []
 }
 
 // status publishes the queue snapshot. Resource hogs name the Mac's apps for the
-// System view, so only their declared fields leave, and never a path.
+// System view, so only their declared fields leave, and never a path. A job's
+// command can hold a secret typed as an argument, so it stays on the computer.
 func (api *queueAPI) status(w http.ResponseWriter, r *http.Request) {
 	value, err := api.run(r.Context(), []string{"status", "--json"}, nil)
 	if err != nil {
@@ -184,6 +185,13 @@ func (api *queueAPI) status(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			scheduler["hogs"] = kept
+		}
+	}
+	if jobs, ok := value["jobs"].([]any); ok {
+		for _, job := range jobs {
+			if fields, ok := job.(map[string]any); ok {
+				delete(fields, "command")
+			}
 		}
 	}
 	jsonResponse(w, 200, value)

@@ -650,6 +650,9 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 	if op == "withdraw" {
 		return d.withdraw(p)
 	}
+	if ids, several := p["ids"]; several && (op == "next" || op == "last") {
+		return d.reorderEnds(ids, op == "next")
+	}
 	id, ok := integer(p["id"])
 	if !ok || id < 0 {
 		return nil, errors.New("Invalid queue job ID")
@@ -910,6 +913,8 @@ func (d *queueDaemon) submitLane(p Object, lane string) (Object, error) {
 		return nil, errors.New("Queue job ID space exhausted")
 	}
 	task := Object{"token": value, "path": payload["cwd"], "label": payload["label"], "priority": 0, "group": "default", "created_at": queueNow(), "status": Object{"Queued": Object{}}, "logPath": filepath.Join(d.g.State, "logs", strconv.Itoa(next)+".log")}
+	// Kept on the queue's record, not in the job description: Learning reads descriptions and retains no arguments.
+	task["command_line"] = commandText(argv)
 	if lane != defaultLaneName {
 		task["lane"] = lane
 	}

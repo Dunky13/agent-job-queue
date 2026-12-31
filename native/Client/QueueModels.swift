@@ -430,6 +430,8 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
     let branch: String
     let directory: String
     let executable: String
+    /// The command line as submitted; absent for a lease and for a job from before commands were recorded.
+    var command: String? = nil
     let priority: Int
     let queuePosition: Int?
     let submittedAt: String?

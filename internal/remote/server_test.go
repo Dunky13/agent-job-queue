@@ -479,6 +479,15 @@ func TestAPIProfileCombineBoundsAndPrivateInput(t *testing.T) {
 	}
 }
 
+func TestPhoneStatusCarriesNoCommand(t *testing.T) {
+	f := newAPIFixture(t)
+	f.result = map[string]any{"jobs": []any{map[string]any{"id": 1, "command": "deploy --token=secret"}}}
+	w := f.request("GET", "/api/status", "", nil)
+	if body := strings.TrimSpace(w.Body.String()); w.Code != 200 || body != `{"jobs":[{"id":1}]}` {
+		t.Fatal(w.Code, body)
+	}
+}
+
 func TestPhoneStatusHogsCarryNoPathsOrArguments(t *testing.T) {
 	f := newAPIFixture(t)
 	f.result = map[string]any{"jobs": []any{}, "scheduler": map[string]any{"mode": "fixed", "hogs": []any{

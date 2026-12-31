@@ -492,7 +492,7 @@ Three sections. Past five waiting jobs the rest fold behind "Show N more waiting
 Every row shows its labels as chips: the learned workload group first, accented, then project, branch, a non-default lane, and Lease for leases. After the group come the job's learned operation (unless the group's name already says it, or it is `other`) and its parameter features, from `resources.learning`. Trailing actions:
 
 - Running: Cancel.
-- Waiting: Run next, Start now, Cancel. Move to end is in the context menu.
+- Waiting: Run next, Start now, Cancel. Move to end is in the context menu. A checkbox before each waiting row, while more than one waits, picks jobs that **Move to top** and **Move to end** in a bar below the lists move together.
 - Finished: Open log.
 
 The inspector shows the existing `JobDetail`: the command summary, timing, prediction against observed use, the admission reason, a link that opens Learning at the workload, and the log tail.

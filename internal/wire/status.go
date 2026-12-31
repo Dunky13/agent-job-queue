@@ -65,6 +65,9 @@ type Job struct {
 	CanCancel  bool       `json:"canCancel"`
 	CanReorder bool       `json:"canReorder"`
 	CanStart   bool       `json:"canStart"`
+	// Command is the command line as submitted, quoted for a shell and cut when very long. It is absent for a lease and for
+	// a job submitted before commands were recorded. It can hold a secret typed as an argument, so phone access drops it.
+	Command string `json:"command,omitempty"`
 	// CountsAsFailure is whether the job is its command's own failure, as the queue's recentFailures counts it: it failed and
 	// has an end time, and a kill or a stop (exit 137 or 143, what a cancel leaves) is not one. A shell that tells a person
 	// of a failure tells it for the jobs with this set, whatever the job's tone is.

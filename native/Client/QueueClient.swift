@@ -311,7 +311,8 @@ extension QueueClient.Command {
     static func updateGateCancel(session: String) -> Self { .init(arguments: ["update-gate", "cancel", "--session", session]) }
     static let updateGateRelease = Self(arguments: ["update-gate", "release"])
     // Accepted changes ask for --json and answer with the sentence to show.
-    static func jobAction(_ action: String, id: Int) -> Self { .init(arguments: [action, String(id), "--json"]) }
+    static func jobAction(_ action: String, id: Int) -> Self { jobsAction(action, ids: [id]) }
+    static func jobsAction(_ action: String, ids: [Int]) -> Self { .init(arguments: [action] + ids.map { String($0) } + ["--json"]) }
     static let resume = Self(arguments: ["resume", "--json"])
     static func drain(minutes: Int) -> Self { .init(arguments: ["drain", "--for", "\(minutes)m", "--json"]) }
     static func limit(_ limit: Int) -> Self { .init(arguments: ["limit", String(limit), "--json"]) }

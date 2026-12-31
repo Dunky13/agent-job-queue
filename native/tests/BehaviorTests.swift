@@ -194,6 +194,8 @@ struct BehaviorTests {
         let sent: [(QueueAction, [String], Bool)] = [
             (.next(movable), ["next", "\(movable.id)", "--json"], false),
             (.last(movable), ["last", "\(movable.id)", "--json"], false),
+            (.move([movable, running], toFront: true), ["next", "\(movable.id)", "\(running.id)", "--json"], false),
+            (.move([movable], toFront: false), ["last", "\(movable.id)", "--json"], false),
             (.start(movable), ["start", "\(movable.id)", "--json"], true),
             (.cancel(movable), ["cancel", "\(movable.id)", "--json"], true),
             (.resume, ["resume", "--json"], false),
@@ -209,6 +211,12 @@ struct BehaviorTests {
         for kind in [QueueConfirmationKind.start, .cancel] {
             try check(kind.action(for: movable).confirmation == kind && kind.action(for: movable).name == kind.rawValue,
                       "\(kind.rawValue) confirmation builds the matching action")
+        }
+        for toFront in [true, false] {
+            try check(QueueAction.move([movable], toFront: toFront).isAllowed(in: original)
+                      && !QueueAction.move([movable, running], toFront: toFront).isAllowed(in: original)
+                      && !QueueAction.move([], toFront: toFront).isAllowed(in: original),
+                      "Moving several jobs needs at least one, all of them movable")
         }
         // Any command reaching this store fails and sets its error.
         let rejecting = QueueStore(statusLoader: { Data() }, command: { _ in throw ClientError.message("A command was sent") })

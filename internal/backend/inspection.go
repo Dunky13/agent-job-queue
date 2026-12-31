@@ -36,6 +36,22 @@ func DisplayText(value string, limit int) string {
 	}
 	return string(runes)
 }
+
+// commandLimit bounds one job's share of a status, which the shells read up to 2 MB of.
+const commandLimit = 4096
+
+// commandText is the command as a person would type it, cut with an ellipsis when it is very long.
+func commandText(argv []string) string {
+	words := make([]string, len(argv))
+	for i, word := range argv {
+		words[i] = shellQuote(word)
+	}
+	runes := []rune(strings.Join(words, " "))
+	if len(runes) > commandLimit {
+		runes = append(runes[:commandLimit-1], '…')
+	}
+	return string(runes)
+}
 func SafeSummary(argv []string) (string, string) {
 	executable := ""
 	if len(argv) > 0 {
@@ -462,7 +478,7 @@ func StatusData(g *Gate) (wire.Snapshot, error) {
 		if err != nil {
 			return wire.Snapshot{}, err
 		}
-		job := wire.Job{ID: id, State: state, Priority: priority, SubmittedAt: nullableText(task["created_at"]), StartedAt: nullableText(details["start"]), FinishedAt: nullableText(details["end"]), LogPath: g.LogPathFromTask(id, task), CanReorder: name == "Queued" || ownedWaiting, CanStart: name == "Queued" || ownedWaiting, CanCancel: name == "Queued" || name == "Stashed" || name == "Running" || name == "Paused", Phase: phase, Project: text(description["project"]), Branch: text(description["branch"]), Directory: text(description["directory"]), Title: text(description["title"]), Executable: text(description["executable"]), Lane: taskLane(task), Kind: "command"}
+		job := wire.Job{ID: id, State: state, Priority: priority, SubmittedAt: nullableText(task["created_at"]), StartedAt: nullableText(details["start"]), FinishedAt: nullableText(details["end"]), LogPath: g.LogPathFromTask(id, task), CanReorder: name == "Queued" || ownedWaiting, CanStart: name == "Queued" || ownedWaiting, CanCancel: name == "Queued" || name == "Stashed" || name == "Running" || name == "Paused", Phase: phase, Project: text(description["project"]), Branch: text(description["branch"]), Directory: text(description["directory"]), Title: text(description["title"]), Executable: text(description["executable"]), Command: text(task["command_line"]), Lane: taskLane(task), Kind: "command"}
 		if name == "Done" {
 			code, err := ResultCode(details["result"])
 			if err != nil {
@@ -786,6 +802,13 @@ func Reorder(g *Gate, id int, action string, priority int) (int, error) {
 		return 0, errors.New("Invalid acknowledged priority")
 	}
 	return n, nil
+}
+
+// ReorderAll moves several waiting jobs or leases to the front (next) or end
+// (last) of their lanes in one daemon operation, keeping their relative order.
+func ReorderAll(g *Gate, ids []int, action string) error {
+	_, e := g.QueueControl(action, Object{"ids": ids})
+	return e
 }
 
 // Move places a waiting job or lease directly before or after another waiting

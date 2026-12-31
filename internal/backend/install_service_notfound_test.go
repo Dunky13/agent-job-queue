@@ -284,7 +284,7 @@ func TestManagedRemovalRefusesLoginItemItCannotVerify(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "cannot be verified") {
 			t.Fatal("removal passed on no evidence about the login item", err)
 		}
-		if !strings.Contains(err.Error(), "agent-heavy install --app-bundle "+installQuote(i.app)) {
+		if !strings.Contains(err.Error(), "agent-heavy install --app-bundle "+shellQuote(i.app)) {
 			t.Fatal("refusal gave no way forward", err)
 		}
 		managedRequireNoServiceMutation(t, m.calls)

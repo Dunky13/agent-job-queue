@@ -34,6 +34,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [Fixture adapter handoff](fixture-adapter.md)
 - [Go migration and embedded queue handoff](go-migration.md)
 - [Handover flake: TestRealDaemonLiveHandoverRetainsWorkerCallerAndQueuedJobs](handover-flake.md)
+- [Resource controller stalled on a full learning registry](history-family-indexes.md)
 - [Homebrew managed-app upgrade repair](homebrew-managed-upgrades.md)
 - [Homepage redesign handoff](homepage-timeline.md)
 - [HTTPS admission flake handoff](https-admission-flake.md)
