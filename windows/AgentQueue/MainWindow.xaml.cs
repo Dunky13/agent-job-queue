@@ -30,6 +30,8 @@ public sealed partial class MainWindow : Window
         this.login = login;
         assist = new AssistSession(monitor.Backend.Assist);
         InitializeComponent();
+        // The window's own close button is "Close" to a screen reader; the hint's is named for what it dismisses.
+        Ui.NameParts(OverflowHint, ("CloseButton", NoticeWords.DismissOverflowHint));
 #if TEST_HOOKS
         // The launch check captures the window: it appears without the show animation (the normal build keeps it).
         if (options.SmokeReport is not null)
@@ -169,6 +171,8 @@ public sealed partial class MainWindow : Window
 
     internal int RenderedJobRows() => queuePage?.RenderedRows ?? 0;
 
+    internal int TrimmedRowTexts() => queuePage?.TrimmedRowTexts ?? 0;
+
     internal bool DetailReady => queuePage?.DetailReady ?? true;
 
     internal bool ErrorBarOpen() => queuePage?.ShowsError ?? false;
@@ -244,7 +248,7 @@ public sealed partial class MainWindow : Window
 
     internal (bool Swapped, bool Promoted, bool Removed, bool Restored, string RowNames, bool FocusKeptOnSwap, bool FocusKeptOnPromote)? ProveReorder() => queuePage?.ProveReorder();
 
-    internal Task<(bool Acquired, bool NoticeShown, bool FocusKept)>? ProveChangeAsync() => queuePage?.ProveChangeAsync();
+    internal Task<(bool Acquired, bool NoticeShown, bool FocusKept, bool CloseNamed, bool NoticeExpires, bool ErrorAnnounced, bool LayoutStable)>? ProveChangeAsync() => queuePage?.ProveChangeAsync();
 
     // The same two steps closing the window and the tray's Open take.
     internal (bool StoppedWhenHidden, bool RunningWhenShown)? ProveHiddenTimer() => queuePage?.ProveHiddenTimer(
@@ -266,6 +270,8 @@ public sealed partial class MainWindow : Window
     }
 
     internal bool OverflowHintVisible => OverflowHint.IsOpen;
+
+    internal string? OverflowHintCloseName => Ui.PartName(OverflowHint, "CloseButton");
 
     /// <summary>Open popups, which include an open <see cref="ContentDialog"/>; the launch check uses it to see the confirmation.</summary>
     internal int OpenPopups() => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(Content.XamlRoot).Count;

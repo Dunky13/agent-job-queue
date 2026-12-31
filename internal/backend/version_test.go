@@ -33,3 +33,23 @@ func TestVersionCLIRejectsRemovedUpdatesCommand(t *testing.T) {
 		t.Fatalf("version accepted an unknown argument: %d", code)
 	}
 }
+
+func TestLinkedBuildReportIsTheVersionReportShape(t *testing.T) {
+	for _, test := range []struct {
+		version string
+		build   int
+		display string
+		tracked bool
+	}{
+		{"", 0, "Agent Queue (untracked build)", false},
+		{"", 7, "Agent Queue (build 7)", true},
+		{"0.1.0", 7, "0.1.0 (build 7)", true},
+		{"0.1.0", 0, "0.1.0 (untracked build)", false},
+		{"not a version", 7, "Agent Queue (build 7)", true},
+	} {
+		got := linkedBuildReport(test.version, test.build)
+		if got["displayVersion"] != test.display || got["tracked"] != test.tracked || got["commit"] != nil || (got["build"] == nil) == test.tracked {
+			t.Errorf("%q build %d: %v", test.version, test.build, got)
+		}
+	}
+}

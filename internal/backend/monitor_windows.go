@@ -61,10 +61,10 @@ func (b *windowsResourceBackend) HostCounters() (Object, error) {
 	case memory.Load >= warningMemoryLoad:
 		level = "warning"
 	}
-	// The page file holds what commit charge exceeds in physical memory.
-	swap := uint64(0)
-	if committed, resident := memory.TotalCommit-memory.AvailCommit, memory.TotalPhys-memory.AvailPhys; committed > resident {
-		swap = committed - resident
+	// The contract has no unknown swap figure (every shell and the brake read it), so a failed read fails the sample.
+	swap, err := winproc.PageFileInUse()
+	if err != nil {
+		return nil, fmt.Errorf("Page file use is unavailable")
 	}
 	// Kernel time includes idle time. Windows keeps no nice time.
 	system := times.Kernel - times.Idle
