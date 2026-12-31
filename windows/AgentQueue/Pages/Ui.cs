@@ -2,6 +2,7 @@ using AgentQueue.Core.Contract;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace AgentQueue.Pages;
 
@@ -11,6 +12,12 @@ internal static class Ui
     public static ResourceDictionary Resources => Application.Current.Resources;
 
     public static Style Style(string key) => (Style)Resources[key];
+
+    /// <summary>
+    /// The font of icon glyphs: WinUI's own symbol font, Segoe Fluent Icons with Segoe MDL2 Assets behind it, so Windows 10 draws
+    /// the glyphs too. No page names either font itself (a source check refuses it), and every code point is in both.
+    /// </summary>
+    public static FontFamily Symbols => (FontFamily)Resources["SymbolThemeFontFamily"];
 
     public static double Space(int step) => ((Thickness)Resources["AqSpace" + step]).Left;
 
@@ -41,7 +48,7 @@ internal static class Ui
     /// <summary>A caption-size tone style, for the status line under a title.</summary>
     public static Style ToneCaptionStyle(Tone tone) => Style($"AqTone{tone}CaptionText");
 
-    /// <summary>A button with a Segoe Fluent Icons glyph before its label; the label is also its accessible name.</summary>
+    /// <summary>A button with an icon glyph (see Symbols) before its label; the label is also its accessible name.</summary>
     public static Button IconButton(string glyph, string label)
     {
         var content = Row(Space(1));
@@ -85,5 +92,42 @@ internal static class Ui
     {
         AutomationProperties.SetName(element, name);
         return element;
+    }
+
+    /// <summary>
+    /// Names the buttons inside a control's template (<c>CloseButton</c> of an InfoBar, <c>UpSpinButton</c> and <c>DownSpinButton</c> of a
+    /// NumberBox), which WinUI names generically ("Close", "Increase"). The parts exist once the control is loaded, so the names are set then.
+    /// </summary>
+    public static T NameParts<T>(T owner, params (string Part, string Name)[] parts) where T : FrameworkElement
+    {
+        owner.Loaded += (_, _) => NamePartsNow(owner, parts);
+        return owner;
+    }
+
+    /// <summary>
+    /// Names the parts now. A collapsed control is loaded before it is ever measured, so its template does not exist yet at Loaded:
+    /// it is applied here, which runs the control's own naming first so that this one is the last.
+    /// </summary>
+    public static void NamePartsNow(FrameworkElement owner, params (string Part, string Name)[] parts)
+    {
+        _ = (owner as Control)?.ApplyTemplate();
+        foreach (var (part, name) in parts)
+        {
+            if (FindPart(owner, part) is { } found) AutomationProperties.SetName(found, name);
+        }
+    }
+
+    /// <summary>The accessible name of a template part, or null while the control has not been loaded.</summary>
+    public static string? PartName(DependencyObject owner, string part) => FindPart(owner, part) is { } found ? AutomationProperties.GetName(found) : null;
+
+    private static FrameworkElement? FindPart(DependencyObject root, string part)
+    {
+        for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is FrameworkElement { } element && element.Name == part) return element;
+            if (FindPart(child, part) is { } found) return found;
+        }
+        return null;
     }
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Dunky13/agent-job-queue/internal/winproc"
 	"github.com/Dunky13/agent-job-queue/internal/wintest"
 	"golang.org/x/sys/windows"
 )
@@ -35,6 +36,17 @@ func TestWindowsHostResourceSample(t *testing.T) {
 	disk, _ := metricUint(host["diskFreeBytes"])
 	if total == 0 || available == 0 || available > total || disk == 0 || metric(host["cpuCores"]) < 1 || host["memoryPressure"] == "" {
 		t.Fatalf("host sample %v", host)
+	}
+	// Swap is the page-file use the host sample reports, read again here (the units are the winproc test's). The page file
+	// moves a little between the two reads, so the bound is generous. The old commit-charge figure fails it only where
+	// commit charge exceeds physical use by more than the bound, which a runner need not do.
+	swap, _ := metricUint(host["swapUsedBytes"])
+	file, err := winproc.PageFileInUse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := max(swap, file) - min(swap, file); diff > 64<<20 {
+		t.Fatalf("swapUsedBytes %d is not the page file use %d", swap, file)
 	}
 }
 

@@ -201,7 +201,7 @@ func TestRealDaemonWorkerSurvivesBundleReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.daemon, f.lifeline = daemon, lifeline
-	fixtureUntil(t, 8*time.Second, func() bool { _, e := f.gate.Snapshot(); return e == nil })
+	untilSnapshot(t, f.gate, 8*time.Second, func(Object) bool { return true })
 	release := filepath.Join(f.root, "release")
 	client := f.launch(testShell, "-c", `echo started; while [ ! -f "$1" ]; do sleep .05; done; exit 17`, "fixture", release)
 	fixtureUntil(t, 8*time.Second, func() bool { return strings.Contains(client.out.String(), "started") })
@@ -253,7 +253,7 @@ func TestRealDaemonUpdateRestartReadoptsRunningJobs(t *testing.T) {
 	if err := os.WriteFile(gap, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("gapped") })
+	f.untilStarted(running, "gapped")
 
 	f.setBuild(391)
 	queueRestartFixture(t, f)

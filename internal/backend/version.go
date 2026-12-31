@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"unicode"
 
@@ -259,6 +260,24 @@ func installedIdentity(root, app string) (Object, error) {
 	return Object{"version": version, "build": nil, "bundleBuild": build, "commit": nil, "tracked": false, "displayVersion": fmt.Sprintf("%s (build %s, legacy installation)", version, build)}, nil
 }
 
+// linkedBuildReport is the version report where the app owns the install and there is no bundle or service metadata to read
+// (Windows, ADR 0015): the build linked into this binary, in the report's usual shape. The app and agent-heavy ship in one
+// payload under one build number, and `version --build` already answers from the same place.
+func linkedBuildReport(version string, build int) Object {
+	report := Object{"version": nil, "build": nil, "bundleBuild": nil, "commit": nil, "tracked": build >= 1}
+	label := "Agent Queue"
+	if metadataVersion.MatchString(version) {
+		report["version"], label = version, version
+	}
+	if build >= 1 {
+		report["build"], report["bundleBuild"] = build, strconv.Itoa(build)
+		report["displayVersion"] = fmt.Sprintf("%s (build %d)", label, build)
+	} else {
+		report["displayVersion"] = label + " (untracked build)"
+	}
+	return report
+}
+
 // VersionMain prints the installed version. The app delivers updates through Sparkle.
 func VersionMain(args []string) int {
 	// The build linked into this binary, never read from disk: what the binary on disk
@@ -275,7 +294,13 @@ func VersionMain(args []string) int {
 		}
 		jsonOutput = true
 	}
-	result, err := installedVersionReport("", "")
+	var result Object
+	var err error
+	if runtime.GOOS == "windows" {
+		result = linkedBuildReport(buildinfo.Version(), buildinfo.Number())
+	} else {
+		result, err = installedVersionReport("", "")
+	}
 	if errors.Is(err, os.ErrNotExist) && errors.Is(err, paths.ErrNoRecord) {
 		// Version runs without a record; the data directory is simply unknown. A record that exists but is unsafe or malformed is still an error.
 		result, err = Object{"version": nil, "build": nil, "bundleBuild": nil, "commit": nil, "tracked": false, "displayVersion": "Agent Queue is not set up yet: no paths record (run agent-heavy setup or open Agent Queue)"}, nil

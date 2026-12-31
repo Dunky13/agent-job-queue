@@ -6,7 +6,7 @@ namespace AgentQueue.Core.Shell;
 /// </summary>
 public sealed record AppDestination(string Id, string Title, string Subtitle, string Glyph, bool InSettings)
 {
-    // The glyph is a Segoe Fluent Icons code point, chosen to stand where the Mac uses an SF Symbol.
+    // The glyph is a code point both Segoe MDL2 Assets (Windows 10) and Segoe Fluent Icons (Windows 11) have, chosen to stand where the Mac uses an SF Symbol.
     public static IReadOnlyList<AppDestination> All { get; } =
     [
         new("queue", "Queue", "", "\uE8FD", false), // list.bullet.rectangle: BulletedList

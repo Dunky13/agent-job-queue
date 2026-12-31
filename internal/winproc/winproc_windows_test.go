@@ -1170,3 +1170,44 @@ func TestWindowsParentChainToTheWorkerRefusesStaleAndUnreadableParents(t *testin
 		}
 	}
 }
+
+// EnumPageFilesW counts pages, so the figure is pages times the page size, summed over every page file.
+func TestPageFileUseSumsPagesAsBytes(t *testing.T) {
+	pageFileLock.Lock()
+	defer pageFileLock.Unlock()
+	pageFilePages = 0
+	for _, inUse := range []uintptr{3, 4} {
+		if addPageFile(0, &enumPageFileInformation{TotalInUse: inUse}, 0) != 1 {
+			t.Fatal("the callback must ask for the next page file")
+		}
+	}
+	got, err := pageFileBytes(true, nil, pageFilePages)
+	if err != nil || got != 7*uint64(os.Getpagesize()) {
+		t.Fatalf("seven pages are %d bytes, %v", got, err)
+	}
+}
+
+// No page file is no use, not a failure of the host sample; a real error is not hidden as none.
+func TestNoPageFileReadsAsNoneAndARealErrorIsReturned(t *testing.T) {
+	if got, err := pageFileBytes(false, syscall.Errno(0), 0); err != nil || got != 0 {
+		t.Fatalf("a FALSE with no error read as %d, %v", got, err)
+	}
+	if _, err := pageFileBytes(false, windows.ERROR_ACCESS_DENIED, 0); !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		t.Fatalf("a real error was %v", err)
+	}
+}
+
+// The live figure is real page-file use: within the commit limit, which is physical memory plus the page files.
+func TestPageFileInUseIsWithinTheCommitLimit(t *testing.T) {
+	used, err := PageFileInUse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory, err := HostMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used > memory.TotalCommit {
+		t.Fatalf("page file use %d exceeds the commit limit %d", used, memory.TotalCommit)
+	}
+}

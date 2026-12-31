@@ -291,7 +291,7 @@ func startSleeper(t *testing.T) *exec.Cmd {
 func TestRealDaemonDrainCancelQueuedAndRunning(t *testing.T) {
 	f := daemonAcceptance(t)
 	running := f.launch(testShell, "-c", "trap 'exit 130' INT HUP; echo started > started; sleep 60 & wait")
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("started") })
+	f.untilStarted(running, "started")
 	queued := f.launch(testShell, "-c", "echo forbidden > queued-ran")
 	f.waitJobs(2)
 	f.cli("drain", "--cancel-queued").wait(t, 0)
@@ -543,7 +543,7 @@ func TestWaitCleanupInADrainGap(t *testing.T) {
 func TestRealDaemonDrainWaitSaysWhenTheQueueIsPaused(t *testing.T) {
 	f := daemonAcceptance(t)
 	job := f.launch(testShell, "-c", "echo started > started; while [ ! -f release ]; do sleep .05; done")
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("started") })
+	f.untilStarted(job, "started")
 	f.cli("pause").wait(t, 0)
 	waiter := f.cli("drain", "--wait")
 	waiter.stderrHas(t, "the queue is paused, so queued lane jobs and jobs with no caller attached will not start until agent-heavy resume or agent-heavy undrain")
@@ -636,7 +636,7 @@ func TestDrainCancelsQueuedWorkInOneDaemonPassBeforeRunningWork(t *testing.T) {
 func TestRealDaemonDrainCancelQueuedAndRunningTogether(t *testing.T) {
 	f := daemonAcceptance(t)
 	running := f.launch(testShell, "-c", "trap 'exit 130' INT HUP; echo started > started; sleep 60 & wait")
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("started") })
+	f.untilStarted(running, "started")
 	first := f.launch(testShell, "-c", "echo forbidden > queued-ran-1")
 	second := f.launch(testShell, "-c", "echo forbidden > queued-ran-2")
 	f.waitJobs(3)
@@ -1412,7 +1412,7 @@ func (f *daemonFixture) stopDaemon() {
 func TestRealDaemonDrainKeepsCallerAttachedAcrossDaemonRestart(t *testing.T) {
 	f := daemonAcceptance(t)
 	client := f.launch(testShell, "-c", `printf x >> "$1"; while [ ! -f "$2" ]; do sleep .05; done; exit 23`, "fixture", filepath.Join(f.root, "attempts"), filepath.Join(f.root, "release"))
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("attempts") })
+	f.untilStarted(client, "attempts")
 	id := f.taskIDs()[0]
 	f.cli("drain").wait(t, 0)
 	f.stopDaemon()
@@ -1696,7 +1696,7 @@ HOME="$2" "$1" run -- /usr/bin/true > nested.out 2>&1; echo $? > nested.code; ex
 	t.Cleanup(func() { _ = writer.Close() })
 	client := f.cliWithStdin(reader, "run", "--on-drain", "direct", "--", testShell, "-c", script, "fixture", executable, f.root)
 	_ = reader.Close()
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("ready") })
+	f.untilStarted(client, "ready")
 	if _, err = writer.WriteString("data\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -1741,7 +1741,7 @@ func TestRealDaemonDrainQueuedCallersSurviveAPausedRestart(t *testing.T) {
 	f.writePlugin("lanes", `{"schemaVersion":1,"name":"lanes","lanes":[{"name":"qa","concurrency":1}]}`)
 	f.reloadPlugins()
 	first := f.launch(testShell, "-c", `printf x >> first-runs; while [ ! -f release ]; do sleep .05; done`)
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("first-runs") })
+	f.untilStarted(first, "first-runs")
 	second := f.launch(testShell, "-c", "printf y >> second-runs; exit 7")
 	f.waitJobs(2)
 	lane := f.launchLane("qa", testShell, "-c", "printf z >> lane-runs; exit 9")
