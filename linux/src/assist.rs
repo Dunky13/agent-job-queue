@@ -39,8 +39,9 @@ pub mod copy {
     pub const INVALID: &str = "The answer is not valid suggestions, so nothing can be applied.";
     pub const RECORDED: &str = "A recorded status cannot change the queue.";
     pub const STOPPED: &str = "Ask agent stopped unexpectedly.";
-    /// Linux only: a change Go answered in words this app does not understand may still have been applied.
-    pub const UNCONFIRMED: &str = "Could not confirm the change. Reload Learning to check whether it was applied before retrying.";
+    /// Linux only: Go accepted the change but answered in words this app could not read.
+    pub const APPLIED_UNREAD: &str =
+        "Applied. Go's answer was not understood, so open Learning to see it.";
 
     /// Linux only. The Mac's sheet has no picture-in-words for the raw answer or the list of reasons, and a sheet needs a name.
     pub const RAW: &str = "The start of the answer";
@@ -534,6 +535,8 @@ pub enum Reply {
 pub struct Applied {
     pub outcome: Result<(), String>,
     pub revision: i64,
+    /// Go accepted the change, but its answer was not one this app could read: it is applied, and Learning shows it.
+    pub unread: bool,
 }
 
 /// Where Ask agent gets its answers: Go and the harness, or a recording for the captures and the tests.
@@ -599,24 +602,22 @@ impl Backend {
             return Applied {
                 outcome: Err(copy::RECORDED.into()),
                 revision,
+                unread: false,
             };
         };
-        let mut revision = revision;
+        let (mut revision, mut unread) = (revision, false);
         for command in commands {
             match client.run(command) {
                 Ok(response) => {
-                    // A learning change answers with the group after it, which the Learning page reads strictly: an answer that is not
-                    // understood is not taken for success, because the change may have been applied.
+                    // Go exited 0, so the change is applied. A learning change answers with the group after it; the one thing read
+                    // from the answer is the revision that proves the outcome, strictly. An answer without it is still an applied
+                    // change: it only withholds the revision step (so a later suggestion is refused as stale, which is right) and says
+                    // to look at Learning.
                     if command.arguments.first().is_some_and(|a| a == "profiles") {
-                        match crate::learning::parse_detail(&response) {
-                            Ok(next) if next.revision == revision + 1 => revision = next.revision,
-                            Ok(_) => {}
-                            Err(error) => {
-                                return Applied {
-                                    outcome: Err(format!("{} {error}", copy::UNCONFIRMED)),
-                                    revision,
-                                };
-                            }
+                        match crate::learning::outcome_revision(&response) {
+                            Some(next) if next == revision + 1 => revision = next,
+                            Some(_) => {}
+                            None => unread = true,
                         }
                     }
                 }
@@ -624,6 +625,7 @@ impl Backend {
                     return Applied {
                         outcome: Err(error.to_string()),
                         revision,
+                        unread,
                     };
                 }
             }
@@ -631,6 +633,7 @@ impl Backend {
         Applied {
             outcome: Ok(()),
             revision,
+            unread,
         }
     }
 }
@@ -663,6 +666,7 @@ pub enum Phase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Applied,
+    AppliedUnread,
     Failed(String),
 }
 
@@ -798,7 +802,10 @@ impl Session {
     }
 
     pub fn applied(&self, index: usize) -> bool {
-        self.outcomes.get(&index) == Some(&Outcome::Applied)
+        matches!(
+            self.outcomes.get(&index),
+            Some(Outcome::Applied | Outcome::AppliedUnread)
+        )
     }
 
     /// The commands one click on Apply runs, or `None` when it cannot start (busy, already applied, or the suggestion maps to
@@ -829,6 +836,7 @@ impl Session {
         self.outcomes.insert(
             index,
             match applied.outcome {
+                Ok(()) if applied.unread => Outcome::AppliedUnread,
                 Ok(()) => Outcome::Applied,
                 Err(why) => Outcome::Failed(why),
             },

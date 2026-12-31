@@ -141,6 +141,10 @@ pub mod copy {
     pub const MINIMUMS_NOTE: &str =
         "Minimums only raise the learned reservation. Leave a field blank for automatic.";
     pub const SAVE: &str = "Save Corrections";
+    /// Linux only: what a confirmed question says when the page cannot act on it yet; it never closes without saying why.
+    pub const BUSY: &str = "Agent Queue is still reading. Confirm again when it has finished.";
+    /// Linux only: a number typed with a separator and three digits after it could be a thousand or a fraction.
+    pub const AMBIGUOUS_NUMBER: &str = "‘{}’ could mean a thousand or a fraction. Write a thousand as {}, and the fraction with another digit, as {}.";
     pub const RESET_BUTTON: &str = "Reset Measurements…";
     pub const RESET_TITLE: &str = "Reset measured runs?";
     pub const RESET: &str = "Reset";
@@ -170,18 +174,17 @@ pub mod copy {
     pub const REMOVE_ITEM: &str = "Remove from Merge Selection";
     pub const MERGE_INTO_ITEM: &str = "Merge Selection into This Group…";
     pub const SPLIT_ITEM: &str = "Split into Its Own Group…";
-    pub const GROUP_NAME: &str = "Group name";
-    pub const AUTOMATIC_FIELD: &str = "Automatic";
     pub const RAM_UNIT: &str = "RAM unit";
     pub const CONFIRM_FAILED: &str = "Could not confirm the correction. {} Reload to check whether it was applied before retrying. Your edits are preserved.";
     pub const REFRESH_FAILED: &str = "The correction was saved, but the list could not refresh. {}";
-    pub const OTHER_WORKLOAD: &str =
-        "Controller returned a different workload. Reload before trying again.";
     /// Linux: what a recording says to a change, and the line under the list that says how a merge starts (the Mac's names
     /// Command-click and dragging).
     pub const RECORDED: &str = "A recorded status cannot change what is learned.";
     pub const MERGE_HINT: &str = "Add groups to the selection to merge them.";
 
+    /// What the Mac says when Go answers for another group than the one asked for.
+    pub const OTHER_WORKLOAD: &str =
+        "Controller returned a different workload. Reload before trying again.";
     /// What a failed read says before Go's own words.
     pub const LOAD_FAILED: &str = "Could not load learned workloads. {}";
     pub const GROUP_FAILED: &str = "Could not load this workload. {}";
@@ -553,6 +556,16 @@ pub fn parse_catalog(bytes: &[u8]) -> Result<Catalog, ClientError> {
     Ok(catalog)
 }
 
+/// The revision a change's answer proves it reached, read strictly and nothing else of the answer: Ask agent needs no more, and
+/// a change Go accepted must not be reported as failed for a field it does not use. `None` when the answer has no integer revision.
+pub fn outcome_revision(bytes: &[u8]) -> Option<i64> {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()?
+        .get("revision")?
+        .as_i64()
+        .filter(|revision| *revision >= 0)
+}
+
 /// Reads one group as Go publishes it.
 pub fn parse_detail(bytes: &[u8]) -> Result<Detail, ClientError> {
     let detail: Detail =
@@ -681,7 +694,7 @@ impl Backend {
                 if detail.profile.id == id {
                     Ok(detail)
                 } else {
-                    Err(contract("Go answered for another group."))
+                    Err(contract(copy::OTHER_WORKLOAD))
                 }
             }
             Self::Recorded { detail, .. } => parse_detail(detail),
@@ -745,14 +758,22 @@ pub fn grouped(count: i64) -> String {
     out
 }
 
-/// "1 run", "3 runs" (the Mac's `learningPlural`); `plural` is the word for more than one when it takes more than an s.
-pub fn plural(count: i64, word: &str, plural: Option<&str>) -> String {
-    let many = plural.map_or_else(|| format!("{word}s"), str::to_string);
+/// "1 run", "3 runs" (the Mac's `learningPlural`).
+pub fn plural(count: i64, word: &str) -> String {
     format!(
-        "{} {}",
+        "{} {word}{}",
         grouped(count),
-        if count == 1 { word } else { &many }
+        if count == 1 { "" } else { "s" }
     )
+}
+
+/// A decimal number as text with the English thousands separator in its whole part: "1000.5" is "1,000.5".
+fn group_decimal(text: &str) -> String {
+    let (whole, rest) = text.find('.').map_or((text, ""), |i| text.split_at(i));
+    let whole = whole
+        .parse::<i64>()
+        .map_or_else(|_| whole.to_string(), grouped);
+    format!("{whole}{rest}")
 }
 
 /// The abbreviated date and the shortened time, "Dec 20, 2026 at 3:04 PM" (the Mac's `learningDate`), in the platform's style.
@@ -772,7 +793,7 @@ fn stamp(timestamp: f64, with_time: bool, style: words::Style) -> String {
 pub fn group_line(profile: &Profile, style: words::Style) -> String {
     let mut line = format!(
         "{} · {} incomplete · peak {} · {}",
-        plural(profile.success_count, "run", None),
+        plural(profile.success_count, "run"),
         profile.incomplete_count,
         words::gibibytes(profile.peak_memory_bytes as f64),
         words::cores(profile.peak_cpu_cores)
@@ -809,7 +830,7 @@ pub fn estimate_basis(confidence: Confidence, family_samples: Option<i64>) -> St
     let runs = family_samples.map_or_else(String::new, |samples| {
         format!(
             ", from {} on this Mac in the last 30 days",
-            plural(samples, "successful run", None)
+            plural(samples, "successful run")
         )
     });
     words::platform(&format!(
@@ -842,8 +863,7 @@ pub fn finding_word(finding: &Significance) -> &'static str {
 
 /// A factor with at most one decimal, ties to even as the Mac's `.number.precision(.fractionLength(0...1))`: "8", "1.5".
 fn factor(value: f64) -> String {
-    let rounded = (value * 10.0).round_ties_even() / 10.0;
-    rounded.to_string()
+    group_decimal(&((value * 10.0).round_ties_even() / 10.0).to_string())
 }
 
 /// One sentence on what a parameter does to the cost (the Mac's `learningFinding`).
@@ -891,7 +911,7 @@ pub fn memory_floor(bytes: i64) -> String {
     }
     if bytes < 1_073_741_824 {
         let mebibytes = (bytes as f64 / MIB as f64 * 100.0).round() / 100.0;
-        return format!("{mebibytes} MiB");
+        return format!("{} MiB", group_decimal(&mebibytes.to_string()));
     }
     words::gibibytes(bytes as f64)
 }
@@ -954,10 +974,21 @@ pub fn run_lines(detail: &Detail, run: &Run, style: words::Style) -> (String, St
 pub fn member_line(member: &Member) -> String {
     format!(
         "{} · peak {} · {}",
-        plural(member.measurements.success_count, "run", None),
+        plural(member.measurements.success_count, "run"),
         words::gibibytes(member.measurements.peak_memory_bytes as f64),
         words::cores(member.measurements.peak_cpu_cores)
     )
+}
+
+/// A search as Go reads it: Go normalises to NFC and echoes that, so the page asks for it and compares like with like (the Mac's
+/// string comparison is canonical).
+pub fn search_text(text: &str) -> String {
+    gtk::glib::normalize(text.trim(), gtk::glib::NormalizeMode::DefaultCompose).to_string()
+}
+
+/// A workload count of a group, "4 workloads" (the Workloads heading's trailing words).
+pub fn workloads_count(detail: &Detail) -> String {
+    plural(detail.member_page.total.max(0), "workload")
 }
 
 /// Whether a search the person typed is one Go would take: its bound and no control characters (the Mac checks the member

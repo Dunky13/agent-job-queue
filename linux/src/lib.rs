@@ -21,6 +21,7 @@ pub mod learning_change;
 pub mod learning_page;
 pub mod model;
 pub mod notify;
+pub mod overlay;
 pub mod pages;
 pub mod permissions;
 pub mod phone;

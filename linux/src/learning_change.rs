@@ -118,9 +118,9 @@ impl Selection {
         let parts: Vec<String> = [(groups, "group"), (workloads, "workload")]
             .into_iter()
             .filter(|(count, _)| *count > 0)
-            .map(|(count, word)| crate::learning::plural(count, word, None))
+            .map(|(count, word)| crate::learning::plural(count, word))
             .collect();
-        format!("To merge: {}", parts.join(" and "))
+        format!("{}{}", crate::learning::copy::TO_MERGE, parts.join(" and "))
     }
 }
 
@@ -257,7 +257,7 @@ impl Unit {
         }
     }
 
-    fn bytes(self) -> f64 {
+    pub fn bytes(self) -> f64 {
         match self {
             Unit::Gib => 1_073_741_824.0,
             Unit::Mib => 1_048_576.0,
@@ -299,20 +299,55 @@ pub fn draft_of(detail: &Detail, unit: Unit) -> (String, String, String) {
     )
 }
 
-/// A number typed in a field: nothing is automatic, and a decimal comma is a point (the Mac follows the locale's separator).
-fn parse_number(text: &str, invalid: &str) -> Result<Option<f64>, String> {
+/// Why a number typed in a field was not taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// Not a positive number: Go's own sentence for the field says so.
+    Invalid,
+    /// "1,024" or "1.024" could be a thousand or a fraction: nothing is guessed, and the text says how to write each.
+    Ambiguous(String),
+}
+
+/// A number typed in a field: blank is automatic. Only digits and one decimal sign, a point or a comma, are taken (no sign,
+/// exponent, space or other script's digits). A sign followed by exactly three digits after a whole part that is not zero can
+/// mean a thousand as well as a fraction, so it is refused rather than guessed ("0,125" and "1,5" are fractions).
+pub fn parse_number(text: &str) -> Result<Option<f64>, Refusal> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
-    let normalized = if trimmed.matches(',').count() == 1 && !trimmed.contains('.') {
-        trimmed.replace(',', ".")
-    } else {
-        trimmed.to_string()
-    };
-    match normalized.parse::<f64>() {
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+        || trimmed.chars().filter(|c| matches!(c, '.' | ',')).count() > 1
+        || !trimmed.chars().any(|c| c.is_ascii_digit())
+    {
+        return Err(Refusal::Invalid);
+    }
+    if let Some((whole, fraction)) = trimmed.split_once(['.', ','])
+        && fraction.len() == 3
+        && !whole.trim_start_matches('0').is_empty()
+    {
+        return Err(Refusal::Ambiguous(trimmed.to_string()));
+    }
+    match trimmed.replace(',', ".").parse::<f64>() {
         Ok(value) if value.is_finite() && value > 0.0 => Ok(Some(value)),
-        _ => Err(invalid.to_string()),
+        _ => Err(Refusal::Invalid),
+    }
+}
+
+/// What a refused number says: Go's sentence for the field, or the words for a number that could be read two ways.
+fn refused(why: Refusal, invalid: &str) -> String {
+    match why {
+        Refusal::Invalid => invalid.to_string(),
+        Refusal::Ambiguous(text) => {
+            let thousand: String = text.chars().filter(char::is_ascii_digit).collect();
+            let fraction = format!("{}0", text.replace(',', "."));
+            crate::learning::copy::AMBIGUOUS_NUMBER
+                .replacen("{}", &text, 1)
+                .replacen("{}", &thousand, 1)
+                .replacen("{}", &fraction, 1)
+        }
     }
 }
 
@@ -327,8 +362,9 @@ pub fn edit(detail: &Detail, draft: &Draft) -> Result<Change, String> {
     {
         return Err(rules.label_invalid.clone());
     }
-    let memory = parse_number(draft.memory, &rules.memory_number_invalid)?;
-    let cpu = parse_number(draft.cpu, &rules.cpu_number_invalid)?;
+    let memory =
+        parse_number(draft.memory).map_err(|why| refused(why, &rules.memory_number_invalid))?;
+    let cpu = parse_number(draft.cpu).map_err(|why| refused(why, &rules.cpu_number_invalid))?;
     let memory_bytes = memory.map(|value| value * draft.unit.bytes());
     if let Some(bytes) = memory_bytes
         && (bytes < 1.0 || bytes > rules.max_memory_bytes as f64)

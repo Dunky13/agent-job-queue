@@ -2,8 +2,11 @@
 //! minimums, and the pins of its parameters (the Mac's `LearningSelectionBar`, `LearningConfirmSheet` and the corrections and
 //! parameters of `LearningDetailView`). Each change goes through the operation Go already has, with the revision of the answer it
 //! was made on: a change made elsewhere since is refused by Go and shown in Go's words, never overwritten, and the person's edits
-//! stay in their fields. A merge, a split and a reset ask first; the keyboard reaches every one of them by a button or the
-//! row's menu, where the Mac also offers dragging.
+//! stay in their fields. A merge, a split and a reset ask first; the keyboard reaches every one of them by a button or the row's
+//! menu, where the Mac also offers dragging.
+//!
+//! What a refusal says stays until the person acts (opens a group, reads it again, closes it) or a later change is applied: no
+//! read clears it. While a change runs, the reads that would replace the page are not available and their controls are off.
 
 use super::*;
 use crate::learning::{Member, Pin, Rules};
@@ -18,10 +21,11 @@ pub(super) struct Changes {
     pub merge: gtk::Button,
     /// The line under the list that says how a merge starts.
     pub hint: gtk::Label,
-    /// What was applied, beside the list and in the group, where only one of them shows (see `place_notices`).
+    /// What a change said, beside the list and in the group, where only one of them shows (see `place_notices`).
     pub ok: Notice,
-    pub group_error: Notice,
+    pub change_error: Notice,
     pub group_ok: Notice,
+    pub group_change_error: Notice,
     /// "Back to <group>", after a workload was split out of it.
     pub back: gtk::Button,
     pub corrections: adw::PreferencesGroup,
@@ -33,11 +37,12 @@ pub(super) struct Changes {
     pub working: gtk::Spinner,
     pub footer: gtk::Box,
     pub reset: gtk::Button,
-    pub reload: gtk::Button,
     pub confirming: RefCell<Option<adw::AlertDialog>>,
     pub unit_now: Cell<Unit>,
-    /// What the controls were last given, so a note about unsaved edits can compare the fields with it.
-    pub popups: RefCell<Vec<gtk::PopoverMenu>>,
+    /// The menu that is open, dropped when it closes.
+    pub popup: RefCell<Option<gtk::PopoverMenu>>,
+    /// Each workload's add button, so the selection can mark them without drawing the group again.
+    pub member_toggles: RefCell<Vec<(String, gtk::ToggleButton)>>,
 }
 
 fn flat(label: &str) -> gtk::Button {
@@ -62,6 +67,10 @@ impl Changes {
             .css_classes(["suggested-action"])
             .tooltip_text("Choose the group to keep and merge the rest of the selection into it")
             .build();
+        named(&clear, copy::CLEAR);
+        named(&merge, copy::MERGE_BUTTON);
+        clear.set_widget_name("bar-clear");
+        merge.set_widget_name("bar-merge");
         let bar = gtk::Box::builder()
             .spacing(8)
             .visible(false)
@@ -86,38 +95,49 @@ impl Changes {
         hint.set_label(copy::MERGE_HINT);
         hint.set_margin_top(8);
         hint.set_xalign(0.0);
-        let ok = Notice::with_icon("object-select-symbolic", Tone::Positive, None)
-            .announcing(gtk::AccessibleAnnouncementPriority::Medium);
-        ok.root.set_margin_start(12);
-        ok.root.set_margin_end(12);
-        ok.root.set_margin_bottom(8);
-        let group_error = Notice::new(Tone::Critical, None);
-        let group_ok = Notice::with_icon("object-select-symbolic", Tone::Positive, None)
-            .announcing(gtk::AccessibleAnnouncementPriority::Medium);
+        let ok = |side: &Notice| {
+            side.root.set_margin_start(12);
+            side.root.set_margin_end(12);
+            side.root.set_margin_bottom(8);
+        };
+        let done = || {
+            Notice::with_icon("object-select-symbolic", Tone::Positive, None)
+                .announcing(gtk::AccessibleAnnouncementPriority::Medium)
+        };
+        let (ok_list, change_error) = (done(), Notice::new(Tone::Critical, None));
+        ok(&ok_list);
+        ok(&change_error);
+        let (group_ok, group_change_error) = (done(), Notice::new(Tone::Critical, None));
+        for notice in [&group_ok, &group_change_error] {
+            notice.root.add_css_class("aq-pane-notice");
+        }
         let back = gtk::Button::builder()
             .css_classes(["link", "aq-link", "caption"])
             .halign(gtk::Align::Start)
+            .margin_start(18)
             .visible(false)
             .build();
         let name = adw::EntryRow::builder().title(copy::NAME).build();
         let memory = adw::EntryRow::builder().title(copy::MINIMUM_RAM).build();
         let cpu = adw::EntryRow::builder().title(copy::MINIMUM_CPU).build();
+        for (row, field, words) in [
+            (&name, "field-name", copy::NAME),
+            (&memory, "field-memory", copy::MINIMUM_RAM),
+            (&cpu, "field-cpu", copy::MINIMUM_CPU),
+        ] {
+            row.set_widget_name(field);
+            named(row, words);
+        }
         let unit = gtk::DropDown::from_strings(&["GiB", "MiB"]);
         unit.set_valign(gtk::Align::Center);
         named(&unit, copy::RAM_UNIT);
         unit.set_tooltip_text(Some(copy::RAM_UNIT));
+        unit.set_widget_name("field-unit");
         memory.add_suffix(&unit);
         let cores = label(&["caption", secondary().as_str()]);
         cores.set_label("cores");
         cores.set_valign(gtk::Align::Center);
         cpu.add_suffix(&cores);
-        for (widget, words) in [
-            (name.upcast_ref::<gtk::Accessible>(), copy::NAME),
-            (memory.upcast_ref(), copy::MINIMUM_RAM),
-            (cpu.upcast_ref(), copy::MINIMUM_CPU),
-        ] {
-            named(widget, words);
-        }
         let corrections = adw::PreferencesGroup::builder()
             .title(copy::CORRECTIONS)
             .build();
@@ -127,6 +147,7 @@ impl Changes {
         }
         let save = gtk::Button::builder().label(copy::SAVE).build();
         named(&save, copy::SAVE);
+        save.set_widget_name("save");
         let working = gtk::Spinner::new();
         working.set_visible(false);
         named(&working, "Applying the change…");
@@ -134,40 +155,25 @@ impl Changes {
         save_row.append(&save);
         save_row.append(&working);
         corrections.add(&save_row);
-        let reset_words = copy::RESET_BUTTON;
         let reset = gtk::Button::builder()
             .label(copy::RESET_BUTTON)
             .css_classes(["destructive-action"])
             .halign(gtk::Align::Start)
             .build();
-        let reload = gtk::Button::builder()
-            .child(
-                &adw::ButtonContent::builder()
-                    .icon_name("view-refresh-symbolic")
-                    .label(copy::RELOAD)
-                    .build(),
-            )
-            .css_classes(["flat"])
-            .tooltip_text(copy::RELOAD_HELP)
-            .halign(gtk::Align::End)
-            .hexpand(true)
-            .build();
-        named(&reload, copy::RELOAD);
-        named(&reset, reset_words);
-        named(&clear, copy::CLEAR);
-        named(&merge, copy::MERGE_BUTTON);
+        named(&reset, copy::RESET_BUTTON);
+        reset.set_widget_name("reset");
         let footer = gtk::Box::builder().spacing(8).build();
         footer.append(&reset);
-        footer.append(&reload);
         Self {
             bar,
             bar_text,
             clear,
             merge,
             hint,
-            ok,
-            group_error,
+            ok: ok_list,
+            change_error,
             group_ok,
+            group_change_error,
             back,
             corrections,
             name,
@@ -178,10 +184,10 @@ impl Changes {
             working,
             footer,
             reset,
-            reload,
             confirming: RefCell::default(),
             unit_now: Cell::new(Unit::Gib),
-            popups: RefCell::default(),
+            popup: RefCell::default(),
+            member_toggles: RefCell::default(),
         }
     }
 }
@@ -193,21 +199,43 @@ struct Entry {
     target: String,
 }
 
+/// What a merge says it will do, with the items it takes: the text the question shows and the text it changes to when another
+/// group is chosen to keep (one function, so the two cannot differ from what is sent).
+fn merge_text(reviewed: &Selection, kept: &Item) -> String {
+    let mut lines = vec![copy::MERGE_EFFECT.replace("{}", &kept.label), String::new()];
+    for item in reviewed.items() {
+        let note = if item.identity == kept.identity {
+            copy::KEPT
+        } else if reviewed.moves_with_its_group(item) {
+            copy::MOVES_WITH_GROUP
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "{}: {}{note}",
+            if item.is_group {
+                copy::GROUP
+            } else {
+                copy::WORKLOAD
+            },
+            item.label
+        ));
+    }
+    lines.join("\n")
+}
+
 impl LearningPage {
-    /// Whether a change can be made now: nothing is being read or changed and a group is on screen.
+    /// Whether a change can be made now: a group is on screen and nothing is reading or changing it. A read of the list does not
+    /// count: it never replaces the group (a group chosen meanwhile is read by its own request, which does), and turning the
+    /// buttons off for it would take keyboard focus from the one that has it.
     pub(super) fn can_save(&self) -> bool {
         let state = self.state.borrow();
-        !state.loading
-            && !state.mutating
-            && !state.members_loading
-            && !state.detail_loading
-            && state.detail.is_some()
+        !state.mutating && !state.members_loading && !state.detail_loading && state.detail.is_some()
     }
 
     fn can_merge(&self) -> bool {
         let state = self.state.borrow();
-        !state.loading
-            && !state.detail_loading
+        !state.detail_loading
             && !state.mutating
             && !state.members_loading
             && !state.merge.is_empty()
@@ -235,31 +263,29 @@ impl LearningPage {
             }
         };
         c.clear.connect_clicked(on(|page| {
-            if !page.state.borrow().mutating {
-                page.state.borrow_mut().merge.clear();
-                page.render_changes();
-                page.render_detail();
+            if page.state.borrow().mutating {
+                return;
+            }
+            // Focus goes to the first group that was picked, since the bar it was on is gone.
+            let first = page
+                .state
+                .borrow()
+                .merge
+                .items()
+                .first()
+                .map(|item| item.source_group.clone());
+            page.state.borrow_mut().merge.clear();
+            page.render_changes();
+            if let Some(id) = first {
+                page.focus_row(&id);
             }
         }));
         c.merge.connect_clicked(on(|page| page.ask_merge(None)));
         c.save.connect_clicked(on(Self::save));
         c.reset.connect_clicked(on(Self::ask_reset));
-        c.reload.connect_clicked(on(|page| {
-            // Read first: `select` borrows the state itself.
-            let (busy, id) = {
-                let state = page.state.borrow();
-                (state.mutating, state.selected.clone())
-            };
-            if let (false, Some(id)) = (busy, id) {
-                page.select(&id, false);
-            }
-        }));
         c.back.connect_clicked(on(|page| {
-            let (busy, from) = {
-                let state = page.state.borrow();
-                (state.mutating, state.ungrouped_from.clone())
-            };
-            if let (false, Some((id, _))) = (busy, from) {
+            let from = page.state.borrow().ungrouped_from.clone();
+            if let Some((id, _)) = from {
                 page.select(&id, false);
             }
         }));
@@ -273,27 +299,30 @@ impl LearningPage {
                 }
             });
         }
-        // A unit that changes rewrites the memory field in the new unit, as the Mac's picker does.
+        // A unit that changes rewrites the memory field in the new unit, as the Mac's picker does; a field that is not a number
+        // is left as it is.
         c.unit.connect_selected_notify({
             let weak = Rc::downgrade(self);
             move |drop| {
                 let Some(page) = weak.upgrade() else { return };
-                if page.syncing.get() {
-                    return;
-                }
                 let unit = Unit::ALL[drop.selected().min(1) as usize];
                 let before = page.changes.unit_now.replace(unit);
-                if before != unit {
-                    let typed = page.changes.memory.text();
-                    if let Ok(value) = typed.trim().replace(',', ".").parse::<f64>() {
-                        let bytes = value * unit_bytes(before);
-                        page.changes
-                            .memory
-                            .set_text(&change::number_text(bytes / unit_bytes(unit)));
-                    }
+                if before != unit
+                    && let Ok(Some(value)) =
+                        change::parse_number(page.changes.memory.text().as_str())
+                {
+                    page.changes
+                        .memory
+                        .set_text(&change::number_text(value * before.bytes() / unit.bytes()));
                 }
             }
         });
+    }
+
+    fn focus_row(&self, id: &str) {
+        if let Some((_, row)) = self.rows.borrow().iter().find(|(r, _)| r == id) {
+            row.grab_focus();
+        }
     }
 
     // ---- The selection -------------------------------------------------------------------------------------------
@@ -317,30 +346,28 @@ impl LearningPage {
         )
     }
 
+    /// Adds the item to the merge, or takes it out. A click that cannot be taken now (a read or a change is on its way, or Go's
+    /// sentence refuses the item) leaves the button as the selection says it is.
     pub(super) fn toggle(self: &Rc<Self>, item: &Item) {
-        {
+        let busy = {
             let state = self.state.borrow();
-            if state.loading || state.mutating {
-                return;
+            state.loading || state.mutating
+        };
+        if let (false, Some(rules)) = (busy, self.rules()) {
+            let result = self.state.borrow_mut().merge.toggle(item, &rules);
+            if let Err(sentence) = result {
+                self.refuse(sentence);
             }
         }
-        let Some(rules) = self.rules() else { return };
-        let result = self.state.borrow_mut().merge.toggle(item, &rules);
-        if let Err(sentence) = result {
-            let mut state = self.state.borrow_mut();
-            state.error = Some(sentence);
-            state.events += 1;
-            drop(state);
-            self.render_status();
-        }
         self.render_changes();
-        self.render_detail();
     }
 
-    /// Draws what depends on the selection and on what is on its way: the bar, the add buttons, the notices and the back link.
+    /// Draws everything that depends on the state of the page, in one place: the bar, the add buttons, the buttons that act on
+    /// the group, the controls of the list that a change turns off, the back link and the notices. It runs whenever any part of
+    /// the state changes, whatever order the answers arrive in.
     pub(super) fn render_changes(&self) {
         let c = &self.changes;
-        let (summary, empty, picked, mutating, back, ok, group_open) = {
+        let (summary, empty, picked, mutating, back) = {
             let state = self.state.borrow();
             (
                 state.merge.summary(),
@@ -351,35 +378,57 @@ impl LearningPage {
                     .ungrouped_from
                     .clone()
                     .filter(|(id, _)| state.detail.as_ref().is_some_and(|d| d.profile.id != *id)),
-                state.ok.clone(),
-                state.selected.is_some(),
             )
         };
-        let can = self.can_save();
-        c.save.set_sensitive(can);
-        c.reset.set_sensitive(can);
-        c.reload.set_sensitive(!mutating);
-        c.corrections.set_sensitive(!mutating);
+        let (can, can_merge) = (self.can_save(), self.can_merge());
         c.bar.set_visible(!empty);
         c.bar_text.set_label(&summary);
-        c.merge.set_sensitive(self.can_merge());
+        c.merge.set_sensitive(can_merge);
         c.clear.set_sensitive(!mutating);
+        c.save.set_sensitive(can);
+        c.reset.set_sensitive(can);
+        c.corrections.set_sensitive(!mutating);
         c.working.set_visible(mutating);
         c.working.set_spinning(mutating);
+        // The buttons that act on the group are on while a change can be made.
+        for widget in self.gated.borrow().iter() {
+            widget.set_sensitive(can);
+        }
+        // A change on its way turns off what would read over it, as the Mac's filter bar and pager are.
+        for widget in [
+            self.search.upcast_ref::<gtk::Widget>(),
+            self.significant.upcast_ref(),
+            self.drops[0].upcast_ref(),
+            self.drops[1].upcast_ref(),
+            self.drops[2].upcast_ref(),
+            self.reload.upcast_ref(),
+        ] {
+            widget.set_sensitive(!mutating);
+        }
+        if mutating {
+            self.previous.set_sensitive(false);
+            self.next.set_sensitive(false);
+        }
         for (id, toggle) in self.toggles.borrow().iter() {
             let on = picked.contains(&format!("group:{id}"));
             toggle.set_active(on);
             Self::mark_toggle(toggle, on);
         }
+        for (family, toggle) in c.member_toggles.borrow().iter() {
+            let on = picked.contains(&format!("workload:{family}"));
+            toggle.set_active(on);
+            Self::mark_toggle(toggle, on);
+        }
         match back {
             Some((_, label)) => {
-                c.back.set_label(&copy::BACK.replace("{}", &label));
-                named(&c.back, &copy::BACK.replace("{}", &label));
+                let words = copy::BACK.replace("{}", &label);
+                c.back.set_label(&words);
+                named(&c.back, &words);
                 c.back.set_visible(true);
             }
             None => c.back.set_visible(false),
         }
-        self.place_notices(ok.as_deref(), group_open);
+        self.place_notices();
     }
 
     pub(super) fn mark_toggle(toggle: &gtk::ToggleButton, on: bool) {
@@ -397,25 +446,50 @@ impl LearningPage {
         named(toggle, words);
     }
 
-    /// The error and the success sentence show where the person is looking: beside the list, or in the group when it covers the
-    /// list (a narrow window). Only the shown one announces, so a sentence is heard once.
-    fn place_notices(&self, ok: Option<&str>, group_open: bool) {
+    /// What a change said shows where the person is looking: beside the list, or in the group when a narrow window covers the
+    /// list. Only the shown one is told to a screen reader, so a sentence is heard once, and a success has its own count so two
+    /// in a row are both heard.
+    fn place_notices(&self) {
         let c = &self.changes;
-        let in_group = group_open && self.collapsed();
-        let (error, event) = {
+        let (error, ok, errors, oks, open) = {
             let state = self.state.borrow();
-            (state.error.clone(), state.events)
+            (
+                state.change_error.clone(),
+                state.ok.clone(),
+                state.change_events,
+                state.ok_events,
+                state.selected.is_some(),
+            )
         };
-        if in_group {
-            self.error.report(None, None, event);
-            c.ok.report(None, None, event);
-            c.group_error.report(error.as_deref(), None, event);
-            c.group_ok.report(ok, None, event);
+        let in_group = open && self.collapsed();
+        let (error_at, ok_at) = if in_group {
+            (&c.group_change_error, &c.group_ok)
         } else {
-            c.group_error.report(None, None, event);
-            c.group_ok.report(None, None, event);
-            self.error.report(error.as_deref(), None, event);
-            c.ok.report(ok, None, event);
+            (&c.change_error, &c.ok)
+        };
+        let (error_off, ok_off) = if in_group {
+            (&c.change_error, &c.ok)
+        } else {
+            (&c.group_change_error, &c.group_ok)
+        };
+        error_off.show(None);
+        ok_off.show(None);
+        error_at.show(error.as_deref());
+        ok_at.show(ok.as_deref());
+        if let Some(text) = error {
+            self.tell(&error_at.root, &text, 3, errors);
+        }
+        if let Some(text) = ok {
+            self.tell_ok(&ok_at.root, &text, oks);
+        }
+    }
+
+    /// A success is told at a lower urgency than a failure, and is not counted as one.
+    fn tell_ok(&self, on: &impl IsA<gtk::Widget>, text: &str, event: u64) {
+        if event > self.told[4].get() && on.is_mapped() {
+            self.told[4].set(event);
+            announce(on, text, gtk::AccessibleAnnouncementPriority::Medium);
+            self.successes.borrow_mut().push(text.to_string());
         }
     }
 
@@ -448,7 +522,7 @@ impl LearningPage {
         toggle
     }
 
-    /// A workload's add and split buttons, and its menu, which says the same as the buttons.
+    /// A workload's add and split buttons.
     pub(super) fn member_actions(self: &Rc<Self>, detail: &Detail, member: &Member) -> gtk::Box {
         let item = Self::member_item(detail, member);
         let picked = self.state.borrow().merge.contains(&item);
@@ -459,7 +533,10 @@ impl LearningPage {
             .build();
         Self::mark_toggle(&toggle, picked);
         toggle.set_widget_name(&format!("member-pick:{}", member.family));
-        toggle.set_sensitive(!self.busy());
+        self.changes
+            .member_toggles
+            .borrow_mut()
+            .push((member.family.clone(), toggle.clone()));
         let weak = Rc::downgrade(self);
         toggle.connect_clicked({
             let (weak, item) = (weak.clone(), item.clone());
@@ -483,7 +560,7 @@ impl LearningPage {
                 .build();
             named(&split, copy::SPLIT_OUT);
             split.set_widget_name(&format!("member-split:{}", member.family));
-            split.set_sensitive(!self.busy());
+            self.gated.borrow_mut().push(split.clone().upcast());
             let (weak, family, label) = (weak, member.family.clone(), member.label.clone());
             split.connect_clicked(move |_| {
                 if let Some(page) = weak.upgrade() {
@@ -520,7 +597,7 @@ impl LearningPage {
             named(&button, &format!("{text} {}", finding.feature));
             // Named by its place, so focus goes to the parameter's first button again after it changed from Pin to Unpin.
             button.set_widget_name(&format!("pin:{}:{index}", finding.feature));
-            button.set_sensitive(!self.busy());
+            self.gated.borrow_mut().push(button.clone().upcast());
             let (weak, feature, pin) = (Rc::downgrade(self), finding.feature.clone(), *pin);
             button.connect_clicked(move |_| {
                 if let Some(page) = weak.upgrade() {
@@ -530,10 +607,6 @@ impl LearningPage {
             row.append(&button);
         }
         row
-    }
-
-    fn busy(&self) -> bool {
-        !self.can_save()
     }
 
     // ---- The menu ------------------------------------------------------------------------------------------------
@@ -606,25 +679,19 @@ impl LearningPage {
     /// The context menu of a group's row.
     pub(super) fn group_menu(self: &Rc<Self>, row: &gtk::ListBoxRow, at: Option<(f64, f64)>) {
         let id = row.widget_name().to_string();
-        let item = {
+        let (picked, others) = {
             let state = self.state.borrow();
-            let Some(profile) = state
-                .catalog
-                .as_ref()
-                .and_then(|c| c.profiles.iter().find(|p| p.id == id))
-            else {
+            let Some(catalog) = state.catalog.as_ref() else {
                 return;
             };
-            Item::group(
-                &profile.id,
-                &profile.label,
-                state.catalog.as_ref().map_or(0, |c| c.revision),
-            )
+            let Some(profile) = catalog.profiles.iter().find(|p| p.id == id) else {
+                return;
+            };
+            let item = Item::group(&profile.id, &profile.label, catalog.revision);
+            let picked = state.merge.contains(&item);
+            let others = state.merge.items().iter().any(|i| i.id() != item.id());
+            (picked, others)
         };
-        let state = self.state.borrow();
-        let picked = state.merge.contains(&item);
-        let others = state.merge.items().iter().any(|i| i.id() != item.id());
-        drop(state);
         let mut entries = vec![
             Entry {
                 label: copy::SHOW_GROUP_ITEM,
@@ -708,13 +775,22 @@ impl LearningPage {
             at.map(|(x, y)| gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1))
                 .as_ref(),
         );
-        popover.connect_closed(|popover| {
+        let weak = Rc::downgrade(self);
+        popover.connect_closed(move |popover| {
             // Taken off its row once it is gone, but not inside its own signal.
             let popover = popover.clone();
+            if let Some(page) = weak.upgrade() {
+                let mut open = page.changes.popup.borrow_mut();
+                if open.as_ref() == Some(&popover) {
+                    open.take();
+                }
+            }
             glib::idle_add_local_once(move || popover.unparent());
         });
         popover.popup();
-        self.changes.popups.borrow_mut().push(popover);
+        if let Some(old) = self.changes.popup.replace(Some(popover)) {
+            old.popdown();
+        }
     }
 
     /// The actions the menus run.
@@ -732,25 +808,12 @@ impl LearningPage {
         };
         add("show", |page, id| page.opened_from(id));
         add("toggle", |page, id| {
-            let item = page.state.borrow().catalog.as_ref().and_then(|c| {
-                c.profiles
-                    .iter()
-                    .find(|p| p.id == id)
-                    .map(|p| (p.label.clone(), c.revision))
-            });
-            if let Some((label, revision)) = item {
-                page.toggle(&Item::group(id, &label, revision));
+            if let Some(item) = page.menu_group(id) {
+                page.toggle(&item);
             }
         });
         add("merge-into", |page, id| {
-            let item = page.state.borrow().catalog.as_ref().and_then(|c| {
-                c.profiles
-                    .iter()
-                    .find(|p| p.id == id)
-                    .map(|p| (p.label.clone(), c.revision))
-            });
-            if let Some((label, revision)) = item {
-                let item = Item::group(id, &label, revision);
+            if let Some(item) = page.menu_group(id) {
                 if !page.state.borrow().merge.contains(&item) {
                     page.toggle(&item);
                 }
@@ -785,6 +848,15 @@ impl LearningPage {
             }
         });
         self.widget.insert_action_group("learning", Some(&group));
+    }
+
+    fn menu_group(&self, id: &str) -> Option<Item> {
+        self.state.borrow().catalog.as_ref().and_then(|c| {
+            c.profiles
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| Item::group(id, &p.label, c.revision))
+        })
     }
 
     // ---- Asking first --------------------------------------------------------------------------------------------
@@ -841,9 +913,9 @@ impl LearningPage {
                 .count(),
         )
         .unwrap_or(0);
-        let title = copy::MERGE_TITLE.replace("{}", &learning::plural(count, "item", None));
+        let title = copy::MERGE_TITLE.replace("{}", &learning::plural(count, "item"));
         if targets.is_empty() {
-            let dialog = self.ask(&title, copy::MERGE_NEEDS_TARGET, copy::MERGE_BUTTON, false);
+            let dialog = self.ask(&title, copy::MERGE_NEEDS_TARGET, copy::MERGE, false);
             dialog.set_response_enabled("accept", false);
             self.present(&dialog);
             return;
@@ -851,64 +923,26 @@ impl LearningPage {
         let keep = preset
             .and_then(|id| targets.iter().position(|t| t.identity == id))
             .unwrap_or(0);
-        let describe = |kept: &Item| {
-            let mut lines = vec![copy::MERGE_EFFECT.replace("{}", &kept.label), String::new()];
-            for item in reviewed.items() {
-                let note = if item.identity == kept.identity {
-                    copy::KEPT
-                } else if reviewed.moves_with_its_group(item) {
-                    copy::MOVES_WITH_GROUP
-                } else {
-                    ""
-                };
-                lines.push(format!(
-                    "{}: {}{note}",
-                    if item.is_group {
-                        copy::GROUP
-                    } else {
-                        copy::WORKLOAD
-                    },
-                    item.label
-                ));
-            }
-            lines.join("\n")
-        };
-        let dialog = self.ask(&title, &describe(&targets[keep]), copy::MERGE_BUTTON, false);
+        let dialog = self.ask(
+            &title,
+            &merge_text(&reviewed, &targets[keep]),
+            copy::MERGE,
+            false,
+        );
         let names: Vec<&str> = targets.iter().map(|t| t.label.as_str()).collect();
         let chooser = gtk::DropDown::from_strings(&names);
         chooser.set_selected(u32::try_from(keep).unwrap_or(0));
         named(&chooser, copy::KEEP);
         chooser.set_tooltip_text(Some(copy::KEEP));
         let row = gtk::Box::builder().spacing(8).build();
-        let keep_label = gtk::Label::new(Some(copy::KEEP));
-        row.append(&keep_label);
+        row.append(&gtk::Label::new(Some(copy::KEEP)));
         row.append(&chooser);
         dialog.set_extra_child(Some(&row));
         chooser.connect_selected_notify({
             let (dialog, targets, reviewed) = (dialog.clone(), targets.clone(), reviewed.clone());
             move |chooser| {
                 if let Some(kept) = targets.get(chooser.selected() as usize) {
-                    let mut lines =
-                        vec![copy::MERGE_EFFECT.replace("{}", &kept.label), String::new()];
-                    for item in reviewed.items() {
-                        let note = if item.identity == kept.identity {
-                            copy::KEPT
-                        } else if reviewed.moves_with_its_group(item) {
-                            copy::MOVES_WITH_GROUP
-                        } else {
-                            ""
-                        };
-                        lines.push(format!(
-                            "{}: {}{note}",
-                            if item.is_group {
-                                copy::GROUP
-                            } else {
-                                copy::WORKLOAD
-                            },
-                            item.label
-                        ));
-                    }
-                    dialog.set_body(&lines.join("\n"));
+                    dialog.set_body(&merge_text(&reviewed, kept));
                 }
             }
         });
@@ -925,12 +959,19 @@ impl LearningPage {
         self.present(&dialog);
     }
 
-    /// The merge, refused if the selection changed under the question or the corrections are unsaved.
+    /// The merge, refused if the selection changed under the question or the corrections are unsaved. A confirmed question always
+    /// sends or says why not.
     fn merge_reviewed(self: &Rc<Self>, reviewed: &Selection, target: &str) {
+        let Some(rules) = self.rules() else {
+            return self.refuse(copy::BUSY.into());
+        };
         if !self.can_merge() {
-            return;
+            return self.refuse(if self.state.borrow().merge.is_empty() {
+                rules.need_other
+            } else {
+                copy::BUSY.into()
+            });
         }
-        let Some(rules) = self.rules() else { return };
         let (current, unsaved) = {
             let state = self.state.borrow();
             let unsaved = state
@@ -971,7 +1012,7 @@ impl LearningPage {
         let (weak, family) = (Rc::downgrade(self), family.to_string());
         dialog.connect_response(Some("accept"), move |_, _| {
             if let Some(page) = weak.upgrade() {
-                page.confirmed(&source, revision, |_, detail| {
+                page.confirmed(&source, revision, |detail| {
                     change::split(detail, &family).map(|change| {
                         let returns =
                             Some((detail.profile.id.clone(), detail.profile.label.clone()));
@@ -998,7 +1039,7 @@ impl LearningPage {
         let weak = Rc::downgrade(self);
         dialog.connect_response(Some("accept"), move |_, _| {
             if let Some(page) = weak.upgrade() {
-                page.confirmed(&source, revision, |_, detail| {
+                page.confirmed(&source, revision, |detail| {
                     Some((change::reset(detail), None))
                 });
             }
@@ -1006,14 +1047,16 @@ impl LearningPage {
         self.present(&dialog);
     }
 
-    /// Sends a confirmed change only if the group is still the one, at the revision, the question was asked about.
+    /// Sends a confirmed change only if the group is still the one, at the revision, the question was asked about; else says why
+    /// not, in Go's sentence from the list's rules or the group's.
     fn confirmed(
         self: &Rc<Self>,
         source: &str,
         revision: i64,
-        make: impl FnOnce(&Rc<Self>, &Detail) -> Option<(Change, Option<(String, String)>)>,
+        make: impl FnOnce(&Detail) -> Option<(Change, Option<(String, String)>)>,
     ) {
-        let (still, rules) = {
+        let rules = self.rules();
+        let (still, detail) = {
             let state = self.state.borrow();
             (
                 state.selected.as_deref() == Some(source)
@@ -1021,32 +1064,29 @@ impl LearningPage {
                         .detail
                         .as_ref()
                         .is_some_and(|d| d.revision == revision),
-                state.detail.as_ref().map(|d| d.rules.clone()),
+                state.detail.clone(),
             )
         };
         if !still {
-            if let Some(rules) = rules {
-                self.refuse(rules.workload_changed);
-            }
-            return;
+            return self.refuse(rules.map_or_else(|| copy::BUSY.into(), |r| r.workload_changed));
         }
-        let detail = self.state.borrow().detail.clone();
-        if let Some(detail) = detail
-            && let Some((change, returns)) = make(self, &detail)
-        {
-            self.mutate(change, returns);
+        if !self.can_save() {
+            return self.refuse(copy::BUSY.into());
+        }
+        match detail.and_then(|d| make(&d)) {
+            Some((change, returns)) => self.mutate(change, returns),
+            None => self.refuse(rules.map_or_else(|| copy::BUSY.into(), |r| r.workload_changed)),
         }
     }
 
-    /// Shows a sentence Go worded for a change that was refused before it was sent.
+    /// Shows a sentence for a change that was refused before it was sent. It stays until the person acts or a change is applied.
     fn refuse(self: &Rc<Self>, sentence: String) {
         {
             let mut state = self.state.borrow_mut();
-            state.error = Some(sentence);
+            state.change_error = Some(sentence);
             state.ok = None;
-            state.events += 1;
+            state.change_events += 1;
         }
-        self.render_status();
         self.render_changes();
     }
 
@@ -1121,18 +1161,16 @@ impl LearningPage {
                 return;
             }
             state.mutating = true;
-            state.error = None;
-            state.ok = None;
             state.member_generation += 1;
             state.members_loading = false;
             (state.selected.clone(), state.select_generation)
         };
         let focus = self.focus_name();
         self.render_status();
-        self.render_changes();
         self.render_detail();
         let Some(backend) = self.backend.borrow().clone() else {
             self.state.borrow_mut().mutating = false;
+            self.render_changes();
             return;
         };
         let page = Rc::clone(self);
@@ -1155,126 +1193,97 @@ impl LearningPage {
         returns: Option<(String, String)>,
         before: (Option<String>, u64),
         focus: Option<String>,
-        result: Result<Result<Detail, ClientError>, Box<dyn std::any::Any + Send>>,
+        result: Answer<Detail>,
     ) {
         let mut applied = false;
+        let mut shown = None;
         {
             let mut state = self.state.borrow_mut();
             state.mutating = false;
             match result {
                 Ok(Ok(answer)) if change.accepts(&answer) => {
                     state.merge.clear();
+                    state.change_error = None;
+                    applied = true;
                     // The group the person was looking at when they asked is still the one they are looking at.
                     if state.selected == before.0 && state.select_generation == before.1 {
                         if change.moves_selection {
                             state.selected = Some(answer.profile.id.clone());
                         }
                         state.ok = answer.message.clone();
-                        state.detail = Some(answer.clone());
+                        state.ok_events += 1;
                         match returns {
                             Some(group) => state.ungrouped_from = Some(group),
                             None if change.operation == "combine" => state.ungrouped_from = None,
                             None => {}
                         }
-                        applied = true;
+                        shown = Some(answer.clone());
+                        state.detail = Some(answer);
                     }
                 }
                 Ok(Ok(_)) => {
-                    state.error = Some(copy::OTHER_WORKLOAD.into());
-                    state.events += 1;
+                    state.ok = None;
+                    state.change_error = Some(copy::OTHER_WORKLOAD.into());
+                    state.change_events += 1;
                 }
                 Ok(Err(error)) => {
-                    state.error = Some(copy::CONFIRM_FAILED.replace("{}", &error.to_string()));
-                    state.events += 1;
+                    state.ok = None;
+                    state.change_error =
+                        Some(copy::CONFIRM_FAILED.replace("{}", &error.to_string()));
+                    state.change_events += 1;
                 }
                 Err(_) => {
-                    state.error = Some(copy::CONFIRM_FAILED.replace("{}", READER_STOPPED));
-                    state.events += 1;
+                    state.ok = None;
+                    state.change_error = Some(copy::CONFIRM_FAILED.replace("{}", READER_STOPPED));
+                    state.change_events += 1;
                 }
             }
         }
-        if applied && let Some(detail) = self.state.borrow().detail.clone() {
+        if let Some(detail) = shown {
             self.restore_draft(&detail);
+            // Go answers with the first page of workloads: the search box says so too.
+            self.member_search.set_text(&detail.member_page.query);
         }
         self.render_status();
         self.render_list();
-        self.render_changes();
         self.render_detail();
         self.restore_focus(focus.as_deref());
-        // The list refreshes after a change, whatever the answer: the change may have been applied even when it was not confirmed.
-        self.refresh_after_change();
-    }
-
-    /// Reads the list again after a change, at the page and with the search and filters on screen.
-    fn refresh_after_change(self: &Rc<Self>) {
-        let (offset, query, filter) = {
-            let state = self.state.borrow();
-            (
-                state.catalog.as_ref().map_or(0, |c| c.offset),
-                state.submitted.clone(),
-                state.filter.clone(),
-            )
-        };
-        let Some(backend) = self.backend.borrow().clone() else {
-            return;
-        };
-        self.state.borrow_mut().loading = true;
-        let page = Rc::clone(self);
-        glib::spawn_future_local(async move {
-            let result =
-                gio::spawn_blocking(move || backend.catalog(offset, &query, &filter)).await;
-            {
-                let mut state = page.state.borrow_mut();
-                state.loading = false;
-                match result {
-                    Ok(Ok(catalog)) => state.catalog = Some(catalog),
-                    Ok(Err(error)) => {
-                        if state.error.is_none() {
-                            state.error =
-                                Some(copy::REFRESH_FAILED.replace("{}", &error.to_string()));
-                            state.events += 1;
-                        }
-                    }
-                    Err(_) => {}
-                }
-            }
-            page.sync_controls();
-            page.render_list();
-            page.render_status();
-            page.render_changes();
-            let queued = page.state.borrow_mut().queued.take();
-            if let Some(next) = queued {
-                page.list_read(next.offset, next.query, next.filter, next.keep_selection);
-            }
-        });
+        // The list is read again after a change, whatever the answer: it may have been applied even when it was not confirmed.
+        self.state.borrow_mut().after_change = Some(applied);
+        let (offset, query, filter) = self.wanted();
+        self.list_read(offset, query, filter, true);
+        // After a merge the group that was kept is where focus belongs; a bar that was on screen is gone.
+        if applied && change.operation == "combine" {
+            self.focus_row(&change.id);
+        }
     }
 
     // ---- Keeping focus -------------------------------------------------------------------------------------------
 
-    /// The name of the control in the group that has focus, so a redraw can give focus back to the same one.
+    /// The name of the control that has focus in the group, so a redraw can give focus back to the same one: the focused widget
+    /// itself or the nearest ancestor of it that has a name of its own (a field's text sits inside its row).
     pub(super) fn focus_name(&self) -> Option<String> {
-        fn find(widget: &gtk::Widget) -> Option<String> {
-            if widget.has_focus()
-                && !widget.widget_name().is_empty()
-                && widget.widget_name() != widget.type_().name()
-            {
-                return Some(widget.widget_name().to_string());
+        let mut widget = self
+            .body
+            .root()
+            .and_downcast::<gtk::Window>()
+            .and_then(|window| gtk::prelude::GtkWindowExt::focus(&window))?;
+        loop {
+            if widget.widget_name() != widget.type_().name() && !widget.widget_name().is_empty() {
+                return widget
+                    .is_ancestor(&self.body)
+                    .then(|| widget.widget_name().to_string());
             }
-            let mut child = widget.first_child();
-            while let Some(c) = child {
-                if let Some(found) = find(&c) {
-                    return Some(found);
-                }
-                child = c.next_sibling();
+            widget = widget.parent()?;
+            if widget == *self.body.upcast_ref::<gtk::Widget>() {
+                return None;
             }
-            None
         }
-        find(self.body.upcast_ref())
     }
 
     pub(super) fn restore_focus(&self, name: Option<&str>) {
         fn find(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
-            if widget.widget_name() == name && widget.is_focusable() {
+            if widget.widget_name() == name && widget.is_focusable() && widget.is_sensitive() {
                 return Some(widget.clone());
             }
             let mut child = widget.first_child();
@@ -1294,13 +1303,6 @@ impl LearningPage {
     }
 }
 
-fn unit_bytes(unit: Unit) -> f64 {
-    match unit {
-        Unit::Gib => 1_073_741_824.0,
-        Unit::Mib => 1_048_576.0,
-    }
-}
-
 /// The changes' controls as widgets, for the tests.
 #[doc(hidden)]
 pub struct ChangeControls<'a> {
@@ -1315,7 +1317,6 @@ pub struct ChangeControls<'a> {
     pub cpu: &'a adw::EntryRow,
     pub save: &'a gtk::Button,
     pub reset: &'a gtk::Button,
-    pub reload: &'a gtk::Button,
     pub hint: &'a gtk::Label,
 }
 
@@ -1336,7 +1337,6 @@ impl LearningPage {
             cpu: &c.cpu,
             save: &c.save,
             reset: &c.reset,
-            reload: &c.reload,
             hint: &c.hint,
         }
     }
@@ -1357,14 +1357,30 @@ impl LearningPage {
             .map(|notice| notice.text.label().to_string())
     }
 
-    /// The error that shows in the group, when it is where the error shows.
+    /// The sentences told to a screen reader for a change that was applied.
     #[doc(hidden)]
-    pub fn group_error_shown(&self) -> Option<String> {
+    pub fn successes_announced(&self) -> Vec<String> {
+        self.successes.borrow().clone()
+    }
+
+    /// What a refused change says, where it shows (beside the list, or in the group when a narrow window covers the list).
+    #[doc(hidden)]
+    pub fn change_error_shown(&self) -> Option<String> {
         let c = &self.changes;
-        c.group_error
+        [&c.change_error, &c.group_change_error]
+            .into_iter()
+            .find(|notice| notice.root.is_visible())
+            .map(|notice| notice.text.label().to_string())
+    }
+
+    /// The change error that shows in the group, when it is where it shows.
+    #[doc(hidden)]
+    pub fn group_change_error_shown(&self) -> Option<String> {
+        let c = &self.changes;
+        c.group_change_error
             .root
             .is_visible()
-            .then(|| c.group_error.text.label().to_string())
+            .then(|| c.group_change_error.text.label().to_string())
     }
 
     /// A row's add button.
@@ -1377,7 +1393,7 @@ impl LearningPage {
             .map(|(_, toggle)| toggle.clone())
     }
 
-    /// A control of the group by its name (`member-pick:FAMILY`, `member-split:FAMILY`, `pin:FEATURE:Pin`).
+    /// A control of the group by its name (`member-pick:FAMILY`, `member-split:FAMILY`, `pin:FEATURE:0`, `save`, `reset`).
     #[doc(hidden)]
     pub fn named_control(&self, name: &str) -> Option<gtk::Widget> {
         fn find(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
@@ -1405,8 +1421,8 @@ impl LearningPage {
     /// The labels of the menu that is open, in order.
     #[doc(hidden)]
     pub fn menu_labels(&self) -> Vec<String> {
-        let popovers = self.changes.popups.borrow();
-        let Some(menu) = popovers.last().and_then(|p| p.menu_model()) else {
+        let popup = self.changes.popup.borrow();
+        let Some(menu) = popup.as_ref().and_then(|p| p.menu_model()) else {
             return Vec::new();
         };
         (0..menu.n_items())
@@ -1418,8 +1434,8 @@ impl LearningPage {
     /// Runs one item of the menu that is open, as choosing it does.
     #[doc(hidden)]
     pub fn choose_menu_item(&self, label: &str) {
-        let popovers = self.changes.popups.borrow();
-        let Some(menu) = popovers.last().and_then(|p| p.menu_model()) else {
+        let popup = self.changes.popup.borrow().clone();
+        let Some(menu) = popup.and_then(|p| p.menu_model()) else {
             return;
         };
         for i in 0..menu.n_items() {

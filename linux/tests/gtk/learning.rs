@@ -86,6 +86,35 @@ impl Scratch {
         std::fs::write(self.0.join(name), value.to_string()).unwrap();
     }
 
+    /// Holds the next request of this kind (`list` or `show`) until `release`: the number of the request it will be.
+    fn hold(&self, kind: &str) -> u32 {
+        let seen: u32 = std::fs::read_to_string(self.0.join(format!("count-{kind}")))
+            .ok()
+            .and_then(|n| n.trim().parse().ok())
+            .unwrap_or(0);
+        let mut taken = self.0.join(format!("held-{kind}"));
+        let n = std::fs::read_to_string(&taken)
+            .ok()
+            .and_then(|n| n.trim().parse().ok())
+            .unwrap_or(0)
+            .max(seen)
+            + 1;
+        std::fs::write(&taken, n.to_string()).unwrap();
+        taken = self.0.join(format!("gate-{kind}-{n}"));
+        let made = std::process::Command::new("mkfifo")
+            .arg(&taken)
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo");
+        n
+    }
+
+    /// Lets the held request go on. The write waits for the stand-in to open the pipe, so it is made off the main loop.
+    fn release(&self, kind: &str, n: u32) {
+        let gate = self.0.join(format!("gate-{kind}-{n}"));
+        std::thread::spawn(move || std::fs::write(gate, "go"));
+    }
+
     fn lines(&self) -> Vec<String> {
         std::fs::read_to_string(self.0.join("log"))
             .unwrap_or_default()
@@ -108,9 +137,10 @@ impl Drop for Scratch {
     }
 }
 
-/// `agent-heavy` as far as Learning uses it: a change is applied only at the revision the stand-in holds (as Go does) and answers
-/// `answer-OPERATION`; `profiles list` answers `catalog`, `profiles show ID` answers `detail-ID` or `detail`,
-/// and a `fail` file makes either refuse in Go's words. Each request is logged; `status` answers the queue.
+/// `agent-heavy` as far as Learning uses it: `profiles list` answers `catalog`, `profiles show ID` answers `detail-ID` or `detail`,
+/// and a `fail` file (or `fail-list`, `fail-show`) makes it refuse in Go's words. Each request is logged. A request waits for a named pipe
+/// `gate-KIND-N` when the test made one for the Nth request of that kind, and goes on when the test writes to it: a read can be
+/// held until the test says, with no waiting by the clock. `status` answers the queue.
 fn stand_in(scratch: &Scratch) -> agent_queue::client::Client {
     std::fs::write(scratch.0.join("log"), "").unwrap();
     std::fs::write(scratch.0.join("revision"), "3").unwrap();
@@ -124,7 +154,11 @@ d='{d}'
 case "$1 $2" in
 "profiles list"|"profiles show")
   echo "$*" >> "$d/log"
-  if [ -f "$d/fail" ]; then echo "{{\"error\":\"$(cat "$d/fail")\"}}"; exit 1; fi
+  n=$(( $(cat "$d/count-$2" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/count-$2"
+  if [ -p "$d/gate-$2-$n" ]; then cat "$d/gate-$2-$n" > /dev/null; fi
+  for f in "$d/fail-$2" "$d/fail"; do
+    if [ -f "$f" ]; then echo "{{\"error\":\"$(cat "$f")\"}}"; exit 1; fi
+  done
   if [ "$2" = list ]; then cat "$d/catalog"
   elif [ -f "$d/detail-$3" ]; then cat "$d/detail-$3"
   else cat "$d/detail"; fi ;;
@@ -132,11 +166,13 @@ case "$1 $2" in
   input=$(cat)
   echo "$*" >> "$d/log"
   echo "$input" > "$d/stdin-$2"
+  n=$(( $(cat "$d/count-$2" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/count-$2"
+  if [ -p "$d/gate-$2-$n" ]; then cat "$d/gate-$2-$n" > /dev/null; fi
   want=$(cat "$d/revision")
   if echo "$input" | grep -Eq "\"revision\":$want([^0-9]|$)"; then
     echo $((want + 1)) > "$d/revision"; cat "$d/answer-$2"
   else
-    echo '{{"error":"The learning data changed since it was loaded. Reload and try again."}}'; exit 1
+    echo '{{"error":"Learning changed since you opened it; refresh before saving"}}'; exit 125
   fi ;;
 "status --json") cat "$d/queue" ;;
 *) exit 9 ;;
@@ -427,11 +463,12 @@ fn live(app: &adw::Application) {
     // Search applies on Return, trimmed, over every page; the filters keep it.
     let controls = page.controls();
     controls.search.set_text("  race tests ");
+    controls.search.emit_by_name::<()>("search-changed", &[]);
     pump();
-    assert!(
-        scratch.asked().is_empty(),
-        "typing asks for nothing until Return"
-    );
+    let reads = page.reads();
+    controls.search.emit_by_name::<()>("search-changed", &[]);
+    pump();
+    assert_eq!(page.reads(), reads, "typing asks for nothing until Return");
     controls.search.emit_by_name::<()>("activate", &[]);
     settled(&shell, "search");
     assert_eq!(scratch.asked()[0], list(0, "race tests", ""));
@@ -614,11 +651,29 @@ fn live(app: &adw::Application) {
         has(&group, copy::UNAVAILABLE[0]) && has(&group, copy::UNAVAILABLE[1]),
         "{group:?}"
     );
+    // The sentence is in the pane, beside Close and Reload Group, not behind it; the list's notice is left alone.
     assert_eq!(
-        page.error_shown().as_deref(),
+        page.group_error_shown().as_deref(),
         Some("Could not load this workload. That group is gone.")
     );
+    assert!(page.error_shown().is_none());
+    assert!(controls.close.is_mapped() && controls.reload.is_mapped());
+    // Reload Group asks again, and a group that answers replaces the sentence.
+    std::fs::remove_file(scratch.0.join("fail")).unwrap();
+    let again = page.selected().unwrap();
+    let mut back = json_of("learning-detail.json");
+    back["profile"]["id"] = json!(again);
+    back["profile"]["label"] = json!("Back again");
+    scratch.put(&format!("detail-{again}"), &back);
+    scratch.asked();
+    controls.reload.emit_clicked();
+    settled(&shell, "reload group");
+    assert_eq!(scratch.asked(), [format!("profiles show {again} --json")]);
+    assert!(page.group_error_shown().is_none());
+    assert_eq!(page.detail().unwrap().profile.label, "Back again");
     shell.window.destroy();
+    overlapping_reads(app);
+    first_read_fails(app);
 }
 
 /// The narrow layout: a group overlays the list, Escape and Close give the list back with focus on the row that opened it.
@@ -628,10 +683,15 @@ fn narrow_layout(app: &adw::Application) {
     scratch.put("detail", &json_of("learning-detail.json"));
     scratch.put("queue", &json_of("queue.json"));
     let shell = window(app, Source::Live(stand_in(&scratch)));
-    narrow(&shell);
+    // A group the page opened by itself beside the list gives the list back when the window turns narrow.
+    wide(&shell);
     shell.show(Page::Learning);
-    settled(&shell, "the list");
+    settled(&shell, "the list, wide");
+    assert!(shell.learning().selected().is_some() && shell.learning().content_can_focus());
+    narrow(&shell);
+    settled(&shell, "the list, narrow");
     let page = shell.learning();
+    assert!(page.selected().is_none() && !page.widget.shows_sidebar());
     assert!(page.widget.is_collapsed());
     assert!(
         !page.widget.shows_sidebar(),
@@ -654,6 +714,8 @@ fn narrow_layout(app: &adw::Application) {
     assert!(page.widget.shows_sidebar() && page.selected().as_deref() == Some(id.as_str()));
     wait_for_focus(&shell, controls.close);
     assert!(row.has_css_class("aq-selected"));
+    // The list under the pane takes no focus, on libadwaita 1.5 and 1.6 as on 1.7 (the Queue's inspector does the same).
+    assert!(!page.content_can_focus(), "the covered list is inert");
     // The group fits the window, and the Close button is on screen.
     allocated(&shell, controls.close);
     assert!(
@@ -687,18 +749,29 @@ fn narrow_layout(app: &adw::Application) {
         "Close is outside the window:\n{}",
         chain.join("\n")
     );
+    // A click on the dimmed list makes libadwaita hide the pane itself; the page follows, as for Close.
+    page.widget.set_show_sidebar(false);
+    pump();
+    assert!(page.selected().is_none(), "the group closed with its pane");
+    assert!(page.content_can_focus());
+    assert!(!row.has_css_class("aq-selected"));
+    wait_for_focus(&shell, &row);
+    assert!(!shell.escape(), "the next Escape is not swallowed");
+    controls.list.emit_by_name::<()>("row-activated", &[&row]);
+    settled(&shell, "open after a click on the list");
+    wait_for_focus(&shell, controls.close);
     // A refusal shows where the person is looking: in the group that covers the list, announced once, not behind it.
     let changes = page.change_controls();
     changes.name.set_text("");
     changes.save.emit_clicked();
     let sentence = page.detail().unwrap().rules.label_invalid;
-    assert_eq!(page.group_error_shown().as_deref(), Some(sentence.as_str()));
-    assert!(page.error_shown().is_none());
     assert_eq!(
-        page.failures_announced().len(),
-        0,
-        "the list's own notice stayed quiet"
+        page.group_change_error_shown().as_deref(),
+        Some(sentence.as_str())
     );
+    assert!(page.error_shown().is_none() && page.group_error_shown().is_none());
+    // Told once, from the group that is on screen, and not a second time from the list behind it.
+    assert_eq!(page.failures_announced(), [sentence.as_str()]);
     // Escape closes it and focus goes back to the row.
     assert!(shell.escape());
     assert!(!page.widget.shows_sidebar() && page.selected().is_none());
@@ -780,6 +853,329 @@ fn links(app: &adw::Application) {
     shell.window.destroy();
 }
 
+/// A window wide enough for the group beside the list, over a stand-in, with the first read answered.
+fn page_over(app: &adw::Application, name: &str) -> (Scratch, Rc<Shell>) {
+    let scratch = Scratch::new(name);
+    scratch.put("catalog", &json_of("learning-catalog.json"));
+    scratch.put("detail", &json_of("learning-detail.json"));
+    scratch.put("queue", &json_of("queue.json"));
+    let shell = window(app, Source::Live(stand_in(&scratch)));
+    wide(&shell);
+    shell.show(Page::Learning);
+    settled(&shell, "the first read");
+    scratch.asked();
+    (scratch, shell)
+}
+
+/// Draws frames until `done`, within a bound that fails loudly.
+fn until(shell: &Rc<Shell>, what: &str, done: impl Fn() -> bool) {
+    for _ in 0..600 {
+        if done() {
+            return;
+        }
+        frames(&shell.window, 1);
+    }
+    panic!("{what} never happened");
+}
+
+/// Draws frames until focus is on `widget` or inside it (a search entry keeps focus in the text field it holds), within a bound.
+fn wait_for_focus_in(shell: &Rc<Shell>, widget: &impl IsA<gtk::Widget>) {
+    for _ in 0..120 {
+        let focus = gtk::prelude::GtkWindowExt::focus(&shell.window);
+        if focus.is_some_and(|f| f == *widget.as_ref() || f.is_ancestor(widget)) {
+            return;
+        }
+        frames(&shell.window, 1);
+    }
+    panic!(
+        "focus never reached the widget\n{}",
+        shell.focus_diagnostics()
+    );
+}
+
+fn list_line(offset: i64, query: &str, extra: &str) -> String {
+    format!("profiles list --offset {offset} --limit 50 --query {query}{extra} --json")
+}
+
+/// Reads that overlap, held by the stand-in until the test says: a request is built from what was last asked and an answer that is
+/// not for the newest request is dropped, so the person's last choice is what the list ends up answering.
+fn overlapping_reads(app: &adw::Application) {
+    let (scratch, shell) = page_over(app, "learning-overlap");
+    let page = shell.learning();
+    let c = page.controls();
+
+    // A filter and then back to "any" before the first answer: the list answers "any", not the filter.
+    let told = page.announced().len();
+    let held = scratch.hold("list");
+    c.tool.set_selected(1);
+    c.tool.set_selected(0);
+    scratch.release("list", held);
+    settled(&shell, "a filter taken back");
+    assert_eq!(
+        scratch.asked(),
+        [list_line(0, "", " --tool go"), list_line(0, "", "")]
+    );
+    assert_eq!(c.tool.selected(), 0, "the menu shows what the list answers");
+    assert_eq!(
+        page.announced().len(),
+        told + 1,
+        "the answer for the older request was not shown"
+    );
+
+    // A filter and then a search before the first answer: the search keeps the filter.
+    let held = scratch.hold("list");
+    c.tool.set_selected(1);
+    c.search.set_text("race");
+    c.search.emit_by_name::<()>("activate", &[]);
+    assert_eq!(c.tool.selected(), 1, "the menu shows what was asked");
+    scratch.release("list", held);
+    settled(&shell, "a filter and a search");
+    assert_eq!(
+        scratch.asked(),
+        [
+            list_line(0, "", " --tool go"),
+            list_line(0, "race", " --tool go")
+        ]
+    );
+    assert_eq!((c.tool.selected(), c.search.text().as_str()), (1, "race"));
+
+    // A search and then a filter: the filter keeps the search that was submitted but not yet answered.
+    let held = scratch.hold("list");
+    c.search.set_text("build");
+    c.search.emit_by_name::<()>("activate", &[]);
+    c.significant.set_active(true);
+    scratch.release("list", held);
+    settled(&shell, "a search and a filter");
+    assert_eq!(
+        scratch.asked(),
+        [
+            list_line(0, "build", " --tool go"),
+            list_line(0, "build", " --tool go --significant")
+        ]
+    );
+
+    // Next pressed twice before the first answer asks once.
+    scratch.put("catalog", &page_of(120, 0));
+    page.reload();
+    settled(&shell, "a longer list");
+    scratch.asked();
+    let held = scratch.hold("list");
+    c.next.emit_clicked();
+    c.next.emit_clicked();
+    scratch.put("catalog", &page_of(120, 50));
+    scratch.release("list", held);
+    settled(&shell, "next twice");
+    // A new page opens its first group beside the list, as the first page does.
+    assert_eq!(
+        scratch.asked(),
+        [
+            list_line(50, "build", " --tool go --significant"),
+            format!(
+                "profiles show {} --json",
+                page.catalog().unwrap().profiles[0].id
+            )
+        ]
+    );
+    // Back on the first page the focused Previous turns itself off, and focus goes to Next.
+    c.previous.grab_focus();
+    wait_for_focus(&shell, c.previous);
+    scratch.put("catalog", &page_of(120, 0));
+    c.previous.emit_clicked();
+    settled(&shell, "previous");
+    wait_for_focus(&shell, c.next);
+    scratch.asked();
+
+    // Two groups chosen one after the other: one read runs at a time, and the first answer is never shown.
+    let rows = page.row_widgets();
+    for (n, (id, _)) in rows.iter().enumerate().take(3).skip(1) {
+        let mut group = json_of("learning-detail.json");
+        group["profile"]["id"] = json!(id);
+        group["profile"]["label"] = json!(format!("Group {n}"));
+        scratch.put(&format!("detail-{id}"), &group);
+    }
+    let held = scratch.hold("show");
+    c.list.emit_by_name::<()>("row-activated", &[&rows[1].1]);
+    c.list.emit_by_name::<()>("row-activated", &[&rows[2].1]);
+    assert_eq!(page.selected().as_deref(), Some(rows[2].0.as_str()));
+    scratch.release("show", held);
+    settled(&shell, "two groups");
+    assert_eq!(
+        scratch.asked(),
+        [
+            format!("profiles show {} --json", rows[1].0),
+            format!("profiles show {} --json", rows[2].0)
+        ]
+    );
+    assert_eq!(page.detail().unwrap().profile.label, "Group 2");
+    assert!(
+        !page.announced().iter().any(|t| t.starts_with("Group 1")),
+        "{:?}",
+        page.announced()
+    );
+
+    // Reload Group keeps the group and focus on screen while it reads.
+    c.close.grab_focus();
+    wait_for_focus(&shell, c.close);
+    let held = scratch.hold("show");
+    c.reload.emit_clicked();
+    assert!(
+        c.recent.is_mapped() && c.close.has_focus(),
+        "the group stays while it is read again"
+    );
+    scratch.release("show", held);
+    settled(&shell, "reload group");
+    assert!(c.close.has_focus());
+    // A group chosen while another is open takes focus too, whatever had it.
+    c.search.grab_focus();
+    wait_for_focus_in(&shell, c.search);
+    shell.open_learning(&rows[1].0);
+    settled(&shell, "a group opened over another");
+    wait_for_focus(&shell, c.close);
+    // The row that opened a group is not where focus goes once a link has replaced it.
+    c.close.emit_clicked();
+    wait_for_focus_in(&shell, c.search);
+    shell.window.destroy();
+}
+
+/// A first read that fails while a group read succeeds: each says its own, and the page does not say "Nothing learned yet".
+fn first_read_fails(app: &adw::Application) {
+    let scratch = Scratch::new("learning-first-fails");
+    scratch.put("catalog", &json_of("learning-catalog.json"));
+    scratch.put("detail", &json_of("learning-detail.json"));
+    scratch.put("queue", &json_of("queue.json"));
+    std::fs::write(scratch.0.join("fail-list"), "Learning is locked <b>&</b>.").unwrap();
+    let shell = window(app, Source::Live(stand_in(&scratch)));
+    wide(&shell);
+    let id = json_of("learning-catalog.json")["profiles"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The group's answer is held until the list's failure is on screen: the group's success must not wipe it.
+    let held = scratch.hold("show");
+    shell.open_learning(&id);
+    let page = shell.learning();
+    until(&shell, "the list's failure", || {
+        !page.failures_announced().is_empty()
+    });
+    scratch.release("show", held);
+    settled(&shell, "a link before the list");
+    let c = page.controls();
+    assert!(page.detail().is_some(), "the group was read");
+    assert!(page.group_error_shown().is_none());
+    let said = texts(c.empty);
+    assert!(
+        c.empty.is_visible() && !has(&said, copy::NOTHING[0]),
+        "{said:?}"
+    );
+    assert!(has(&said, "Could not load learned workloads."), "{said:?}");
+    // Go's words are text, not markup.
+    assert!(has(&said, "Learning is locked <b>&</b>."), "{said:?}");
+    assert!(page.error_shown().is_none(), "the status page says it once");
+    assert_eq!(
+        page.failures_announced(),
+        ["Could not load learned workloads. Learning is locked <b>&</b>."]
+    );
+    // The page shown again reads again while there is no list, as the Mac's does.
+    std::fs::remove_file(scratch.0.join("fail-list")).unwrap();
+    let reads = page.reads();
+    shell.show(Page::Queue);
+    shell.show(Page::Learning);
+    settled(&shell, "the page shown again");
+    assert_eq!(page.reads(), reads + 1);
+    assert_eq!(page.row_widgets().len(), 7);
+    assert!(!c.empty.is_visible());
+    // The window's own banners say Go's words as text too: a `<` or `&` in a failure is shown, not parsed.
+    shell.render_error("The queue said <b>no</b> & stopped.");
+    pump();
+    let said = texts(&shell.window);
+    assert!(
+        has(
+            &said,
+            "Queue unavailable. The queue said <b>no</b> & stopped."
+        ),
+        "{said:?}"
+    );
+    shell.window.destroy();
+    long_names_fit_and_search_is_normalised(app);
+}
+
+/// Names that are as long as Go allows do not widen a narrow window, and a search is sent as Go will answer it.
+fn long_names_fit_and_search_is_normalised(app: &adw::Application) {
+    let scratch = Scratch::new("learning-long");
+    let mut catalog = json_of("learning-catalog.json");
+    let (project, feature) = ("p".repeat(80), "f".repeat(45));
+    catalog["profiles"][0]["project"] = json!(project);
+    catalog["profiles"][0]["significantFeatures"] = json!([feature]);
+    catalog["projects"] = json!([project]);
+    scratch.put("catalog", &catalog);
+    let mut paged = json_of("learning-detail.json");
+    paged["memberPage"] = json!({"limit": 1, "offset": 0, "query": "", "total": 2});
+    paged["members"].as_array_mut().unwrap().truncate(1);
+    paged["profile"]["project"] = json!(project);
+    scratch.put("detail", &paged);
+    scratch.put("queue", &json_of("queue.json"));
+    let shell = window(app, Source::Live(stand_in(&scratch)));
+    narrow(&shell);
+    shell.show(Page::Learning);
+    settled(&shell, "long names");
+    let page = shell.learning();
+    let c = page.controls();
+    assert!(
+        shell.layout_overflows().is_none(),
+        "{:?}",
+        shell.layout_overflows()
+    );
+    let (_, row) = page.row_widgets()[0].clone();
+    allocated(&shell, &row);
+    assert!(
+        row.width() <= c.list.width(),
+        "a row is wider than the list: {} > {}",
+        row.width(),
+        c.list.width()
+    );
+    c.project.set_selected(1);
+    settled(&shell, "the long project chosen");
+    allocated(&shell, c.project);
+    assert!(
+        c.project.width() < 360,
+        "the menu took {} px",
+        c.project.width()
+    );
+    assert!(shell.layout_overflows().is_none());
+    shell.window.destroy();
+
+    // A search typed in decomposed form is sent composed, as Go answers it, and the answer is accepted.
+    let (scratch, shell) = page_over(app, "learning-nfc");
+    let mut paged = json_of("learning-detail.json");
+    paged["memberPage"] = json!({"limit": 1, "offset": 0, "query": "", "total": 2});
+    paged["members"].as_array_mut().unwrap().truncate(1);
+    scratch.put("detail", &paged);
+    let page = shell.learning();
+    let id = page.catalog().unwrap().profiles[0].id.clone();
+    page.row_widgets();
+    shell.open_learning(&id);
+    settled(&shell, "a group with workloads");
+    paged["memberPage"]["query"] = json!("é");
+    scratch.put("detail", &paged);
+    scratch.asked();
+    page.controls().member_search.set_text("e\u{301}");
+    page.controls()
+        .member_search
+        .emit_by_name::<()>("activate", &[]);
+    settled(&shell, "a decomposed search");
+    assert_eq!(
+        scratch.asked(),
+        [format!(
+            "profiles show {id} --members-query é --members-offset 0 --json"
+        )]
+    );
+    assert!(!has(
+        &texts(page.controls().sidebar),
+        copy::MEMBERS_WRONG_PAGE
+    ));
+    shell.window.destroy();
+}
+
 /// A group as Go answers a change: the group after it, at the next revision, with the sentence to show.
 fn after(id: &str, label: &str, revision: i64, message: &str) -> Value {
     let mut group = json_of("learning-detail.json");
@@ -797,10 +1193,6 @@ fn respond(dialog: &adw::AlertDialog, response: &str) {
         &[&response],
     );
     pump();
-}
-
-fn field(value: &Value, name: &str) -> Value {
-    value[name].clone()
 }
 
 /// Merge, split, reset, corrections and pins: each asks first where the Mac asks, goes through the operation Go has with the revision
@@ -894,7 +1286,7 @@ fn changes(app: &adw::Application) {
         asked.first(),
         Some(&format!("profiles combine {} --json", b.id)),
         "{asked:?}; error {:?}; group error {:?}",
-        page.error_shown(),
+        page.change_error_shown(),
         page.group_error_shown()
     );
     let sent: Value =
@@ -944,7 +1336,7 @@ fn changes(app: &adw::Application) {
     settled(&shell, "a stale question");
     assert!(scratch.asked().is_empty());
     assert_eq!(
-        page.error_shown().as_deref(),
+        page.change_error_shown().as_deref(),
         Some(page.detail().unwrap().rules.selection_changed.as_str())
     );
 
@@ -958,7 +1350,7 @@ fn changes(app: &adw::Application) {
     settled(&shell, "an unsaved draft");
     assert!(scratch.asked().is_empty());
     assert_eq!(
-        page.error_shown().as_deref(),
+        page.change_error_shown().as_deref(),
         Some(page.detail().unwrap().rules.draft_unsaved.as_str())
     );
     assert_eq!(
@@ -969,8 +1361,8 @@ fn changes(app: &adw::Application) {
     c.clear.emit_clicked();
     // Go answers for the group the merge kept, now.
     scratch.put("detail", &after(&b.id, "Edited tests", 4, ""));
-    page.reload();
-    settled(&shell, "reload");
+    page.controls().reload.emit_clicked();
+    settled(&shell, "reload group");
     scratch.asked();
 
     // Corrections: the fields start from the group, a blank minimum is an explicit null, and Go's sentence refuses what it would.
@@ -989,7 +1381,7 @@ fn changes(app: &adw::Application) {
     settled(&shell, "a refused name");
     assert!(scratch.asked().is_empty());
     assert_eq!(
-        page.error_shown().as_deref(),
+        page.change_error_shown().as_deref(),
         Some(group.rules.label_invalid.as_str())
     );
     assert!(
@@ -1047,9 +1439,9 @@ fn changes(app: &adw::Application) {
         "no retry: {asked:?}"
     );
     assert_eq!(
-        page.error_shown().as_deref(),
+        page.change_error_shown().as_deref(),
         Some(
-            "Could not confirm the correction. The learning data changed since it was loaded. Reload and try again. Reload to check whether it was applied before retrying. Your edits are preserved."
+            "Could not confirm the correction. Learning changed since you opened it; refresh before saving Reload to check whether it was applied before retrying. Your edits are preserved."
         )
     );
     assert_eq!(c.name.text(), "Typed against an old page");
@@ -1068,7 +1460,7 @@ fn changes(app: &adw::Application) {
     assert!(page.applied_shown().is_none());
     assert_eq!(
         page.failures_announced().last().map(String::as_str),
-        page.error_shown().as_deref()
+        page.change_error_shown().as_deref()
     );
 
     // A reset that Go takes.
@@ -1082,7 +1474,7 @@ fn changes(app: &adw::Application) {
             "Measured runs reset.",
         ),
     );
-    c.reload.emit_clicked();
+    page.controls().reload.emit_clicked();
     scratch.put("detail", &after(&group.profile.id, "Renamed tests", 5, ""));
     settled(&shell, "reload before the reset");
     c.reset.emit_clicked();
@@ -1135,6 +1527,7 @@ fn changes(app: &adw::Application) {
     );
     shell.window.destroy();
     pins(app);
+    pending_changes(app);
 }
 
 fn rows_label(page: &agent_queue::learning_page::LearningPage, id: &str) -> String {
@@ -1148,42 +1541,58 @@ fn rows_label(page: &agent_queue::learning_page::LearningPage, id: &str) -> Stri
         .clone()
 }
 
-/// A parameter's buttons: pin it, ignore it or let the runs decide again, each through the operation Go has.
+/// A parameter's buttons: pin it, ignore it or let the runs decide again, each through the operation Go has. Their state follows what
+/// the page is doing, not the order in which the group and the list answer: the same checks run with either held back.
 fn pins(app: &adw::Application) {
+    for held in ["list", "show"] {
+        pins_with(app, held);
+    }
+}
+
+fn pins_with(app: &adw::Application, held_kind: &str) {
     let scratch = Scratch::new("learning-pins");
     let found = json_of("learning-significance.json");
     let id = found["profile"]["id"].as_str().unwrap().to_string();
     scratch.put("catalog", &json_of("learning-catalog.json"));
     scratch.put("detail", &found);
     scratch.put("queue", &json_of("queue.json"));
-    std::fs::write(scratch.0.join("revision"), "4").unwrap();
     let shell = window(app, Source::Live(stand_in(&scratch)));
     std::fs::write(scratch.0.join("revision"), "4").unwrap();
     wide(&shell);
-    shell.open_learning(&id);
-    settled(&shell, "a group with parameters");
     let page = shell.learning();
+    let button = |name: &str| {
+        page.named_control(name)
+            .map(|w| w.downcast::<gtk::Button>().unwrap())
+    };
+    // One answer is held while the other arrives: the buttons are off while a read is on its way, and on when it ends.
+    let held = scratch.hold(held_kind);
+    shell.open_learning(&id);
+    if held_kind == "list" {
+        // A list that is being read does not turn off what acts on the group (it never replaces the group).
+        until(&shell, "the group", || page.detail().is_some());
+        let pin = button("pin:scope:all:0").expect("Pin is drawn");
+        assert!(pin.is_sensitive(), "a list is being read");
+    } else {
+        until(&shell, "the list", || page.catalog().is_some());
+        assert!(page.detail().is_none());
+    }
+    scratch.release(held_kind, held);
+    settled(&shell, "a group with parameters");
+    for name in ["pin:scope:all:0", "pin:scope:all:1", "pin:flag:-race:0"] {
+        assert!(
+            button(name).expect(name).is_sensitive(),
+            "{name} is on once nothing is being read"
+        );
+    }
     scratch.asked();
     let mut after_pin = found.clone();
     after_pin["revision"] = json!(5);
     after_pin["message"] = json!("Parameter pinned.");
     scratch.put("answer-significance", &after_pin);
     // A parameter with no pin offers Pin and Ignore; one that is pinned offers Unpin; each says which parameter it is for.
-    let pin = page
-        .named_control("pin:scope:all:0")
-        .expect("Pin")
-        .downcast::<gtk::Button>()
-        .unwrap();
-    let ignore = page
-        .named_control("pin:scope:all:1")
-        .expect("Ignore")
-        .downcast::<gtk::Button>()
-        .unwrap();
-    let unpin = page
-        .named_control("pin:flag:-race:0")
-        .expect("Unpin")
-        .downcast::<gtk::Button>()
-        .unwrap();
+    let pin = button("pin:scope:all:0").expect("Pin");
+    let ignore = button("pin:scope:all:1").expect("Ignore");
+    let unpin = button("pin:flag:-race:0").expect("Unpin");
     assert_eq!(pin.label().as_deref(), Some(copy::PIN));
     assert_eq!(ignore.label().as_deref(), Some(copy::IGNORE));
     assert_eq!(unpin.label().as_deref(), Some(copy::UNPIN));
@@ -1214,8 +1623,10 @@ fn pins(app: &adw::Application) {
     let sent: Value =
         serde_json::from_slice(&std::fs::read(scratch.0.join("stdin-significance")).unwrap())
             .unwrap();
-    assert_eq!(sent["pin"], "ignored");
-    assert_eq!(sent["revision"], 5);
+    assert_eq!(
+        (sent["pin"].as_str(), sent["revision"].as_i64()),
+        (Some("ignored"), Some(5))
+    );
     then["revision"] = json!(7);
     scratch.put("answer-significance", &then);
     ignore_clicked(&page, "pin:flag:-race:0");
@@ -1227,9 +1638,12 @@ fn pins(app: &adw::Application) {
         sent,
         json!({"revision": 6, "feature": "flag:-race", "pin": null})
     );
-    assert!(
-        !field(&sent, "pin").is_string(),
-        "a cleared pin is an explicit null"
+    // Two results in a row are both told to a screen reader.
+    assert_eq!(
+        page.successes_announced().len(),
+        3,
+        "{:?}",
+        page.successes_announced()
     );
     shell.window.destroy();
 }
@@ -1240,4 +1654,198 @@ fn ignore_clicked(page: &agent_queue::learning_page::LearningPage, name: &str) {
         .downcast::<gtk::Button>()
         .unwrap()
         .emit_clicked();
+}
+
+/// A change that is on its way, held by the stand-in, and what the person does meanwhile and after: what would replace the page is
+/// not available, a refusal stays until the person acts, edits survive every read, a number is never guessed, and a question that was
+/// confirmed always sends or says why not.
+fn pending_changes(app: &adw::Application) {
+    let (scratch, shell) = page_over(app, "learning-pending");
+    let page = shell.learning();
+    let (c, ctl) = (page.change_controls(), page.controls());
+    let group = page.detail().expect("the first group is open");
+    let id = group.profile.id.clone();
+    assert!(named(c.save));
+    let refused = "Could not confirm the correction. Learning changed since you opened it; refresh before saving Reload to check whether it was applied before retrying. Your edits are preserved.";
+
+    // Unsaved edits survive Refresh, which reads the list only; Reload Group is what discards them, and says so.
+    c.name.set_text("Typed and not saved");
+    page.reload();
+    settled(&shell, "refresh");
+    assert_eq!(c.name.text(), "Typed and not saved");
+    assert!(
+        scratch
+            .asked()
+            .iter()
+            .all(|line| line.starts_with("profiles list")),
+        "Refresh reads the list only"
+    );
+    assert_eq!(
+        ctl.reload.tooltip_text().as_deref(),
+        Some(copy::RELOAD_HELP)
+    );
+
+    // A save that Go will refuse is held; everything that would replace the page waits for it.
+    scratch.put("revision", &json!(9));
+    scratch.put(
+        "answer-edit",
+        &after(&id, "Never shown", 10, "Not applied."),
+    );
+    let held = scratch.hold("edit");
+    c.save.grab_focus();
+    wait_for_focus(&shell, c.save);
+    c.save.emit_clicked();
+    for control in [
+        ctl.search.upcast_ref::<gtk::Widget>(),
+        ctl.significant.upcast_ref(),
+        ctl.project.upcast_ref(),
+        ctl.tool.upcast_ref(),
+        ctl.confidence.upcast_ref(),
+        ctl.next.upcast_ref(),
+        ctl.previous.upcast_ref(),
+        ctl.reload.upcast_ref(),
+    ] {
+        assert!(
+            !control.is_sensitive(),
+            "a control that reads is on while a change runs"
+        );
+    }
+    page.reload();
+    ctl.list
+        .emit_by_name::<()>("row-activated", &[&page.row_widgets()[2].1]);
+    ctl.reload.emit_clicked();
+    assert!(
+        shell.escape(),
+        "Escape is taken, and Close does nothing while a change runs"
+    );
+    assert_eq!(
+        page.selected().as_deref(),
+        Some(id.as_str()),
+        "the group a change is about stays"
+    );
+    scratch.release("edit", held);
+    settled(&shell, "a refused change");
+    let asked = scratch.asked();
+    assert_eq!(
+        asked
+            .iter()
+            .map(|l| l.split(' ').take(2).collect::<Vec<_>>().join(" "))
+            .collect::<Vec<_>>(),
+        ["profiles edit", "profiles list"],
+        "nothing read over the change; the list is read once after it: {asked:?}"
+    );
+    assert_eq!(page.change_error_shown().as_deref(), Some(refused));
+    wait_for_focus(&shell, c.save);
+    assert_eq!(c.name.text(), "Typed and not saved", "the edits stay");
+    // The refusal stays through reads, until the person acts.
+    page.reload();
+    settled(&shell, "a read after the refusal");
+    assert_eq!(page.change_error_shown().as_deref(), Some(refused));
+    ctl.reload.emit_clicked();
+    settled(&shell, "Reload Group");
+    assert!(
+        page.change_error_shown().is_none(),
+        "the person read the group again"
+    );
+    assert_eq!(
+        c.name.text(),
+        group.profile.label,
+        "Reload Group discards the edits"
+    );
+
+    // A list that cannot be read after a change that was not applied says so as a read, not as "the correction was saved".
+    scratch.put("revision", &json!(9));
+    let held = scratch.hold("edit");
+    c.name.set_text("Another try");
+    c.save.emit_clicked();
+    std::fs::write(scratch.0.join("fail-list"), "Learning is locked.").unwrap();
+    scratch.release("edit", held);
+    settled(&shell, "a refused change and a failed list");
+    assert_eq!(page.change_error_shown().as_deref(), Some(refused));
+    assert_eq!(
+        page.error_shown().as_deref(),
+        Some("Could not load learned workloads. Learning is locked.")
+    );
+    // After one that was applied it says what the Mac says.
+    std::fs::remove_file(scratch.0.join("fail-list")).unwrap();
+    scratch.put("revision", &json!(3));
+    scratch.put("answer-edit", &after(&id, "Another try", 4, "Group saved."));
+    c.save.emit_clicked();
+    std::fs::write(scratch.0.join("fail-list"), "Learning is locked.").unwrap();
+    settled(&shell, "an applied change and a failed list");
+    assert_eq!(page.applied_shown().as_deref(), Some("Group saved."));
+    assert_eq!(
+        page.error_shown().as_deref(),
+        Some("The correction was saved, but the list could not refresh. Learning is locked.")
+    );
+    assert!(
+        page.change_error_shown().is_none(),
+        "an applied change clears what an earlier one was refused with"
+    );
+    std::fs::remove_file(scratch.0.join("fail-list")).unwrap();
+    page.reload();
+    settled(&shell, "the list again");
+
+    // A number that could be a thousand or a fraction is not guessed, and the unit switch leaves it as it is.
+    scratch.asked();
+    c.memory.set_text("1,024");
+    c.save.emit_clicked();
+    settled(&shell, "an ambiguous number");
+    assert!(scratch.asked().is_empty(), "nothing is sent");
+    let said = page.change_error_shown().expect("the refusal says why");
+    assert!(
+        said.starts_with("‘1,024’ could mean a thousand or a fraction.") && said.contains("1.0240"),
+        "{said}"
+    );
+    assert_eq!(c.memory.text(), "1,024");
+    c.unit.set_selected(1);
+    assert_eq!(
+        c.memory.text(),
+        "1,024",
+        "a number that is not understood is not rewritten"
+    );
+    c.memory.set_text("1,5");
+    c.unit.set_selected(0);
+    assert_eq!(c.memory.text(), "0.00146484375", "MiB to GiB, as a number");
+    c.unit.set_selected(1);
+    assert_eq!(c.memory.text(), "1.5");
+
+    // A question that was confirmed while the page was reading says why it did nothing.
+    c.memory.set_text("4");
+    c.unit.set_selected(0);
+    page.controls().reload.emit_clicked();
+    settled(&shell, "reload group for the question");
+    let rows = page.row_widgets();
+    page.toggle_of(&rows[1].0).unwrap().emit_clicked();
+    page.toggle_of(&rows[2].0).unwrap().emit_clicked();
+    c.merge.emit_clicked();
+    let question = page.question().expect("merge asks first");
+    assert_eq!(question.response_label("accept").as_str(), copy::MERGE);
+    // The group is being read again when the question is confirmed.
+    let held = scratch.hold("show");
+    ctl.reload.emit_clicked();
+    respond(&question, "accept");
+    assert_eq!(page.change_error_shown().as_deref(), Some(copy::BUSY));
+    scratch.release("show", held);
+    settled(&shell, "the busy question");
+    c.clear.emit_clicked();
+    // The words on each question's confirm button are the Mac's, not an ellipsis that promises another question.
+    c.reset.emit_clicked();
+    assert_eq!(
+        page.question().unwrap().response_label("accept").as_str(),
+        copy::RESET
+    );
+    respond(&page.question().unwrap(), "cancel");
+    let family = page.detail().unwrap().members[0].family.clone();
+    page.named_control(&format!("member-split:{family}"))
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    assert_eq!(
+        page.question().unwrap().response_label("accept").as_str(),
+        copy::SPLIT
+    );
+    respond(&page.question().unwrap(), "cancel");
+    shell.window.destroy();
 }

@@ -459,12 +459,9 @@ fn the_page_words_are_the_shared_page_copy() {
             copy::SPLIT_ITEM
         ]
     );
+    assert_eq!(list("fields")[..1], [copy::RAM_UNIT]);
     assert_eq!(
-        list("fields")[..3],
-        [copy::GROUP_NAME, copy::AUTOMATIC_FIELD, copy::RAM_UNIT]
-    );
-    assert_eq!(
-        list("fields")[3..],
+        list("fields")[1..],
         agent_queue::learning_change::Unit::ALL.map(|unit| unit.name())
     );
     let titles: Vec<&str> = page["filterTitles"]
@@ -525,6 +522,7 @@ fn a_parameters_words_are_the_shared_words() {
         (1.5, "1.5× more"),
         (0.4, "2.5× less"),
         (3.04, "3× more"),
+        (1000.0, "1,000× more"),
     ] {
         finding.differences[0].ratio = ratio;
         assert!(
@@ -544,17 +542,15 @@ fn a_parameters_words_are_the_shared_words() {
 
 #[test]
 fn counts_floors_and_lines_are_spelled_as_the_mac_spells_them() {
-    assert_eq!(learning::plural(1, "run", None), "1 run");
-    assert_eq!(learning::plural(1234, "run", None), "1,234 runs");
-    assert_eq!(learning::plural(0, "workload", None), "0 workloads");
-    assert_eq!(
-        learning::plural(2, "successful run", None),
-        "2 successful runs"
-    );
+    assert_eq!(learning::plural(1, "run"), "1 run");
+    assert_eq!(learning::plural(1234, "run"), "1,234 runs");
+    assert_eq!(learning::plural(0, "workload"), "0 workloads");
+    assert_eq!(learning::plural(2, "successful run"), "2 successful runs");
     assert_eq!(learning::memory_floor(300), "300 bytes");
     assert_eq!(learning::memory_floor(536_870_912), "512 MiB");
     assert_eq!(learning::memory_floor(1_572_864), "1.5 MiB");
     assert_eq!(learning::memory_floor(4_294_967_296), "4 GiB");
+    assert_eq!(learning::memory_floor(1_048_576_000), "1,000 MiB");
     // The Mac spells a double as Swift does: "2.0", never "2".
     assert_eq!(learning::cpu_floor(2.0), "2.0 CPU cores");
     assert_eq!(learning::cpu_floor(1.0), "1.0 CPU core");
@@ -883,4 +879,101 @@ fn a_recording_changes_nothing_and_says_so() {
         .expect_err("a recording cannot change learning")
         .to_string();
     assert_eq!(why, copy::RECORDED);
+}
+
+#[test]
+fn a_typed_number_is_never_guessed() {
+    use change::{Refusal, parse_number};
+    // Fractions, in either sign; a blank field is automatic.
+    for (text, want) in [
+        ("", None),
+        ("   ", None),
+        ("4", Some(4.0)),
+        ("1.5", Some(1.5)),
+        ("1,5", Some(1.5)),
+        ("0,125", Some(0.125)),
+        ("0.125", Some(0.125)),
+        ("00,125", Some(0.125)),
+        (".125", Some(0.125)),
+        ("1,0240", Some(1.024)),
+        ("1,02", Some(1.02)),
+        ("5.", Some(5.0)),
+        (" 12 ", Some(12.0)),
+        ("1024", Some(1024.0)),
+    ] {
+        assert_eq!(parse_number(text), Ok(want), "{text:?}");
+    }
+    // A separator and exactly three digits after a whole part that is not zero could be a thousand: refused, with the text.
+    for text in [
+        "1,024", "1.024", "12,288", "10,000", "100.000", "01,024", "999,999",
+    ] {
+        assert_eq!(
+            parse_number(text),
+            Err(Refusal::Ambiguous(text.into())),
+            "{text:?}"
+        );
+    }
+    // Not a number as Go means it: signs, exponents, spaces inside, two separators, other scripts' digits, nothing, zero.
+    for text in [
+        "-1",
+        "+5",
+        "1e3",
+        "1E3",
+        "1 024",
+        "1.234,5",
+        "1,234.5",
+        "1,234,567",
+        "1..5",
+        ",",
+        ".",
+        "٣",
+        "１２",
+        "4 GiB",
+        "inf",
+        "NaN",
+        "0",
+        "0.0",
+        "0,000",
+    ] {
+        assert_eq!(parse_number(text), Err(Refusal::Invalid), "{text:?}");
+    }
+    // The same in every field and unit: the sentence names the number, and what to write instead.
+    let detail = detail();
+    for unit in Unit::ALL {
+        let ambiguous = change::edit(&detail, &draft("A", "1,024", "", unit)).unwrap_err();
+        assert!(
+            ambiguous.starts_with("‘1,024’ could mean a thousand or a fraction."),
+            "{ambiguous}"
+        );
+        assert!(
+            ambiguous.contains("as 1024,") && ambiguous.contains("as 1.0240."),
+            "{ambiguous}"
+        );
+        let cpu = change::edit(&detail, &draft("A", "", "1.024", unit)).unwrap_err();
+        assert!(
+            cpu.contains("as 1024,") && cpu.contains("as 1.0240."),
+            "{cpu}"
+        );
+        assert_eq!(
+            change::edit(&detail, &draft("A", "1e3", "", unit)).unwrap_err(),
+            detail.rules.memory_number_invalid
+        );
+        assert_eq!(
+            change::edit(&detail, &draft("A", "", "-2", unit)).unwrap_err(),
+            detail.rules.cpu_number_invalid
+        );
+        // Fractions and wholes become the bytes the unit says, whichever separator was typed.
+        let half = change::edit(&detail, &draft("A", "0,5", "", unit)).unwrap();
+        assert_eq!(
+            body(&half)["memoryFloorBytes"],
+            (0.5 * unit.bytes()).round() as i64,
+            "{unit:?}"
+        );
+        let whole = change::edit(&detail, &draft("A", "1024", "", unit)).unwrap();
+        assert_eq!(
+            body(&whole)["memoryFloorBytes"],
+            (1024.0 * unit.bytes()).round() as i64,
+            "{unit:?}"
+        );
+    }
 }

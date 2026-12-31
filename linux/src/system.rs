@@ -776,7 +776,9 @@ impl System {
     }
 
     fn resources_update(&self, snapshot: &Snapshot, scheduler: &Scheduler) {
-        self.resources.set_description(Some(&scheduler.summary));
+        // Go's words are text: a group's description and a row's subtitle parse markup, so a `<` or `&` is escaped.
+        self.resources
+            .set_description(Some(&crate::agents::escape(&scheduler.summary)));
         let Some(host) = scheduler.host.as_ref() else {
             for widget in [
                 self.memory.root.upcast_ref::<gtk::Widget>(),
@@ -872,7 +874,8 @@ impl System {
         self.brake_list.set_visible(state.is_some());
         self.brake.set_visible(state.is_some());
         if let Some(state) = state {
-            self.brake.set_subtitle(&state.detail);
+            self.brake
+                .set_subtitle(&crate::agents::escape(&state.detail));
             self.brake_word.set_label(&state.word);
             style::set_tone(&self.brake_word, state.tone);
         }
@@ -886,7 +889,7 @@ impl System {
         self.now_list.set_visible(reason.is_some());
         self.now.set_visible(reason.is_some());
         if let Some(reason) = reason {
-            self.now.set_subtitle(reason);
+            self.now.set_subtitle(&crate::agents::escape(reason));
         }
     }
 

@@ -56,7 +56,7 @@
     "pins": ["Pin", "Ignore", "Unpin", "Stop Ignoring"],
     "pinHelps": ["Always estimate jobs with this parameter separately", "Never estimate jobs with this parameter separately", "Let the measured runs decide again"],
     "menu": ["Show Group", "Add to Merge Selection", "Remove from Merge Selection", "Merge Selection into This Group…", "Split into Its Own Group…"],
-    "fields": ["Group name", "Automatic", "RAM unit", "GiB", "MiB"],
+    "fields": ["RAM unit", "GiB", "MiB"],
     "confirmFailed": "Could not confirm the correction. {} Reload to check whether it was applied before retrying. Your edits are preserved.",
     "refreshFailed": "The correction was saved, but the list could not refresh. {}",
     "otherWorkload": "Controller returned a different workload. Reload before trying again."
