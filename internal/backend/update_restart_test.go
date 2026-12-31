@@ -253,7 +253,7 @@ func TestRealDaemonUpdateRestartReadoptsRunningJobs(t *testing.T) {
 	if err := os.WriteFile(gap, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("gapped") })
+	f.untilStarted(running, "gapped")
 
 	f.setBuild(391)
 	queueRestartFixture(t, f)

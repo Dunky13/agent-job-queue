@@ -242,7 +242,7 @@ func TestRealDaemonCrashKeepsAnOperatorPauseDeliberate(t *testing.T) {
 func TestRealDaemonWorkerOutcomeSurvivesDaemonDeath(t *testing.T) {
 	f := daemonAcceptance(t)
 	client := f.launch(testShell, "-c", `printf attempt >> "$1"; while [ ! -f "$2" ]; do sleep .05; done; printf survived; exit 23`, "fixture", filepath.Join(f.root, "attempts"), filepath.Join(f.root, "release"))
-	fixtureUntil(t, 8*time.Second, func() bool { _, e := os.Stat(filepath.Join(f.root, "attempts")); return e == nil })
+	f.untilStarted(client, "attempts")
 	id := f.taskIDs()[0]
 	if e := f.daemon.Process.Kill(); e != nil {
 		t.Fatal(e)

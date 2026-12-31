@@ -89,31 +89,17 @@ func fixtureUntilExplained(t *testing.T, timeout time.Duration, predicate func()
 }
 
 // untilSnapshot polls g.Snapshot until holds accepts it. A failed poll is not a
-// reason to stop, but the failure says what the polls saw: how many calls, how many
-// failed with which last error, the slowest call, the time all of it took and the tasks
-// of the last answer. A call that blocks overruns timeout by up to the control
-// deadline: an elapsed time far past timeout with one slow call is a daemon that did
-// not answer, one near timeout with fast calls is a condition that never held.
+// reason to stop, but the failure says what the polls saw (see snapshotPolls). A call
+// that blocks overruns timeout by up to the control deadline: an elapsed time far
+// past timeout with one slow call is a daemon that did not answer, one near timeout
+// with fast calls is a condition that never held.
 func untilSnapshot(t *testing.T, g *Gate, timeout time.Duration, holds func(Object) bool) {
 	t.Helper()
-	var calls, failed, tasks int
-	var lastErr error
-	var slowest time.Duration
-	started := time.Now()
+	var polls snapshotPolls
 	fixtureUntilExplained(t, timeout, func() bool {
-		began := time.Now()
-		snapshot, err := g.Snapshot()
-		calls++
-		slowest = max(slowest, time.Since(began))
-		if err != nil {
-			failed, lastErr = failed+1, err
-			return false
-		}
-		tasks = len(obj(snapshot["tasks"]))
-		return holds(snapshot)
-	}, func() string {
-		return fmt.Sprintf("snapshot polls over %s: %d calls, %d failed (last error: %v), slowest %s, tasks in the last answer: %d", time.Since(started).Round(time.Millisecond), calls, failed, lastErr, slowest, tasks)
-	})
+		snapshot, err := polls.poll(g)
+		return err == nil && holds(snapshot)
+	}, polls.String)
 }
 
 // untilClientRuns waits like fixtureUntil, but a client that ends first fails the
@@ -331,15 +317,19 @@ func daemonAcceptanceImage(t *testing.T, install func(root string) string) *daem
 		if t.Failed() {
 			frozen = f.freezeForDiagnosis()
 		}
-		snapshot, err := g.Snapshot()
-		if err != nil {
-			t.Logf("cleanup could not read the queue, so it cancelled nothing: %v", err)
-		}
-		for key, raw := range obj(snapshot["tasks"]) {
-			id, _ := strconv.Atoi(key)
-			name, _, _ := TaskStatus(obj(raw))
-			if name != "Done" {
-				_ = Cancel(g, id)
+		// A frozen fixture has no daemon left to cancel through: the diagnosis ended it
+		// and killed every group it could name, so reading the queue would only fail.
+		if frozen == "" {
+			snapshot, err := g.Snapshot()
+			if err != nil {
+				t.Logf("cleanup could not read the queue, so it cancelled nothing: %v", err)
+			}
+			for key, raw := range obj(snapshot["tasks"]) {
+				id, _ := strconv.Atoi(key)
+				name, _, _ := TaskStatus(obj(raw))
+				if name != "Done" {
+					_ = Cancel(g, id)
+				}
 			}
 		}
 		for _, client := range f.clients {
@@ -551,10 +541,6 @@ func (f *daemonFixture) taskIDs() []int {
 	}
 	return ids
 }
-func (f *daemonFixture) waitJobs(n int) {
-	f.t.Helper()
-	untilSnapshot(f.t, f.gate, 8*time.Second, func(snapshot Object) bool { return len(obj(snapshot["tasks"])) == n })
-}
 
 func TestRealDaemonConcurrentSubmittersRemainExclusive(t *testing.T) {
 	f := daemonAcceptance(t)
@@ -572,7 +558,7 @@ func TestRealDaemonConcurrentSubmittersRemainExclusive(t *testing.T) {
 func TestRealDaemonCallerDeathDoesNotReleaseWork(t *testing.T) {
 	f := daemonAcceptance(t)
 	client := f.launch(testShell, "-c", "echo started > started; sleep 0.5; echo done > done")
-	fixtureUntil(t, 8*time.Second, func() bool { _, err := os.Stat(filepath.Join(f.root, "started")); return err == nil })
+	f.untilStarted(client, "started")
 	if err := client.command.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -580,14 +566,14 @@ func TestRealDaemonCallerDeathDoesNotReleaseWork(t *testing.T) {
 	if _, err := os.Stat(f.gate.Slot); err != nil {
 		t.Fatal("caller death removed worker lease", err)
 	}
-	fixtureUntil(t, 8*time.Second, func() bool { _, err := os.Stat(filepath.Join(f.root, "done")); return err == nil })
+	f.untilStarted(nil, "done")
 	fixtureUntil(t, 8*time.Second, func() bool { _, err := os.Stat(f.gate.Slot); return os.IsNotExist(err) })
 }
 
 func TestRealDaemonLimitAndStartOverrideIsolation(t *testing.T) {
 	f := daemonAcceptance(t)
 	first := f.launch(testShell, "-c", "echo started > first; while [ ! -f release ]; do sleep 0.1; done")
-	fixtureUntil(t, 8*time.Second, func() bool { _, err := os.Stat(filepath.Join(f.root, "first")); return err == nil })
+	f.untilStarted(first, "first")
 	second := f.launch(testShell, "-c", "trap 'exit 130' INT HUP; echo started > second; while [ ! -f release ]; do sleep 0.1; done")
 	f.waitJobs(2)
 	third := f.launch(testShell, "-c", "echo started > third")
@@ -615,7 +601,7 @@ func TestRealDaemonLimitAndStartOverrideIsolation(t *testing.T) {
 	if err = StartJob(f.gate, secondID); err != nil {
 		t.Fatal(err)
 	}
-	fixtureUntil(t, 8*time.Second, func() bool { _, err := os.Stat(filepath.Join(f.root, "second")); return err == nil })
+	f.untilStarted(nil, "second")
 	if err = Cancel(f.gate, secondID); err != nil {
 		t.Fatal(err)
 	}
@@ -648,7 +634,7 @@ func TestRealDaemonLimitAndStartOverrideIsolation(t *testing.T) {
 func TestRealDaemonPausedQueuePassesCommandsThrough(t *testing.T) {
 	f := daemonAcceptance(t)
 	running := f.launch(testShell, "-c", "echo started > started; while [ ! -e release ]; do sleep 0.05; done")
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("started") })
+	f.untilStarted(running, "started")
 	queued := f.launch(testShell, "-c", "echo $AGENT_HEAVY_ACTIVE > queued-ran; exit 3")
 	f.waitJobs(2)
 	runningID, queuedID := -1, -1
@@ -704,7 +690,7 @@ func mustTask(t *testing.T, g *Gate, id int) Object {
 func TestRealDaemonCrashRetainsOwnershipAndPausesRestart(t *testing.T) {
 	f := daemonAcceptance(t)
 	first := f.launch(testShell, "-c", "echo started > crash-started; sleep 60")
-	fixtureUntil(t, 8*time.Second, func() bool { _, err := os.Stat(filepath.Join(f.root, "crash-started")); return err == nil })
+	f.untilStarted(first, "crash-started")
 	f.waitJobs(1)
 	firstID := f.taskIDs()[0]
 	second := f.launch(testShell, "-c", "echo forbidden > crash-forbidden")

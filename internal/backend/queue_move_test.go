@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 func moveFixture(t *testing.T) (*queueDaemon, []Object, Object) {
@@ -476,7 +475,7 @@ func TestMoveKeepsValueWhenOrderAlreadyHolds(t *testing.T) {
 func TestMoveRefusalExitsWith125ThroughTheCLI(t *testing.T) {
 	f := daemonAcceptance(t)
 	f.launch(testShell, "-c", "touch ready; while [ ! -f release ]; do sleep .05; done")
-	fixtureUntil(t, 8*time.Second, func() bool { _, err := os.Stat(filepath.Join(f.root, "ready")); return err == nil })
+	f.untilStarted(nil, "ready")
 	f.launch(testShell, "-c", "true")
 	f.waitJobs(2)
 	f.launch(testShell, "-c", "true")
