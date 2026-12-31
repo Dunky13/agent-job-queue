@@ -127,8 +127,7 @@ public partial class App : Application, IDisposable
             supervisor = new HelperSupervisor(AppContext.BaseDirectory, AppBuild.Number, new WindowsSuperviseLauncher(), new ProcessRunner(), prepare: images.Prepare,
                 setup: options.SkipSetupCheck ? null : setup.AskAsync);
             supervisor.Changed += () => queue.TryEnqueue(OnSupervisorChanged);
-            // Off the UI thread: the build probe and the setup question start processes and read files.
-            Fault.Run(() => Task.Run(() => supervisor.StartAsync()));
+            Fault.Run(() => supervisor.StartAsync()); // off the UI thread inside: the restore, the build probe and the setup question start processes and read files
         }
         // With helpers to supervise, the first read waits for supervise to report Ready or Failed: before that no daemon
         // answers, and the read would only show a "Cannot load the queue" error under the Starting bar.
@@ -193,7 +192,7 @@ public partial class App : Application, IDisposable
                 if (request.Setup)
                 {
                     window!.RequestSetup();
-                    if (supervisor is { } helpers) Fault.Run(() => Task.Run(helpers.CheckAgainAsync));
+                    if (supervisor is { } helpers) Fault.Run(helpers.CheckAgainAsync);
                 }
                 else if (request.Page is { } page) window!.ShowPage(page);
                 else window!.Reveal();
@@ -238,7 +237,7 @@ public partial class App : Application, IDisposable
         var failed = helpers.Startup == Startup.Failed;
         tray.SetStartup(helpers.Startup is Startup.Starting or Startup.Failed ? helpers.Message : "", failed);
         window?.ShowStartup(helpers.Startup, helpers.Message, helpers.RetryAsync);
-        window?.ShowSetup(helpers.Setup, helpers.CheckAgainAsync);
+        window?.ShowSetup(helpers.Setup, helpers.CheckAgainAsync, helpers.SuperviseProcessId != 0);
         if (helpers.Startup is Startup.Ready or Startup.Failed) StartMonitor();
         OnQueueChanged();
     }

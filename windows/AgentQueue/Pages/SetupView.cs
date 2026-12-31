@@ -29,16 +29,21 @@ internal sealed partial class SetupView : UserControl
     private readonly NoticeLine local = new();
     private readonly Button quitButton, againButton, doneButton;
     private readonly ScrollViewer scroller;
+    private readonly Action pressed;
     private SetupState state = SetupState.Checking;
+    // The last answer, which the page keeps showing while it asks again (the question is not an answer), and the one the cards were drawn for.
+    private SetupState? answer, drawn;
     private SetupState? announced;
+    private bool dismissable, pressedSince;
     private Task? check;
 
-    public SetupView(IDesktop desktop, Func<Task> checkAgain, Action done, Action quit)
+    public SetupView(IDesktop desktop, Func<Task> checkAgain, Action done, Action quit, Action pressed)
     {
         this.desktop = desktop;
         this.checkAgain = checkAgain;
         this.done = done;
         this.quit = quit;
+        this.pressed = pressed;
         quitButton = Ui.Named(new Button { Content = SetupWords.Quit }, SetupWords.Quit);
         againButton = Ui.Named(new Button { Content = SetupWords.CheckAgain }, SetupWords.CheckAgain);
         doneButton = Ui.Named(new Button { Content = SetupWords.Done, Visibility = Visibility.Collapsed }, SetupWords.Done);
@@ -71,15 +76,23 @@ internal sealed partial class SetupView : UserControl
         Render();
     }
 
-    /// <summary>Shows an answer. A result (anything but the question being asked) is told to a screen reader once.</summary>
-    public void Show(SetupState next)
+    /// <summary>
+    /// Shows a state. The same state shown again changes nothing (a supervisor's helper line is no reason to rebuild the cards under the keyboard). A result is told to a
+    /// screen reader once, when it is not the one told before; a person who pressed Check again is told the result even when it is the same. canDismiss is whether Done
+    /// may take the page down: the helpers are running, so a requirement is not stopping anything.
+    /// </summary>
+    public void Show(SetupState next, bool canDismiss)
     {
+        if (ReferenceEquals(next, state) && canDismiss == dismissable) return;
         state = next;
+        dismissable = canDismiss;
+        if (next.Kind != SetupKind.Checking) answer = next;
         Render();
         Seen(next);
-        if (next.Kind != SetupKind.Checking && !ReferenceEquals(announced, next))
+        if (next.Kind != SetupKind.Checking && (!ReferenceEquals(announced, next) || pressedSince))
         {
             announced = next;
+            pressedSince = false;
             Announce.Say(headline, SetupWords.Announcement(headline.Text, next.Issues.Count), refusal: next.Kind != SetupKind.Ready);
         }
     }
@@ -87,14 +100,16 @@ internal sealed partial class SetupView : UserControl
     // The launch check's proof waits for answers on the page; a release build has no such hook.
     partial void Seen(SetupState next);
 
-    /// <summary>Puts the keyboard on the button the page expects next: Done once all is well, else Check again.</summary>
-    public bool FocusPrimary() => (state.Kind == SetupKind.Ready ? doneButton : againButton).Focus(FocusState.Programmatic);
+    /// <summary>Puts the keyboard on the button the page expects next: Done once all is well, else Check again. False when the page is not loaded, so the caller asks again later.</summary>
+    public bool FocusPrimary() => (answer?.Kind == SetupKind.Ready ? doneButton : againButton).Focus(FocusState.Programmatic);
 
     private void CheckAgain()
     {
         // A press during a check is dropped, not queued; the button stays enabled so the keyboard is never taken from it.
         if (check is { IsCompleted: false }) return;
         local.Hide();
+        pressedSince = true;
+        pressed();
         var started = checkAgain();
         check = started;
         Fault.Run(() => started);
@@ -103,11 +118,14 @@ internal sealed partial class SetupView : UserControl
     private void Render()
     {
         var kind = state.Kind;
-        ring.IsActive = kind == SetupKind.Checking;
-        ring.Visibility = kind == SetupKind.Checking ? Visibility.Visible : Visibility.Collapsed;
+        var asking = kind == SetupKind.Checking;
+        // While it asks again the page keeps the last answer's requirements, so nothing under the keyboard is rebuilt or goes away for the question.
+        var shown = asking ? answer : state;
+        ring.IsActive = asking;
+        ring.Visibility = asking ? Visibility.Visible : Visibility.Collapsed;
         (headline.Text, var detail) = kind switch
         {
-            SetupKind.Checking => (SetupWords.Checking, ""),
+            SetupKind.Checking => (SetupWords.Checking, state.Message == SetupWords.Checking ? "" : state.Message),
             SetupKind.Ready => (SetupWords.Ready, SetupWords.ReadyDetail),
             SetupKind.Stalled => (SetupWords.Stalled, state.Message),
             SetupKind.Unavailable => (SetupWords.Unavailable, state.Message),
@@ -115,20 +133,32 @@ internal sealed partial class SetupView : UserControl
             _ => (SetupWords.Review, state.Issues.Count == 0 ? state.Message : ""),
         };
         var good = kind == SetupKind.Ready;
-        headline.Style = kind == SetupKind.Checking ? Ui.Style("BodyStrongTextBlockStyle") : Ui.ToneStyle(good ? Tone.Positive : Tone.Caution, strong: true);
-        statusIcon.Visibility = kind == SetupKind.Checking ? Visibility.Collapsed : Visibility.Visible;
+        headline.Style = asking ? Ui.Style("BodyStrongTextBlockStyle") : Ui.ToneStyle(good ? Tone.Positive : Tone.Caution, strong: true);
+        statusIcon.Visibility = asking ? Visibility.Collapsed : Visibility.Visible;
         statusIcon.Glyph = good ? NoticeLine.Done : NoticeLine.Warning;
         statusIcon.Foreground = headline.Foreground;
         note.Text = detail;
         note.Visibility = detail.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        issues.Children.Clear();
-        if (kind == SetupKind.Attention)
+        if (!ReferenceEquals(drawn, shown))
         {
-            foreach (var issue in state.Issues) issues.Children.Add(IssueCard(issue));
+            drawn = shown;
+            issues.Children.Clear();
+            if (shown?.Kind == SetupKind.Attention)
+            {
+                foreach (var issue in shown.Issues) issues.Children.Add(IssueCard(issue));
+            }
+            else if (shown?.Kind == SetupKind.Unavailable)
+            {
+                // The installation may be what is wrong (the program that answers is gone): running the installer again is the recovery.
+                var recoveries = new FlowPanel { Spacing = Ui.Space(2) };
+                if (ActionButton(new SetupRecovery { Id = "download-release", Title = SetupWords.DownloadRelease, Destructive = false }, null) is { } download) recoveries.Children.Add(download);
+                issues.Children.Add(recoveries);
+            }
         }
-        doneButton.Visibility = kind == SetupKind.Ready ? Visibility.Visible : Visibility.Collapsed;
-        againButton.Style = kind == SetupKind.Ready ? null : Ui.Style("AccentButtonStyle");
-        doneButton.Style = Ui.Style("AccentButtonStyle");
+        var allGood = (asking ? answer : state)?.Kind == SetupKind.Ready;
+        doneButton.Visibility = allGood || dismissable ? Visibility.Visible : Visibility.Collapsed;
+        againButton.Style = allGood ? null : Ui.Style("AccentButtonStyle");
+        doneButton.Style = allGood ? Ui.Style("AccentButtonStyle") : null;
     }
 
     private Border IssueCard(SetupIssue issue)
@@ -161,7 +191,7 @@ internal sealed partial class SetupView : UserControl
         var actions = new FlowPanel { Spacing = Ui.Space(2) };
         foreach (var action in issue.Actions)
         {
-            var button = ActionButton(action, issue);
+            var button = ActionButton(action, issue.Path);
             if (button is not null) actions.Children.Add(button);
         }
         if (actions.Children.Count > 0) column.Children.Add(actions);
@@ -169,12 +199,12 @@ internal sealed partial class SetupView : UserControl
     }
 
     // Only the recoveries Windows has. An id this app does not know gets no button: it cannot be run, and nothing guesses at it.
-    private Button? ActionButton(SetupRecovery action, SetupIssue issue)
+    private Button? ActionButton(SetupRecovery action, string? path)
     {
         Action? run = action.Id switch
         {
             "download-release" => () => desktop.OpenAddress(SetupWords.ReleasesUrl),
-            "reveal" when !string.IsNullOrEmpty(issue.Path) => () => desktop.RevealProgram(issue.Path),
+            "reveal" when !string.IsNullOrEmpty(path) => () => desktop.RevealProgram(path),
             _ => null,
         };
         if (run is null) return null;

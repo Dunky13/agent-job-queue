@@ -18,16 +18,25 @@ public sealed record SetupState(SetupKind Kind, string Message, IReadOnlyList<Se
 
     public static SetupState Ready => new(SetupKind.Ready, "", []);
 
+    /// <summary>The question under way while Go asks for time: the page, if it is up, says why (a wait shows nowhere else).</summary>
+    public static SetupState Asking(string reason) => new(SetupKind.Checking, reason, []);
+
     /// <summary>Whether <c>supervise</c> may start: only after Go said there is nothing to do.</summary>
     public bool AllowsStart => Kind == SetupKind.Ready;
 
     /// <summary>
-    /// Whether the setup page is up for this state. A requirement, a wait that ran out and a check that could not answer always show it; the question being asked
-    /// and the all-clear show it only for a person who asked for the page (<c>--setup</c>) or has it up already (Check again, until Done). So a start with a sound
-    /// install, whose states are only those two, shows nothing.
+    /// Whether the setup page is up for this state. A requirement, a wait that ran out and a check that could not answer always show it. The question being asked keeps a page that
+    /// is up, and shows one for a person who asked; the all-clear shows it only for a person who asked: <paramref name="asked"/> is <c>--setup</c> or a press of Check again. So a
+    /// start with a sound install, whose states are only those two, shows nothing, and a page that came up by itself leaves by itself once Go says there is nothing to do.
     /// </summary>
-    public bool ShowsPage(bool requested, bool visible) =>
-        Kind is SetupKind.Attention or SetupKind.Stalled or SetupKind.Unavailable || (Kind is SetupKind.Checking or SetupKind.Ready && (requested || visible));
+    public bool ShowsPage(bool asked, bool visible) =>
+        Kind is SetupKind.Attention or SetupKind.Stalled or SetupKind.Unavailable || (Kind == SetupKind.Checking && (asked || visible)) || (Kind == SetupKind.Ready && asked);
+
+    /// <summary>Whether this says what <paramref name="other"/> says: the same kind, words and requirements (with their recoveries), however they were asked for.</summary>
+    public bool Same(SetupState? other) =>
+        other is not null && Kind == other.Kind && Message == other.Message && Issues.Count == other.Issues.Count
+        && Issues.Zip(other.Issues).All(pair => pair.First.Id == pair.Second.Id && pair.First.Title == pair.Second.Title && pair.First.Detail == pair.Second.Detail
+            && pair.First.Path == pair.Second.Path && pair.First.Actions.Select(a => a.Id).SequenceEqual(pair.Second.Actions.Select(a => a.Id)));
 }
 
 /// <summary>
@@ -51,7 +60,8 @@ public sealed class SetupCheck(IProcessRunner runner, string executable)
         }
         catch (ClientException error)
         {
-            return Unavailable(error.Message);
+            // The runner's deadline sentence is about a queue change; this is a question about the installation.
+            return Unavailable(error.Message.StartsWith("The queue did not respond within", StringComparison.Ordinal) ? $"The installation check did not answer within {(int)Deadline.TotalSeconds} seconds." : error.Message);
         }
         if (result.ExitCode != 0) return Unavailable(result.Output.Trim().Length > 0 ? result.Output.Trim() : $"agent-heavy ended with exit code {result.ExitCode}.");
         SetupAnswer answer;

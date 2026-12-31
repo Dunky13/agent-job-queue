@@ -73,7 +73,8 @@ internal sealed class ShellDesktop : IDesktop
         // explorer.exe from the Windows directory, never found through the search path. A missing program is why the person is here, so its folder opens instead.
         var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
         var arguments = File.Exists(program) ? "/select,\"" + program + "\"" : "\"" + Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)) + "\"";
-        using var _ = Process.Start(new ProcessStartInfo(explorer) { UseShellExecute = false, Arguments = arguments });
+        // Through the shell, as Reveal's: a direct start can hand Explorer the handles of whatever started this app.
+        using var _ = Process.Start(new ProcessStartInfo(explorer) { UseShellExecute = true, Arguments = arguments });
     }
 
     public void OpenAddress(string url)

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -55,9 +56,51 @@ var installApp = filepath.Join("Programs", "Agent Queue")
 // installation, so the preflight reports it as its own issue, with no recovery that would not help.
 type installProfileError struct{ error }
 
+// installRealPath is the path a directory really has: resolved once through its handle, so a junction or a symbolic link anywhere above it (a moved profile, a
+// Local AppData folder on another drive) is replaced by the folders it leads to, and spelled the way the file system spells it. The walk then checks that real chain,
+// owner and write access of every folder in it, and refuses any reparse point it meets there. A network path is never resolved.
+func installRealPath(path string) (string, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return "", err
+	}
+	handle, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseHandle(handle)
+	buffer := make([]uint16, windows.MAX_LONG_PATH)
+	length, err := windows.GetFinalPathNameByHandle(handle, &buffer[0], uint32(len(buffer)), 0 /* FILE_NAME_NORMALIZED */)
+	if err != nil {
+		return "", err
+	}
+	if int(length) > len(buffer) {
+		return "", errors.New("the path is too long to resolve")
+	}
+	final := windows.UTF16ToString(buffer[:length])
+	switch {
+	case strings.HasPrefix(final, `\\?\UNC\`):
+		return "", errors.New("a network path is not an installation")
+	case strings.HasPrefix(final, `\\?\`) && len(final) > 6 && final[5] == ':':
+		return final[4:], nil
+	}
+	return "", errors.New("the path has no drive")
+}
+
+// installResolve is installRealPath, or the path itself when it cannot be resolved (it is not there, or not ours to read): such a path is then compared as it is
+// written, and a name that is not there matches nothing that is.
+func installResolve(path string) string {
+	if real, err := installRealPath(path); err == nil {
+		return real
+	}
+	return path
+}
+
 // installLocation is the one directory the installer's default places the app in. The local application data folder is
-// the known folder, never an environment variable, and must sit inside the profile that the directory walk anchors on. A
-// test binary names a profile with AGENT_HEAVY_TEST_HOME; testing.Testing is false in every release binary.
+// the known folder, never an environment variable. It is resolved once to the folder it really is, so a profile or a Local AppData folder that
+// was moved (to another drive, behind a junction) is the same installation Inno installs into, and the walk checks that real chain: it need not lie
+// inside the profile, which anchors the walk where the install is under it and otherwise the first folder the user owns. A test binary names a profile
+// with AGENT_HEAVY_TEST_HOME; testing.Testing is false in every release binary.
 func installLocation(home string) (string, error) {
 	if home == "" {
 		return "", installProfileError{errors.New("Your profile folder cannot be found, so the installation cannot be verified")}
@@ -69,10 +112,11 @@ func installLocation(home string) (string, error) {
 			return "", installProfileError{fmt.Errorf("Your local application data folder cannot be read, so the installation cannot be verified: %w", err)}
 		}
 	}
-	if !installUnder(home, local) {
-		return "", installProfileError{errors.New("Your local application data folder is outside your profile, so the installation cannot be verified")}
+	real, err := installRealPath(local)
+	if err != nil {
+		return "", installProfileError{fmt.Errorf("Your local application data folder cannot be read, so the installation cannot be verified: %w", err)}
 	}
-	return filepath.Join(local, installApp), nil
+	return filepath.Join(real, installApp), nil
 }
 
 // installUnder says child is a name inside parent, compared the way the file system does.
@@ -85,7 +129,9 @@ func installValidateAppPath(home, app string) error {
 	if err != nil {
 		return err
 	}
-	if !integrationValidPath(app) || filepath.Clean(app) != app || !samePath(app, location) {
+	// The folder is compared as what it really is, so the installer's folder reached through a junction is the installer's folder; a name that cannot be
+	// resolved is compared as written.
+	if !integrationValidPath(app) || filepath.Clean(app) != app || !samePath(installResolve(app), location) {
 		return errors.New("Uninstall Agent Queue, then run its installer again")
 	}
 	return nil
@@ -318,6 +364,10 @@ func installPreflight(app string) installPreflightReport {
 		err = installProfileError{fmt.Errorf("Your profile folder cannot be read, so the installation cannot be verified: %w", err)}
 	} else {
 		err = installValidateAppPath(home, app)
+	}
+	if err == nil {
+		// The walk checks the folder as it really is (see installRealPath), whichever way the app reached it.
+		app = installResolve(app)
 	}
 	return installReport(app, err)
 }

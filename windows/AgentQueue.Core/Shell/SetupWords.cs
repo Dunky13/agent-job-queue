@@ -20,7 +20,8 @@ public static class SetupWords
     public const string Ready = "Agent Queue is set up.";
     public const string ReadyDetail = "The installation is sound and nothing is waiting.";
     public const string Done = "Done";
-    public const string Stalled = "Setup is still waiting. Select Check again when the previous version has finished exiting.";
+    public const string Stalled = "Setup is still waiting. Agent Queue asks again by itself and starts once the wait is over, or select Check again.";
+    public const string DownloadRelease = "Download current release";
     public const string Unavailable = "Setup could not check the installation.";
     public const string ShowFile = "Show affected file";
     public const string OpenFailed = "Cannot open that: {}";

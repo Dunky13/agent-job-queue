@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/Dunky13/agent-job-queue/internal/paths"
 )
@@ -28,7 +30,7 @@ type windowsSetupFacts struct {
 	locks []setupLock
 }
 
-// setupHolderHint is what an operator can do about a holder Agent Queue did not start: the installer cannot, and the app
+// setupHolderHint is what an operator can do about a named holder Agent Queue did not start: the installer cannot, and the app
 // never ends another process.
 const setupHolderHint = " Quit that process (Task Manager lists it as agent-heavy or agent-remote), then check again."
 
@@ -62,7 +64,7 @@ func decideSetupNextWindows(facts windowsSetupFacts) setupNextResult {
 	}
 	switch {
 	case len(refused.Issues) > 0:
-		result.Action, result.Reason, result.Issues = setupAsk, refused.Issues[0].Detail, refused.Issues
+		result.Action, result.Reason, result.Issues = setupAsk, refused.Issues[0].Title, refused.Issues
 	case exiting:
 		result.Action, result.Reason = setupWait, "The previous version of Agent Queue is still exiting…"
 	}
@@ -78,6 +80,9 @@ func windowsSetupAnswer(directory, state string) setupNextResult {
 		return decideSetupNextWindows(facts)
 	}
 	facts.report = installPreflight(directory)
+	// A profile that cannot be read is no fault of the installation and shows nothing wrong with it: today's app starts, and so it does here. (The installation
+	// check's own report, `install --preflight`, still says it.)
+	facts.report.Issues = slices.DeleteFunc(facts.report.Issues, func(issue installPreflightIssue) bool { return strings.HasPrefix(issue.ID, "profile-folder") })
 	if len(facts.report.Issues) == 0 {
 		facts.locks = windowsSetupLocks(directory, state)
 	}

@@ -761,11 +761,17 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           Assert-That ($setup.kind -eq 'Attention' -and $setup.headline -eq 'Review these requirements before continuing.') "the setup page says '$($setup.headline)' ($($setup.kind))."
           Assert-That (@($setup.issues).Count -eq 1 -and @($setup.issues)[0] -like 'Agent Queue has a file that cannot be verified. agent-remote.exe:*') "the requirements are named $(@($setup.issues) -join ' | ')."
           Assert-That ((@($setup.buttons) -join '|') -eq 'Download current release|Show affected file|Quit|Check again') "the buttons are $(@($setup.buttons) -join '|'), expected the recoveries, Quit and Check again."
+          Assert-That ($setup.focus -eq 'button Check again') "the keyboard is on '$($setup.focus)' when the page arrives, expected Check again."
           $expectedControls = @('Download current release', 'Show affected file', 'Quit', 'Check again')
         } else {
           Assert-That ($setup.kind -eq 'Ready' -and $setup.headline -eq 'Agent Queue is set up.' -and $setup.note -eq 'The installation is sound and nothing is waiting.') "the setup page says '$($setup.headline)' / '$($setup.note)' ($($setup.kind))."
           Assert-That (@($setup.issues).Count -eq 0) 'the all-good page lists a requirement.'
           Assert-That ((@($setup.buttons) -join '|') -eq 'Quit|Check again|Done') "the buttons are $(@($setup.buttons) -join '|'), expected Quit, Check again and Done."
+          Assert-That ($setup.focus -eq 'button Done') "the keyboard is on '$($setup.focus)' when the page arrives, expected Done."
+          # The page is mostly one colour by design, so it proves it is drawn through its parts: the capture below must show each of them, with real bounds, not one colour.
+          $named = @($setup.regions | ForEach-Object { $_.name })
+          foreach ($part in 'headline', 'note', 'Quit', 'Check again', 'Done') { Assert-That ($named -contains $part) "the page reports no bounds for '$part': $($named -join ', ')." }
+          foreach ($region in @($setup.regions)) { Assert-That ($region.width -gt 0 -and $region.height -gt 0) "the '$($region.name)' part has no size: $($region | ConvertTo-Json -Compress)." }
           $expectedControls = @('Quit', 'Check again', 'Done')
         }
         Assert-That (-not [bool]$setup.checking) 'the setup page is still checking.'
@@ -835,7 +841,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     if ($process.HasExited) { throw "${Name}: the app exited." }
     if ($process.MainWindowHandle -eq 0) { throw "${Name}: the app has no main window." }
     [void][Native]::SetForegroundWindow($process.MainWindowHandle)
-    Save-SettledWindow $Name $process
+    $parts = if ($Prove -like 'setup-allgood*') { @($result.setup.regions) } else { @() }
+    Save-SettledWindow $Name $process $parts
   } catch {
     Save-Screen $Name
     throw

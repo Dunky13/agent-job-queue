@@ -14,7 +14,14 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
-$directory = Resolve-Path $Publish
+$published = (Resolve-Path $Publish).Path
+# On a CI runner the app runs from a copy in the installer's own folder, the one place `setup next` calls an installation, so every scenario takes the real
+# question and the helpers start only on its answer. Anywhere else that folder may be somebody's installed app, so the publish folder is run as it is and the
+# question is skipped (a test-hook option).
+$ci = [bool]$env:GITHUB_ACTIONS
+$installed = Join-Path $env:LOCALAPPDATA 'Programs\Agent Queue'
+$directory = if ($ci) { $installed } else { $published }
+$skipSetup = if ($ci) { @() } else { @('--skip-setup-check') }
 $exe = Join-Path $directory 'AgentQueue.exe'
 $heavy = Join-Path $directory 'agent-heavy.exe'
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
@@ -215,27 +222,28 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
   }
 }
 
-# The installer's own folder: the one place `setup next` calls an installation. A copy of the publish folder goes there, which on a developer's
-# machine would be somebody's installed app, so this runs on a CI runner only.
+# What a person would see of the setup page, from outside the app: its buttons are in the control view while it is up, and are not otherwise.
+function Test-SetupPage([int]$ProcessId) {
+  $controls = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts/test-windows-app-uia.ps1') -ProcessId $ProcessId -Controls) | ConvertFrom-Json
+  return [bool](@($controls | Where-Object { $_.name -in 'Check again', 'Download current release', 'Show affected file' }).Count)
+}
+
+# Setup, with the real answer, from the installer's own folder (CI only: the copy is made at the start of this script).
 function Invoke-SetupScenario([string]$Name, [bool]$Unsound) {
   Write-Host "=== $Name"
-  if (-not $env:GITHUB_ACTIONS) { throw "$Name copies the app into the installer's folder, which is only for a CI runner." }
-  $installed = Join-Path $env:LOCALAPPDATA 'Programs\Agent Queue'
-  Assert-That (-not (Test-Path $installed)) "$installed exists already."
+  if (-not $ci) { Write-Host "$Name runs from the installer's folder, which is only for a CI runner: skipped."; return }
   Stop-Everything
   if (Test-Path $state) { Remove-Item -Recurse -Force $state }
-  New-Item -ItemType Directory -Force -Path (Split-Path $installed) | Out-Null
-  Copy-Item -Recurse -Path $directory.Path -Destination $installed
   $app = $null
   try {
-    $installedHeavy = Join-Path $installed 'agent-heavy.exe'
-    $answer = (& $installedHeavy setup next --json | Out-String).Trim()
+    foreach ($leftover in @('agent-heavy.old-ci1a.exe', 'agent-remote.old-ci2b.exe')) { Remove-Item (Join-Path $directory $leftover) -Force -ErrorAction SilentlyContinue }
+    $answer = (& $heavy setup next --json | Out-String).Trim()
     Assert-That ($LASTEXITCODE -eq 0) "setup next exited $LASTEXITCODE."
     Assert-That ($answer -eq '{"schemaVersion":1,"action":"none"}') "setup next answers '$answer' for a sound installation with nothing running."
-    if ($Unsound) { Remove-Item (Join-Path $installed 'agent-remote.exe') -Force }
+    if ($Unsound) { Remove-Item (Join-Path $directory 'agent-remote.exe') -Force }
     $report = Join-Path $Output "$Name.json"
     Remove-Item -ErrorAction SilentlyContinue $report, $crashLog
-    $app = Start-Process -FilePath (Join-Path $installed 'AgentQueue.exe') -ArgumentList @('--smoke-report', $report, '--await-startup') -PassThru
+    $app = Start-Process -FilePath $exe -ArgumentList @('--smoke-report', $report, '--await-startup') -PassThru
     $script:Current = @{ App = $app; Client = $null; ClientOut = (Join-Path $Output "$Name-client.out.txt"); ClientErr = (Join-Path $Output "$Name-client.err.txt") }
     Wait-Until { (Test-Path $report) -or $app.HasExited } 180 'the app wrote no startup report'
     Assert-That (Test-Path $report) "the app exited with code $($app.ExitCode) before it reported."
@@ -249,43 +257,70 @@ function Invoke-SetupScenario([string]$Name, [bool]$Unsound) {
       Assert-That ($null -ne $result.setup.askedMilliseconds -and [long]$result.setup.askedMilliseconds -lt 5000) "the setup question took $($result.setup.askedMilliseconds) ms."
       Write-Host "the setup question took $($result.setup.askedMilliseconds) ms."
       # The real chain holds the lifetime lock now: setup still says none, which is the Restart Manager naming the real daemon and the chain accepting it.
-      $answer = (& $installedHeavy setup next --json | Out-String).Trim()
+      $answer = (& $heavy setup next --json | Out-String).Trim()
       Assert-That ($answer -eq '{"schemaVersion":1,"action":"none"}') "setup next answers '$answer' with the app's own helpers running."
+
+      # supervise dies after the restart throttle has run out (a crash, an end task): the app starts it again at once, while the daemon it had is still being ended with
+      # its job, and the question must not call that a problem. No page, and the queue answers again.
+      Wait-Until { ((Get-Date) - $app.StartTime).TotalSeconds -gt 12 } 60 'the app to run past the restart throttle'
+      $superviseId = [int]$result.superviseProcessId
+      Stop-Process -Id $superviseId -Force
+      Wait-Until { @(Children $app.Id | Where-Object { $_.Id -ne $superviseId -and (Get-Process -Id $_.Id -ErrorAction SilentlyContinue).ProcessName -eq 'agent-heavy' }).Count -ge 1 } 120 'supervise to come back after it was killed'
+      Wait-Until { $null -ne (& $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue) } 120 'the queue to answer again after supervise was killed'
+      Assert-That (-not (Test-SetupPage $app.Id)) 'the setup page came up after supervise was killed and restarted.'
+
+      # The app is killed and started again at once: the old daemon may still be exiting, or still answering, and supervise adopts what answers.
+      Stop-Process -Id $app.Id -Force
+      $app.WaitForExit()
+      $again = Join-Path $Output "$Name-restart.json"
+      Remove-Item -ErrorAction SilentlyContinue $again, $crashLog
+      $app = Start-Process -FilePath $exe -ArgumentList @('--smoke-report', $again, '--await-startup') -PassThru
+      $script:Current.App = $app
+      Wait-Until { (Test-Path $again) -or $app.HasExited } 180 'the restarted app wrote no startup report'
+      Assert-That (Test-Path $again) "the restarted app exited with code $($app.ExitCode) before it reported."
+      Write-Host "restart report: $(Get-Content -Raw $again)"
+      $restarted = Get-Content -Raw $again | ConvertFrom-Json
+      Assert-That ($restarted.startup -eq 'Ready') "the helpers did not come up after the app was killed and started again: $($restarted.startup) '$($restarted.startupMessage)'."
+      Assert-That (-not [bool]$restarted.setup.everShown) 'the setup page came up when the app was started again at once.'
     } else {
       Assert-That ($result.startup -eq 'Failed') "the app started although a program is missing: $($result.startup) '$($result.startupMessage)'."
       Assert-That ($result.startupMessage -like 'Setup needs attention: Agent Queue has a file that cannot be verified*') "the startup line says '$($result.startupMessage)'."
       Assert-That ([bool]$result.setup.pageShown -and $result.setup.kind -eq 'Attention') "the setup page is not up for the requirement: $($result.setup | ConvertTo-Json -Compress)."
       Assert-That ((@($result.setup.buttons) -join '|') -eq 'Download current release|Show affected file|Quit|Check again') "the setup page's buttons are $(@($result.setup.buttons) -join '|')."
+      Assert-That ($result.setup.focus -eq 'button Check again') "the keyboard is on '$($result.setup.focus)' when the page arrives."
       Assert-That (-not $result.superviseProcessId) 'supervise started although setup refused.'
       Assert-That (-not (Get-Process agent-heavy -ErrorAction SilentlyContinue)) 'a queue helper is running although setup refused.'
-      # The program is put back and the app asked again by a second launch with --setup, as a person would after running the installer.
-      Copy-Item (Join-Path $directory.Path 'agent-remote.exe') (Join-Path $installed 'agent-remote.exe')
-      $second = Start-Process -FilePath (Join-Path $installed 'AgentQueue.exe') -ArgumentList @('--setup') -PassThru -Wait
-      Assert-That ($second.ExitCode -eq 0) "the second launch with --setup ended with $($second.ExitCode)."
-      Wait-Until { (Get-Process agent-heavy -ErrorAction SilentlyContinue) -and ($null -ne (& $installedHeavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue)) } 120 'the helpers did not come up after the program was put back'
-      $answer = (& $installedHeavy setup next --json | Out-String).Trim()
+      # The program is put back, as a person would by running the installer: with no press of anything the app asks again at its own pace and starts the helpers.
+      Copy-Item (Join-Path $published 'agent-remote.exe') (Join-Path $directory 'agent-remote.exe')
+      Wait-Until { (Get-Process agent-heavy -ErrorAction SilentlyContinue) -and ($null -ne (& $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue)) } 180 'the helpers did not come up by themselves after the program was put back'
+      Assert-That (-not (Test-SetupPage $app.Id)) 'the setup page stayed up after the requirement was gone.'
+      $answer = (& $heavy setup next --json | Out-String).Trim()
       Assert-That ($answer -eq '{"schemaVersion":1,"action":"none"}') "setup next answers '$answer' once the program is back."
     }
-    # The message is built when the assertion is called, so a log that is not there is read only when it is.
     if (Test-Path $crashLog) { Assert-That $false "the app wrote a crash log: $(Get-Content -Raw $crashLog)" }
   } finally {
     Save-Diagnostics $Name
     if ($app) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
     Stop-Everything
-    Remove-Item -Recurse -Force $installed -ErrorAction SilentlyContinue
     $script:Current = $null
   }
 }
 
 try {
-  Invoke-Scenario 'kill' @('--skip-setup-check') $false
-  Invoke-Scenario 'quit' @('--skip-setup-check', '--quit-when-job-runs') $true 'graceful'
-  Invoke-Scenario 'forced' @('--skip-setup-check', '--quit-when-job-runs', '--quit-grace-ms', '1') $true 'forced' $true
+  if ($ci) {
+    Assert-That (-not (Test-Path $installed)) "$installed exists already."
+    New-Item -ItemType Directory -Force -Path (Split-Path $installed) | Out-Null
+    Copy-Item -Recurse -Path $published -Destination $installed
+  }
+  Invoke-Scenario 'kill' $skipSetup $false
+  Invoke-Scenario 'quit' ($skipSetup + @('--quit-when-job-runs')) $true 'graceful'
+  Invoke-Scenario 'forced' ($skipSetup + @('--quit-when-job-runs', '--quit-grace-ms', '1')) $true 'forced' $true
   Invoke-SetupScenario 'setup-sound' $false
   Invoke-SetupScenario 'setup-unsound' $true
   Write-Host 'Supervisor acceptance passed.'
 } finally {
   Stop-Everything
+  if ($ci) { Remove-Item -Recurse -Force $installed -ErrorAction SilentlyContinue }
 }
 # A native command's exit status (the diagnostics ask a stopped daemon for its status) must not become the step's.
 exit 0

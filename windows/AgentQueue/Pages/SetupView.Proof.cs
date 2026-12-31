@@ -83,8 +83,15 @@ internal sealed partial class SetupView
         var recorded = (RecordingDesktop)desktop;
         var wanted = SetupAnswer.Parse(File.ReadAllText(askFile)).Issues![0];
         await Bounded(firstResult.Task, "the first answer");
+        // The keyboard goes to the page when it arrives, after it is laid out: let what the window queued for that run, then look. Nothing here moves it.
+        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => settled.SetResult());
+        await Bounded(settled.Task, "the arrival focus to be set");
         UpdateLayout();
         Check("the page is up for the answer it was started with", visible());
+        var arrivalWanted = state.Kind == SetupKind.Ready ? doneButton : againButton;
+        seen["arrival focus"] = Describe(FocusManager.GetFocusedElement(XamlRoot));
+        Check("on arrival the keyboard is on Check again, or on Done once all is well", ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), arrivalWanted));
 
         // The requirements, as Go worded them.
         if (state.Kind != SetupKind.Attention) await AgainAsync(askFile, use);
@@ -105,8 +112,22 @@ internal sealed partial class SetupView
         var order = TabOrder(this, Named(wanted.Actions[0].Title)!);
         seen["tab order"] = string.Join(" > ", order);
         Check("Tab walks the requirement's recoveries, then Quit, then Check again", order.SequenceEqual(wanted.Actions.Select(a => "button " + a.Title).Concat(["button " + SetupWords.Quit, "button " + SetupWords.CheckAgain])));
-        _ = FocusPrimary();
-        Check("the keyboard starts on Check again", ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), againButton));
+        // Showing the very same state again redraws nothing (a helper line is no reason to rebuild what has the keyboard), and the helpers running offer Done.
+        var cards = issues.Children.ToArray();
+        var attention = state;
+        var told = Announce.Log.Count;
+        Show(attention, canDismiss: false);
+        Check("the same state shown again rebuilds no card and says nothing", issues.Children.SequenceEqual(cards) && Announce.Log.Count == told);
+        Show(attention, canDismiss: true);
+        Check("with the helpers running Done is offered over a requirement, and is not the accent button", doneButton.Visibility == Visibility.Visible && doneButton.Style != Ui.Style("AccentButtonStyle") && issues.Children.SequenceEqual(cards));
+        Show(attention, canDismiss: false);
+        Check("without them it is not", doneButton.Visibility == Visibility.Collapsed);
+        // A check that could not answer offers the one recovery that may help.
+        Show(new SetupState(SetupKind.Unavailable, SetupWords.CouldNotCheck("agent-heavy.exe is gone"), []), canDismiss: false);
+        var download = Named(SetupWords.DownloadRelease);
+        Check("an unavailable check says why and offers Download current release", download is not null && AllText(this).Contains(SetupWords.Unavailable) && AllText(this).Any(t => t.Contains("agent-heavy.exe is gone", StringComparison.Ordinal)));
+        Show(attention, canDismiss: false);
+        cards = issues.Children.ToArray(); // the cards of the requirement, drawn again after the other state
 
         // The recoveries only open something.
         recorded.Requests.Clear();
@@ -121,6 +142,11 @@ internal sealed partial class SetupView
         var counted = Announce.Log.Count;
         Render();
         Check("a redraw says nothing again", Announce.Log.Count == counted);
+
+        // A person who presses Check again is told the result, even when it is the same one; the page was not rebuilt for it.
+        var beforePress = Announce.Log.Count;
+        var sameAgain = await AgainAsync(askFile, use);
+        Check("Check again over the same requirement tells the result again and keeps the card", ReferenceEquals(sameAgain, attention) && Announce.Log.Count == beforePress + 1 && issues.Children.SequenceEqual(cards));
 
         // Between the two answers.
         var announcedBefore = Announce.Log.Count(m => m == SetupWords.Ready);

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,9 +40,9 @@ func TestWindowsSetupNextDecides(t *testing.T) {
 		{"an issue with the installation", windowsSetupFacts{report: issue}, `{"schemaVersion":1,"action":"ask","reason":"Agent Queue has a file that cannot be verified","issues":[{"id":"app-file","title":"Agent Queue has a file that cannot be verified","detail":"agent-heavy.exe: gone","actions":[{"id":"download-release","title":"Download current release","destructive":false}]}]}`},
 		{"an issue and an exiting holder", windowsSetupFacts{report: issue, locks: []setupLock{{name: "queue-daemon.lock", exiting: true}}}, `{"schemaVersion":1,"action":"ask","reason":"Agent Queue has a file that cannot be verified","issues":[{"id":"app-file","title":"Agent Queue has a file that cannot be verified","detail":"agent-heavy.exe: gone","actions":[{"id":"download-release","title":"Download current release","destructive":false}]}]}`},
 		{"a holder that is refused", windowsSetupFacts{report: empty, locks: []setupLock{{name: "queue-daemon.lock", refusal: errors.New("An unowned queue process holds queue-daemon.lock; setup refused: holder 7 runs C:\\x.exe")}}},
-			`{"schemaVersion":1,"action":"ask","reason":"An unowned queue process holds queue-daemon.lock; setup refused: holder 7 runs C:\\x.exe Quit that process (Task Manager lists it as agent-heavy or agent-remote), then check again.","issues":[{"id":"queue-holder","title":"Review the running queue process","detail":"An unowned queue process holds queue-daemon.lock; setup refused: holder 7 runs C:\\x.exe Quit that process (Task Manager lists it as agent-heavy or agent-remote), then check again.","actions":[]}]}`},
+			`{"schemaVersion":1,"action":"ask","reason":"Review the running queue process","issues":[{"id":"queue-holder","title":"Review the running queue process","detail":"An unowned queue process holds queue-daemon.lock; setup refused: holder 7 runs C:\\x.exe Quit that process (Task Manager lists it as agent-heavy or agent-remote), then check again.","actions":[]}]}`},
 		{"a refusal outranks an exiting holder", windowsSetupFacts{report: empty, locks: []setupLock{{name: "queue-daemon.lock", exiting: true}, {name: "remote\\supervisor.lock", refusal: errors.New("nope")}}},
-			`{"schemaVersion":1,"action":"ask","reason":"nope Quit that process (Task Manager lists it as agent-heavy or agent-remote), then check again.","issues":[{"id":"queue-holder","title":"Review the running queue process","detail":"nope Quit that process (Task Manager lists it as agent-heavy or agent-remote), then check again.","actions":[]}]}`},
+			`{"schemaVersion":1,"action":"ask","reason":"Review the running queue process","issues":[{"id":"queue-holder","title":"Review the running queue process","detail":"nope Quit that process (Task Manager lists it as agent-heavy or agent-remote), then check again.","actions":[]}]}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := windowsSetupJSON(t, decideSetupNextWindows(c.facts)); got != c.want {
@@ -158,12 +159,15 @@ func TestWindowsInstallerRunningFollowsItsMutex(t *testing.T) {
 	}
 }
 
-// A lock nothing holds, and a lock file that is not there, are free. A held one is busy, and the probe leaves it as it was.
+// A lock nothing holds, and a lock file that is not there, are free. A held one is busy, and the probe leaves it as it was and never creates the file.
 func TestWindowsSetupLockBusy(t *testing.T) {
 	state := t.TempDir()
 	path := filepath.Join(state, "queue-daemon.lock")
 	if busy, err := setupLockBusy(path); busy || err != nil {
 		t.Fatalf("a missing lock file is busy=%v, %v", busy, err)
+	}
+	if _, err := os.Lstat(path); err == nil {
+		t.Fatal("the probe created the lock file")
 	}
 	file, err := openPrivate(path, openLockFile)
 	if err != nil {
@@ -183,28 +187,37 @@ func TestWindowsSetupLockBusy(t *testing.T) {
 	_ = file.Close()
 }
 
-// The lock holders as real processes: the Restart Manager names the process that holds the file, and the holder state
-// classifies it against the installation (ADR 0015).
+// The tests run on a machine that may have a queue of its own: no daemon answers unless a test says so.
+func windowsSetupNoDaemon(t *testing.T) {
+	t.Helper()
+	windowsInstallHook(t, &daemonServes, func() bool { return false })
+}
+
+// The lock holders as real processes: the Restart Manager names the processes that have the file open, and the holder state
+// classifies the queue programs among them against the installation (ADR 0015).
 func TestWindowsSetupLocksFollowTheHolder(t *testing.T) {
-	t.Run("a daemon still exiting from a renamed image is a wait", func(t *testing.T) {
+	windowsSetupNoDaemon(t)
+	t.Run("a daemon still exiting is a wait, renamed or not", func(t *testing.T) {
 		state := t.TempDir()
 		t.Setenv(holderLockVariable, filepath.Join(state, "queue-daemon.lock"))
 		directory, pid := oldDaemon(t, "spawner")
 		if holders, err := lockHolders(filepath.Join(state, "queue-daemon.lock")); err != nil || len(holders) != 1 || holders[0] != pid {
 			t.Fatalf("the Restart Manager names %v, %v; want only process %d", holders, err, pid)
 		}
-		// Before the rename it is an orphan of an app that is gone: not the chain, and not exiting.
+		// Before the rename it is a helper of an app that is gone: never owned, and a wait while its parent is gone, as the helpers of a killed app are being ended.
 		locks := windowsSetupLocks(directory, state)
-		if len(locks) != 1 || locks[0].refusal == nil || locks[0].exiting || !strings.Contains(locks[0].refusal.Error(), "queue-daemon.lock") {
-			t.Fatalf("an orphan holder gives %+v", locks)
+		if len(locks) != 1 || locks[0].refusal != nil || !locks[0].exiting || locks[0].name != "queue-daemon.lock" {
+			t.Fatalf("an orphan under its own name gives %+v", locks)
+		}
+		if err := installAppOwnsHolder(directory, "agent-heavy", pid); err == nil {
+			t.Fatal("an orphan is owned")
 		}
 		renameLikeTheInstaller(t, directory, "agent-heavy")
 		locks = windowsSetupLocks(directory, state)
-		if len(locks) != 1 || locks[0].refusal != nil || !locks[0].exiting || locks[0].name != "queue-daemon.lock" {
+		if len(locks) != 1 || locks[0].refusal != nil || !locks[0].exiting {
 			t.Fatalf("a renamed image whose app is gone gives %+v", locks)
 		}
-		answer := decideSetupNextWindows(windowsSetupFacts{locks: locks})
-		if answer.Action != setupWait {
+		if answer := decideSetupNextWindows(windowsSetupFacts{locks: locks}); answer.Action != setupWait {
 			t.Errorf("the answer is %+v, not a wait", answer)
 		}
 	})
@@ -218,8 +231,8 @@ func TestWindowsSetupLocksFollowTheHolder(t *testing.T) {
 		if locks := windowsSetupLocks(directory, state); len(locks) != 0 {
 			t.Fatalf("the app's own phone service gives %+v", locks)
 		}
-		// The same holder under another installation's recorded paths is not owned.
-		if locks := windowsSetupLocks(t.TempDir(), state); len(locks) != 1 || locks[0].refusal == nil {
+		// The same holder under another installation's recorded paths is not owned, and with its app running it is no exit: a refusal, once it is still there on a second look.
+		if locks := windowsSetupLocks(t.TempDir(), state); len(locks) != 1 || locks[0].refusal == nil || locks[0].exiting {
 			t.Fatalf("a chain of another installation gives %+v", locks)
 		}
 	})
@@ -237,40 +250,98 @@ func TestWindowsSetupLocksFollowTheHolder(t *testing.T) {
 		}
 	})
 	t.Run("no holder, no word", func(t *testing.T) {
-		state := t.TempDir()
-		if locks := windowsSetupLocks(t.TempDir(), state); len(locks) != 0 {
+		if locks := windowsSetupLocks(t.TempDir(), t.TempDir()); len(locks) != 0 {
 			t.Fatalf("no lock files give %+v", locks)
 		}
 	})
 }
 
-// A lock that is held while the Restart Manager names nobody, or cannot answer, is refused: setup never reads silence as free.
-func TestWindowsSetupLocksFailClosed(t *testing.T) {
+// A refusal needs proof, and clears by itself: a lock that is free on the second look is free, whoever was listed on the first; a listed process that
+// is not a queue program, that is gone, or that goes while it is read, is no holder; a holder whose lock is not what is wrong says nothing.
+func TestWindowsSetupLocksNeedProofForARefusal(t *testing.T) {
+	windowsSetupNoDaemon(t)
 	state := t.TempDir()
 	path := filepath.Join(state, "queue-daemon.lock")
-	file, err := openPrivate(path, openLockFile)
-	if err != nil {
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = file.Close() })
-	unlock, busy, err := tryLock(file)
-	if busy || err != nil {
-		t.Fatalf("%v, %v", busy, err)
-	}
-	t.Cleanup(unlock)
-	holders := lockHolders
-	t.Cleanup(func() { lockHolders = holders })
-	for name, answer := range map[string]func(string) ([]int, error){
-		"nobody named":      func(string) ([]int, error) { return nil, nil },
-		"the list is wrong": func(string) ([]int, error) { return nil, errors.New("the Restart Manager could not start") },
-	} {
-		lockHolders = answer
-		// The probe lock this test holds is on its own handle, so the probe sees it busy, as it would a daemon's.
-		locks := windowsSetupLocks(t.TempDir(), state)
-		if len(locks) != 1 || locks[0].refusal == nil || !strings.Contains(locks[0].refusal.Error(), "queue-daemon.lock") {
-			t.Errorf("%s: %+v", name, locks)
+	directory := t.TempDir()
+	locks := func() []setupLock { return windowsSetupLocks(directory, state) }
+
+	t.Run("freed between the probe and the list", func(t *testing.T) {
+		looks := 0
+		windowsInstallHook(t, &lockBusy, func(string) (bool, error) { looks++; return looks == 1, nil })
+		windowsInstallHook(t, &lockHolders, func(string) ([]int, error) { return nil, nil })
+		if got := locks(); len(got) != 0 || looks != 2 {
+			t.Fatalf("a lock freed meanwhile gives %+v after %d looks", got, looks)
 		}
-	}
+	})
+	t.Run("nobody is a queue program", func(t *testing.T) {
+		windowsInstallHook(t, &lockBusy, func(string) (bool, error) { return true, nil })
+		windowsInstallHook(t, &lockHolders, func(string) ([]int, error) { return []int{os.Getpid(), 4242}, nil }) // this process, and one that is not there
+		if got := locks(); len(got) != 0 {
+			t.Fatalf("openers that are no queue program give %+v", got)
+		}
+	})
+	t.Run("the Restart Manager cannot answer", func(t *testing.T) {
+		windowsInstallHook(t, &lockBusy, func(string) (bool, error) { return true, nil })
+		windowsInstallHook(t, &lockHolders, func(string) ([]int, error) { return nil, errors.New("the Restart Manager could not start") })
+		if got := locks(); len(got) != 0 {
+			t.Fatalf("a Restart Manager that cannot answer gives %+v", got)
+		}
+	})
+	t.Run("a lock file that cannot be tried", func(t *testing.T) {
+		windowsInstallHook(t, &lockBusy, func(string) (bool, error) { return false, errors.New("access denied") })
+		if got := locks(); len(got) != 0 {
+			t.Fatalf("a lock that cannot be tried gives %+v", got)
+		}
+	})
+	t.Run("a holder that ends while it is walked", func(t *testing.T) {
+		windowsInstallHook(t, &lockBusy, func(string) (bool, error) { return true, nil })
+		windowsInstallHook(t, &lockHolders, func(string) ([]int, error) { return []int{4242}, nil })
+		windowsInstallHook(t, &readProcessExecutable, func(int) (string, error) { return filepath.Join(directory, "agent-heavy.exe"), nil })
+		reads := 0
+		windowsInstallHook(t, &readProcessStart, func(int) (string, error) {
+			reads++
+			if reads > 1 {
+				return "", errors.New("the process has exited")
+			}
+			return "then", nil
+		})
+		if got := locks(); len(got) != 0 {
+			t.Fatalf("a holder that exits while it is read gives %+v", got)
+		}
+	})
+	t.Run("a daemon that answers is adopted, not judged", func(t *testing.T) {
+		windowsInstallHook(t, &lockBusy, func(string) (bool, error) { return true, nil })
+		windowsInstallHook(t, &daemonServes, func() bool { return true })
+		windowsInstallHook(t, &lockHolders, func(string) ([]int, error) { t.Error("the holders of an adoptable daemon were read"); return nil, nil })
+		if got := locks(); len(got) != 0 {
+			t.Fatalf("a daemon that answers gives %+v", got)
+		}
+	})
+	t.Run("holders that keep changing prove nothing", func(t *testing.T) {
+		windowsInstallHook(t, &lockBusy, func(string) (bool, error) { return true, nil })
+		next := 100
+		windowsInstallHook(t, &lockHolders, func(string) ([]int, error) { next++; return []int{next}, nil })
+		windowsInstallHook(t, &readProcessExecutable, func(int) (string, error) { return filepath.Join(t.TempDir(), "agent-heavy.exe"), nil })
+		windowsInstallHook(t, &readProcessStart, func(pid int) (string, error) { return fmt.Sprint("start ", pid), nil })
+		windowsInstallHook(t, &readProcessParent, func(int) (int, error) { return 1, nil })
+		if got := locks(); len(got) != 0 {
+			t.Fatalf("a different stranger on every look gives %+v", got)
+		}
+	})
+	t.Run("a stranger that stays is refused", func(t *testing.T) {
+		windowsInstallHook(t, &lockBusy, func(string) (bool, error) { return true, nil })
+		windowsInstallHook(t, &lockHolders, func(string) ([]int, error) { return []int{4242}, nil })
+		windowsInstallHook(t, &readProcessExecutable, func(int) (string, error) { return filepath.Join(t.TempDir(), "agent-heavy.exe"), nil })
+		windowsInstallHook(t, &readProcessStart, func(int) (string, error) { return "then", nil })
+		windowsInstallHook(t, &readProcessParent, func(int) (int, error) { return 1, nil })
+		got := locks()
+		if len(got) != 1 || got[0].refusal == nil || !strings.Contains(got[0].refusal.Error(), "queue-daemon.lock") {
+			t.Fatalf("a stranger that stays gives %+v", got)
+		}
+	})
 }
 
 // The two answers a shell is built against, written by this code and read by the Windows app's tests and launch check (native/tests/fixtures). The

@@ -175,6 +175,19 @@ func installWindowsHolderState(directory, helper string, pid int) error {
 	if !runsRenamedImage(directory, helper, pid) {
 		return refusal
 	}
+	return holderOrphaned(directory, pid, refusal, runsRenamedImage)
+}
+
+// runsRecordedImage says whether pid runs the recorded program itself in the recorded directory, under its own name.
+func runsRecordedImage(directory, helper string, pid int) bool {
+	executable, err := readProcessExecutable(pid)
+	return err == nil && samePath(executable, filepath.Join(directory, helper+".exe"))
+}
+
+// holderOrphaned says whether nothing of the app's chain is left above a holder that runs an image of the installation (the renamed one, or, where the
+// caller allows it, its own): its parent is gone, or is the `supervise` of an app that is gone, which outlives it only for the moment the lifeline takes to
+// close. It returns an error wrapping errHolderExiting then, and wraps refusal otherwise. images says which images of the installation the walk may follow.
+func holderOrphaned(directory string, pid int, refusal error, images func(directory, helper string, pid int) bool) error {
 	start, err := readProcessStart(pid)
 	if err != nil {
 		return fmt.Errorf("holder %d cannot be read: %w", pid, err)
@@ -187,7 +200,7 @@ func installWindowsHolderState(directory, helper string, pid int) error {
 		return fmt.Errorf("holder %d: %w", pid, errHolderExiting)
 	}
 	// The old supervise outlives its app only for the moment the lifeline takes to close, so it is also an exiting link.
-	if runsRenamedImage(directory, "agent-heavy", parent) {
+	if images(directory, "agent-heavy", parent) {
 		if arguments, err := readProcessArguments(parent); err == nil && len(arguments) == 2 && arguments[1] == "supervise" {
 			superviseStart, err := readProcessStart(parent)
 			if err != nil {
@@ -198,5 +211,5 @@ func installWindowsHolderState(directory, helper string, pid int) error {
 			}
 		}
 	}
-	return fmt.Errorf("holder %d runs a renamed image while its old app is still running: %w", pid, refusal)
+	return fmt.Errorf("holder %d runs an image of the installation while its app is still running: %w", pid, refusal)
 }

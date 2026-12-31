@@ -89,24 +89,28 @@ public sealed partial class MainWindow : Window
 
     private Func<Task>? retryStartup;
     private SetupView? setupView;
-    private SetupState? lastSetup;
-    private bool setupRequested, setupVisible;
+    private SetupState? lastSetup, dismissed;
+    // --setup (or a second launch with it) and a press of Check again are people asking, so they get the question and the all-clear in words; a page that came up by itself does not.
+    private bool setupRequested, setupPressed, setupVisible;
     private Func<Task>? checkSetupAgain;
 
     /// <summary>What the setup page's Quit does: the app's own quit, set by the app.</summary>
     internal Action QuitRequested { get; set; } = () => { };
 
     /// <summary>
-    /// The setup page's state. It is up while Go asks the operator about a requirement, a wait ran out or the check could not answer; and, for a person who asked
-    /// for it (<c>--setup</c>, <see cref="RequestSetup"/>), also while it checks and when all is well, until Done. A start with a sound install never shows it: the
-    /// check's answer is Ready before anyone could look. It takes the navigation view's place meanwhile, so nothing behind it can take the keyboard.
+    /// The setup page's state. It is up while Go asks the operator about a requirement, a wait ran out or the check could not answer, and leaves by itself when the
+    /// answer is none; for a person who asked for it (<c>--setup</c>, <see cref="RequestSetup"/>, or a press of Check again) it also shows the question and the all-clear,
+    /// until Done. A start with a sound install never shows it: the answer is Ready before anyone asked. It takes the navigation view's place meanwhile, so nothing behind
+    /// it can take the keyboard. canDismiss: the helpers are running, so Done may take a requirement down (it stays down until the answer changes).
     /// </summary>
-    internal void ShowSetup(SetupState? state, Func<Task>? checkAgain = null)
+    internal void ShowSetup(SetupState? state, Func<Task>? checkAgain = null, bool canDismiss = false)
     {
         if (checkAgain is not null) checkSetupAgain = checkAgain;
         if (state is null) return;
         lastSetup = state;
-        if (!state.ShowsPage(setupRequested, setupVisible))
+        if (state.Kind == SetupKind.Checking) dismissed = null;
+        if (ReferenceEquals(state, dismissed)) return;
+        if (!state.ShowsPage(setupRequested || setupPressed, setupVisible))
         {
             HideSetup();
             return;
@@ -116,9 +120,10 @@ public sealed partial class MainWindow : Window
         {
             setupView = new SetupView(monitor.Backend.Desktop, () => checkSetupAgain?.Invoke() ?? Task.CompletedTask, () =>
             {
-                setupRequested = false;
+                dismissed = lastSetup;
+                setupRequested = setupPressed = false;
                 HideSetup();
-            }, () => QuitRequested());
+            }, () => QuitRequested(), () => setupPressed = true);
             Grid.SetRow(setupView, 3);
             Root.Children.Add(setupView);
         }
@@ -126,9 +131,11 @@ public sealed partial class MainWindow : Window
         SetupEverShown = true;
         Navigation.Visibility = Visibility.Collapsed;
         StartupBar.Visibility = Visibility.Collapsed;
+        OverflowHint.Visibility = Visibility.Collapsed;
         setupView.Visibility = Visibility.Visible;
-        setupView.Show(state);
-        if (arriving) _ = setupView.FocusPrimary();
+        setupView.Show(state, canDismiss);
+        // The keyboard goes to Check again, or Done, once the page is laid out and the window is in front: before that it has nothing to take it.
+        if (arriving) _ = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { if (setupVisible) _ = setupView.FocusPrimary(); });
     }
 
     /// <summary>Whether the setup page has been up at any time in this run: a start with a sound install never shows it.</summary>
@@ -140,14 +147,19 @@ public sealed partial class MainWindow : Window
         setupVisible = false;
         setupView.Visibility = Visibility.Collapsed;
         Navigation.Visibility = Visibility.Visible;
+        OverflowHint.Visibility = Visibility.Visible;
         StartupBar.Visibility = StartupBar.IsOpen ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    /// <summary>Asks for the setup page (<c>--setup</c>, a second launch's too): it shows the last answer, or the check under way, even when all is well.</summary>
+    /// <summary>
+    /// Asks for the setup page (<c>--setup</c>, a second launch's too). It shows the question first, never the last answer: that answer was true when it was given, and
+    /// the check that follows is the one that says now. The window comes to the front.
+    /// </summary>
     internal void RequestSetup()
     {
         setupRequested = true;
-        ShowSetup(lastSetup ?? SetupState.Checking);
+        dismissed = null;
+        ShowSetup(SetupState.Checking);
         Reveal();
     }
 

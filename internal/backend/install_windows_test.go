@@ -158,15 +158,51 @@ func TestWindowsInstallLocationIgnoresTheEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := installLocation(home)
-	if err != nil || got != filepath.Join(local, "Programs", "Agent Queue") {
+	if err != nil || !samePath(got, filepath.Join(local, "Programs", "Agent Queue")) {
 		t.Fatalf("installLocation = %q, %v", got, err)
 	}
 	if err := installValidateAppPath(home, filepath.Join(decoy, "Programs", "Agent Queue")); err == nil {
 		t.Fatal("a location named by the environment was accepted")
 	}
-	// A local application data folder that is not in the profile cannot be anchored.
-	if _, err := installLocation(filepath.Join(decoy, "elsewhere")); err == nil {
-		t.Fatal("a local application data folder outside the profile was accepted")
+}
+
+// A profile or Local AppData folder that was moved (another drive, a junction) is the installer's folder all the same: Inno installs into the known folder, and the
+// check follows it to where it really is and checks that chain, owner and write access of every folder in it, with no reparse point below the install folder.
+func TestWindowsInstallFollowsAMovedLocalAppData(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "h")
+	moved := filepath.Join(root, "moved", "Local")
+	app := filepath.Join(moved, "Programs", "Agent Queue")
+	for _, directory := range []string{app, filepath.Join(home, "AppData")} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	windowsInstallLink(t, filepath.Join(home, "AppData", "Local"), moved)
+	t.Setenv("AGENT_HEAVY_TEST_HOME", home)
+	windowsInstallPrograms(t, app)
+	through := filepath.Join(home, "AppData", "Local", "Programs", "Agent Queue")
+	state := t.TempDir()
+	for name, spelling := range map[string]string{"as it really is": app, "through the junction": through} {
+		if report := installPreflight(spelling); len(report.Issues) != 0 {
+			t.Errorf("%s: a sound installation in a moved Local AppData reports %+v", name, report.Issues)
+		}
+		if got := windowsSetupJSON(t, windowsSetupAnswer(spelling, state)); got != `{"schemaVersion":1,"action":"none"}` {
+			t.Errorf("%s: setup answers %s", name, got)
+		}
+	}
+	// Somewhere else is still somewhere else, however it is reached.
+	elsewhere := filepath.Join(root, "Apps", "Agent Queue")
+	windowsInstallPrograms(t, elsewhere)
+	if report := installPreflight(elsewhere); len(report.Issues) != 1 || report.Issues[0].ID != "app-location" {
+		t.Errorf("a copy outside the installer's folder reports %+v", report.Issues)
+	}
+	// And the rules for a safe owner and for write access apply to the real chain: a program others may write is refused.
+	if err := wintest.SetMode(filepath.Join(app, "agent-heavy.exe"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if report := installPreflight(through); len(report.Issues) != 1 || report.Issues[0].ID != "app-file" {
+		t.Errorf("a writable program in a moved Local AppData reports %+v", report.Issues)
 	}
 }
 

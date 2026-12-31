@@ -7,9 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"time"
 	"unsafe"
 
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
+	"github.com/Dunky13/agent-job-queue/internal/winsec"
 	"golang.org/x/sys/windows"
 )
 
@@ -136,34 +140,58 @@ func confirmHolders(infos []rmProcessInfo) ([]int, error) {
 	return pids, nil
 }
 
-// setupLock is what one of the queue's lifetime locks says: nothing wrong, a holder that is still exiting, or a holder setup
-// refuses.
+// setupLock is what one of the queue's lifetime locks says once it has been looked at until the answer stopped changing: a holder that is
+// still exiting, or a named holder that is not the app's own. A lock that is free, held by the app's own chain, or whose holder cannot be shown to be
+// wrong is not listed: a refusal needs proof that something is wrong, and it clears by itself once the holder is gone.
 type setupLock struct {
 	name    string
 	exiting bool
 	refusal error
 }
 
-// setupLockFiles are the queue's lifetime locks under the state directory, with the program that holds each: the daemon and
-// the scheduler are `agent-heavy`, the phone service `agent-remote`.
-var setupLockFiles = []struct{ name, helper string }{
-	{"queue-daemon.lock", "agent-heavy"},
-	{"resource-controller.lock", "agent-heavy"},
-	{filepath.Join("remote", "supervisor.lock"), "agent-remote"},
+// setupLockFiles are the queue's lifetime locks under the state directory, with the program that holds each: the daemon and the scheduler are
+// `agent-heavy`, the phone service `agent-remote`. adopts marks the lock whose holder `supervise` adopts when it answers (the daemon). probe says whether the
+// lock may be tried with a lock of our own: the phone service takes its lock without waiting and exits when it is taken, so that one is only read.
+type setupLockFile struct {
+	name, helper  string
+	adopts, probe bool
 }
 
-// lockHolders is the Restart Manager's list; a test replaces it.
-var lockHolders = windowsFileHolders
+var setupLockFiles = []setupLockFile{
+	{"queue-daemon.lock", "agent-heavy", true, true},
+	{"resource-controller.lock", "agent-heavy", false, true},
+	{filepath.Join("remote", "supervisor.lock"), "agent-remote", false, false},
+}
 
-// setupLockBusy says whether anything holds the lock file: a probe lock that is let go at once. A file that is not there is free.
+// The reads a test replaces: who has the file open, whether it is held, and whether a daemon answers.
+var (
+	lockHolders  = windowsFileHolders
+	lockBusy     = setupLockBusy
+	daemonServes = func() bool {
+		g, err := NewGate()
+		if err != nil {
+			return false
+		}
+		g.ControlDeadline = time.Now().Add(2 * time.Second)
+		_, err = g.QueueControl("build", nil) // what supervise asks before it adopts
+		return err == nil
+	}
+)
+
+// setupLockRounds bounds how many times a lock is looked at again while what it shows keeps changing; each round is a real read of the system, and none waits.
+const setupLockRounds = 4
+
+// setupLockBusy says whether anything holds the lock file: a probe lock that is let go at once. A file that is not there is free; it is never created.
 func setupLockBusy(path string) (bool, error) {
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	} else if err != nil {
 		return false, err
 	}
-	file, err := openPrivate(path, openLockFile)
-	if err != nil {
+	file, err := winsec.Open(path, windows.GENERIC_READ|windows.GENERIC_WRITE, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
 		return false, err
 	}
 	defer file.Close()
@@ -178,43 +206,114 @@ func setupLockBusy(path string) (bool, error) {
 	return false, nil
 }
 
-// windowsSetupLocks classifies the holder of each lifetime lock against the installation in directory, with
-// installWindowsHolderState: owned holders and free locks say nothing, an exiting holder is a wait, and every other holder,
-// and anything that cannot be read, is a refusal. A lock that is held while no holder can be named is a refusal too.
+// queueImage matches the programs that hold the queue's locks, wherever they run from and whether or not the installer has renamed them.
+var queueImage = regexp.MustCompile(`(?i)^agent-(heavy|remote)(\.old-[a-z0-9]+)?\.exe$`)
+
+// setupHolderState classifies one holder against the installation in directory: owned, still exiting, or not ours (the refusal says why). A holder that runs the
+// recorded program or a renamed image, with nothing of its app left above it, is exiting even when it never was renamed: the app died and its helpers are being
+// ended, which is the moment the installer's rename leaves behind too. It is never owned for that.
+func setupHolderState(directory, helper string, pid int) (owned, exiting bool, refusal error) {
+	err := installWindowsHolderState(directory, helper, pid)
+	switch {
+	case err == nil:
+		return true, false, nil
+	case errors.Is(err, errHolderExiting):
+		return false, true, nil
+	}
+	if runsRecordedImage(directory, helper, pid) || runsRenamedImage(directory, helper, pid) {
+		either := func(directory, helper string, pid int) bool {
+			return runsRecordedImage(directory, helper, pid) || runsRenamedImage(directory, helper, pid)
+		}
+		if errors.Is(holderOrphaned(directory, pid, err, either), errHolderExiting) {
+			return false, true, nil
+		}
+	}
+	return false, false, err
+}
+
+type setupSighting struct {
+	owned, exiting bool
+	unowned        []string // "pid start": a process that is gone and one that took its id are different holders
+	refusals       []error
+}
+
+// sight reads what the holders of one lock are right now. A process that is no queue program (a scanner, a backup, the search indexer, our own question) merely has the
+// file open and is not a holder; one that is gone by the time it is read is not one either.
+func sight(directory, helper string, holders []int) setupSighting {
+	var seen setupSighting
+	for _, pid := range holders {
+		if pid == os.Getpid() {
+			continue
+		}
+		executable, err := readProcessExecutable(pid)
+		if err != nil || !queueImage.MatchString(filepath.Base(executable)) {
+			continue
+		}
+		start, err := readProcessStart(pid)
+		if err != nil {
+			continue // gone since it was listed
+		}
+		owned, exiting, refusal := setupHolderState(directory, helper, pid)
+		switch {
+		case owned:
+			seen.owned = true
+		case exiting:
+			seen.exiting = true
+		default:
+			if _, again := readProcessStart(pid); again != nil {
+				continue // it ended while it was being walked
+			}
+			seen.unowned = append(seen.unowned, fmt.Sprintf("%d %s", pid, start))
+			seen.refusals = append(seen.refusals, refusal)
+		}
+	}
+	return seen
+}
+
+// evaluateLock looks at one lock until what it shows stops changing. Free means free: a lock that is no longer held, a daemon that answers (supervise adopts it, so
+// setup does not stand in its way), nobody who is a queue program, or a holder that is the app's own all say nothing. A holder that is exiting is a wait. A holder that
+// is not ours and is still there on two looks in a row is a refusal.
+func evaluateLock(directory, state string, lock setupLockFile) *setupLock {
+	path := filepath.Join(state, lock.name)
+	if _, err := os.Lstat(path); err != nil {
+		return nil
+	}
+	var previous []string
+	for round := 0; round < setupLockRounds; round++ {
+		if lock.probe {
+			if busy, err := lockBusy(path); err != nil || !busy {
+				return nil
+			}
+		}
+		if lock.adopts && daemonServes() {
+			return nil
+		}
+		holders, err := lockHolders(path)
+		if err != nil {
+			return nil // setup cannot show that anything is wrong
+		}
+		seen := sight(directory, lock.helper, holders)
+		switch {
+		case seen.owned:
+			return nil
+		case seen.exiting:
+			return &setupLock{name: lock.name, exiting: true}
+		case len(seen.unowned) == 0:
+			return nil
+		case slices.Equal(seen.unowned, previous):
+			return &setupLock{name: lock.name, refusal: fmt.Errorf("An unowned queue process holds %s; setup refused: %w", lock.name, seen.refusals[0])}
+		}
+		previous = seen.unowned
+	}
+	return nil // the holders kept changing: nothing is proven
+}
+
+// windowsSetupLocks says what each lifetime lock of the queue under state says, for the installation in directory.
 func windowsSetupLocks(directory, state string) []setupLock {
 	var locks []setupLock
 	for _, lock := range setupLockFiles {
-		path := filepath.Join(state, lock.name)
-		result := setupLock{name: lock.name}
-		busy, err := setupLockBusy(path)
-		if err != nil {
-			result.refusal = fmt.Errorf("Cannot check who holds %s; setup refused: %w", lock.name, err)
-			locks = append(locks, result)
-			continue
-		}
-		if !busy {
-			continue
-		}
-		holders, err := lockHolders(path)
-		if err == nil && len(holders) == 0 {
-			err = errors.New("no process could be named as the holder")
-		}
-		if err != nil {
-			result.refusal = fmt.Errorf("Cannot check who holds %s; setup refused: %w", lock.name, err)
-			locks = append(locks, result)
-			continue
-		}
-		for _, pid := range holders {
-			switch err := installWindowsHolderState(directory, lock.helper, pid); {
-			case err == nil:
-			case errors.Is(err, errHolderExiting):
-				result.exiting = true
-			default:
-				result.refusal = fmt.Errorf("An unowned queue process holds %s; setup refused: %w", lock.name, err)
-			}
-		}
-		if result.exiting || result.refusal != nil {
-			locks = append(locks, result)
+		if result := evaluateLock(directory, state, lock); result != nil {
+			locks = append(locks, *result)
 		}
 	}
 	return locks

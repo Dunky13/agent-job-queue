@@ -122,6 +122,19 @@ public sealed class SetupTests
     }
 
     [Fact]
+    public async Task ATimeoutIsWordedForTheInstallationCheck()
+    {
+        var state = await new SetupCheck(new TimedOut(), "agent-heavy.exe").AskAsync();
+        Assert.Equal((SetupKind.Unavailable, "Setup failed: The installation check did not answer within 20 seconds."), (state.Kind, state.Message));
+    }
+
+    private sealed class TimedOut : IProcessRunner
+    {
+        public Task<ProcessResult> RunAsync(string executable, IReadOnlyList<string> arguments, string? input, TimeSpan timeout, CancellationToken cancellation) =>
+            throw new ClientException("The queue did not respond within 20 seconds. Jobs continue independently. Refresh to check whether the change was applied.");
+    }
+
+    [Fact]
     public async Task AProcessThatCannotStartIsUnavailable()
     {
         var state = await Ask_((0, null));
@@ -152,62 +165,132 @@ public sealed class SetupTests
     private sealed class Launcher : ISuperviseLauncher
     {
         public List<Session> Launched { get; } = [];
+        public TaskCompletionSource FirstLaunch { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ISuperviseSession Launch(string executable)
         {
             var session = new Session();
             Launched.Add(session);
+            FirstLaunch.TrySetResult();
             return session;
         }
     }
 
-    private sealed class Rig
+    // The supervisor over a scripted `setup next` and the throttle held by the test: a poll between two questions passes at once, and the wait before an
+    // automatic try again passes when the test says (Retry), so each of these runs through the same steps every time.
+    private sealed class Rig : IDisposable
     {
+        private readonly SemaphoreSlim throttle = new(0);
         public Launcher Launcher { get; } = new();
         public ScriptedRunner Runner { get; }
         public List<TimeSpan> Delays { get; } = [];
         public HelperSupervisor Supervisor { get; }
 
-        public Rig(params (int, string?)[] answers)
+        public Rig(params (int, string?)[] answers) : this(null, answers) { }
+
+        public Rig(SemaphoreSlim? launchGate, params (int, string?)[] answers)
         {
             Runner = new ScriptedRunner(answers);
             var check = new SetupCheck(Runner, "C:\\Agent Queue\\agent-heavy.exe");
             Supervisor = new HelperSupervisor("C:\\Agent Queue", 7, Launcher, Runner,
-                delay: (span, token) => { Delays.Add(span); return Task.CompletedTask; },
-                setup: check.AskAsync);
+                delay: (span, token) =>
+                {
+                    Delays.Add(span);
+                    return span == HelperSupervisor.SetupPoll ? Task.CompletedTask : throttle.WaitAsync(token);
+                },
+                setup: check.AskAsync, launchGate: launchGate, launchWait: TimeSpan.FromSeconds(30));
+        }
+
+        /// <summary>The throttle's wait ends: the next automatic try runs.</summary>
+        public void Retry() => throttle.Release();
+
+        public void Dispose() => throttle.Dispose();
+    }
+
+    // Condition-based, as the supervisor's own tests are: the work runs on the pool and publishes state; the loop yields until it does.
+    private static async Task Eventually(Func<bool> condition, string what)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!condition())
+        {
+            if (timeout.IsCancellationRequested) throw new TimeoutException("never: " + what);
+            await Task.Yield();
         }
     }
 
     [Fact]
-    public async Task ASoundInstallIsAskedOnceBeforeTheBuildCheckAndShowsNothing()
+    public async Task ASoundInstallIsAskedOnceAfterTheBuildCheckAndShowsNothing()
     {
         var rig = new Rig((0, None));
         var seen = new List<SetupKind>();
         rig.Supervisor.Changed += () => { if (rig.Supervisor.Setup is { } setup) seen.Add(setup.Kind); };
         await rig.Supervisor.StartAsync();
-        Assert.Equal(["setup next --json", "version --build"], rig.Runner.Calls);
+        Assert.Equal(["version --build", "setup next --json"], rig.Runner.Calls);
         Assert.Single(rig.Launcher.Launched);
         Assert.Equal(SetupKind.Ready, rig.Supervisor.Setup!.Kind);
         Assert.Equal(Startup.Starting, rig.Supervisor.Startup);
-        // The only states anyone could show are the quick check and its all-clear; no requirement, no wait, and no page for either.
-        Assert.All(seen, kind => Assert.True(kind is SetupKind.Checking or SetupKind.Ready));
-        Assert.False(SetupState.Checking.ShowsPage(requested: false, visible: false));
-        Assert.False(SetupState.Ready.ShowsPage(requested: false, visible: false));
+        // The only states anyone could show are the all-clear; an automatic question publishes nothing before its answer, and neither state is a page.
+        Assert.All(seen, kind => Assert.Equal(SetupKind.Ready, kind));
+        Assert.False(SetupState.Checking.ShowsPage(asked: false, visible: false));
+        Assert.False(SetupState.Ready.ShowsPage(asked: false, visible: false));
         Assert.True(rig.Supervisor.SetupTook >= TimeSpan.Zero);
         Assert.Empty(rig.Delays);
     }
 
     [Fact]
-    public async Task ARequirementStopsTheStartAndWaitsForTheOperator()
+    public async Task ABuildThatDiffersIsSaidFirstAndSetupIsNeverAskedOfAnOlderHelper()
     {
-        var rig = new Rig((0, Ask));
+        // An older helper has no `setup next`: it would answer 125 for ever. The build check comes first, says what is wrong, and ends the attempt.
+        var runner = new ScriptedRunner((125, "agent-heavy: setup next is not available on Windows yet"));
+        var launcher = new Launcher();
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new BuildOf(runner, "6\n"), setup: new SetupCheck(runner, "agent-heavy.exe").AskAsync);
+        await supervisor.StartAsync();
+        Assert.Equal(Startup.Failed, supervisor.Startup);
+        Assert.Contains("build 6 but this app is build 7", supervisor.Message, StringComparison.Ordinal);
+        Assert.Equal(0, runner.Asked);
+        Assert.Empty(launcher.Launched);
+        Assert.Null(supervisor.Setup);
+    }
+
+    // The build probe answers its own build; every other question goes to the scripted setup.
+    private sealed class BuildOf(ScriptedRunner others, string build) : IProcessRunner
+    {
+        public Task<ProcessResult> RunAsync(string executable, IReadOnlyList<string> arguments, string? input, TimeSpan timeout, CancellationToken cancellation) =>
+            arguments is ["version", "--build"] ? Task.FromResult(new ProcessResult(0, build)) : others.RunAsync(executable, arguments, input, timeout, cancellation);
+    }
+
+    [Fact]
+    public async Task ARequirementStopsTheStartAndIsAskedAgainUntilItClears()
+    {
+        var rig = new Rig((0, Ask), (0, None));
         await rig.Supervisor.StartAsync();
-        Assert.Equal(["setup next --json"], rig.Runner.Calls);
         Assert.Empty(rig.Launcher.Launched);
         Assert.Equal(Startup.Failed, rig.Supervisor.Startup);
         Assert.Equal("Setup needs attention: Agent Queue has a file that cannot be verified", rig.Supervisor.Message);
         Assert.Equal(SetupKind.Attention, rig.Supervisor.Setup!.Kind);
-        Assert.Single(rig.Supervisor.Setup.Issues);
-        Assert.Empty(rig.Delays); // not asked again on a timer: the operator decides
+        // No press of a button: the supervisor's own pace asks again, and the helpers start as soon as the answer is none.
+        rig.Retry();
+        await rig.Launcher.FirstLaunch.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Eventually(() => rig.Supervisor.Setup!.Kind == SetupKind.Ready, "the all-clear");
+        Assert.Equal(2, rig.Runner.Asked);
+    }
+
+    [Fact]
+    public async Task AnUnchangedAnswerChangesNothingAndIsTheSameObject()
+    {
+        var rig = new Rig((0, Ask));
+        var changes = 0;
+        await rig.Supervisor.StartAsync();
+        var first = rig.Supervisor.Setup!;
+        rig.Supervisor.Changed += () => Interlocked.Increment(ref changes);
+        rig.Retry();
+        await Eventually(() => rig.Runner.Asked == 2 && rig.Supervisor.Startup == Startup.Failed, "the second question");
+        await Eventually(() => rig.Runner.Calls.Count(c => c == "version --build") == 2, "the second attempt");
+        // The same answer is not published again, so a page showing it is not rebuilt, and the startup line is not flipped to Starting in between.
+        Assert.Equal(0, changes);
+        Assert.Same(first, rig.Supervisor.Setup);
+        // A person's Check again does publish the question, and what comes back is the very same answer.
+        await rig.Supervisor.CheckAgainAsync();
+        Assert.Same(first, rig.Supervisor.Setup);
     }
 
     [Fact]
@@ -235,6 +318,26 @@ public sealed class SetupTests
     }
 
     [Fact]
+    public async Task OneQuestionIsAskedAtATime()
+    {
+        var running = 0;
+        var most = 0;
+        var launcher = new Launcher();
+        var runner = new ScriptedRunner((0, None));
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, runner, setup: async token =>
+        {
+            most = Math.Max(most, Interlocked.Increment(ref running));
+            await Task.Yield();
+            await Task.Yield();
+            Interlocked.Decrement(ref running);
+            return SetupState.Ready;
+        });
+        await supervisor.StartAsync();
+        await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => supervisor.CheckAgainAsync()));
+        Assert.Equal(1, most);
+    }
+
+    [Fact]
     public async Task AWaitIsAskedAgainQuietlyAndTheHelpersStartWhenItClears()
     {
         var rig = new Rig((0, Wait), (0, Wait), (0, None));
@@ -246,34 +349,33 @@ public sealed class SetupTests
     }
 
     [Fact]
-    public async Task AWaitThatRunsOutBecomesAStalledRequirement()
+    public async Task AWaitThatRunsOutBecomesAStalledRequirementAndEndsByItself()
     {
-        var rig = new Rig((0, Wait));
+        var rig = new Rig([.. Enumerable.Repeat((0, (string?)Wait), HelperSupervisor.SetupPolls + 1), (0, None)]);
         await rig.Supervisor.StartAsync();
         Assert.Equal(HelperSupervisor.SetupPolls + 1, rig.Runner.Asked);
-        Assert.Equal(HelperSupervisor.SetupPolls, rig.Delays.Count);
+        Assert.Equal(HelperSupervisor.SetupPolls, rig.Delays.Count(d => d == HelperSupervisor.SetupPoll));
         Assert.Equal(TimeSpan.FromSeconds(30), HelperSupervisor.SetupPoll * HelperSupervisor.SetupPolls);
         Assert.Empty(rig.Launcher.Launched);
         Assert.Equal(SetupKind.Stalled, rig.Supervisor.Setup!.Kind);
         Assert.Equal(Startup.Failed, rig.Supervisor.Startup);
         Assert.StartsWith("Setup is waiting: ", rig.Supervisor.Message, StringComparison.Ordinal);
+        // Whatever held it up is gone: the next automatic question says none and the helpers start, with no button pressed.
+        rig.Retry();
+        await rig.Launcher.FirstLaunch.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Eventually(() => rig.Supervisor.Setup!.Kind == SetupKind.Ready, "the all-clear");
     }
 
     [Fact]
     public async Task ACheckThatCannotAnswerIsNotAnAllClearAndIsAskedAgainLater()
     {
-        var gate = new TaskCompletionSource();
-        var launcher = new Launcher();
-        var runner = new ScriptedRunner((125, "agent-heavy: nope"), (0, None));
-        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, runner,
-            delay: (_, _) => gate.Task, setup: new SetupCheck(runner, "agent-heavy.exe").AskAsync);
-        await supervisor.StartAsync();
-        Assert.Empty(launcher.Launched);
-        Assert.Equal(SetupKind.Unavailable, supervisor.Setup!.Kind);
-        Assert.StartsWith("Setup failed: agent-heavy: nope", supervisor.Message, StringComparison.Ordinal);
-        gate.SetResult(); // the throttle's pace has passed
-        for (var i = 0; i < 100 && launcher.Launched.Count == 0; i++) await Task.Yield();
-        Assert.Single(launcher.Launched);
+        var rig = new Rig((125, "agent-heavy: nope"), (0, None));
+        await rig.Supervisor.StartAsync();
+        Assert.Empty(rig.Launcher.Launched);
+        Assert.Equal(SetupKind.Unavailable, rig.Supervisor.Setup!.Kind);
+        Assert.StartsWith("Setup failed: agent-heavy: nope", rig.Supervisor.Message, StringComparison.Ordinal);
+        rig.Retry(); // the throttle's pace has passed
+        await rig.Launcher.FirstLaunch.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Fact]
@@ -288,6 +390,46 @@ public sealed class SetupTests
         Assert.Empty(launcher.Launched);
         Assert.Equal(1, runner.Asked);
         Assert.NotEqual(Startup.Failed, supervisor.Startup);
+    }
+
+    [Fact]
+    public async Task QuitEndsAQuestionInFlight()
+    {
+        var launcher = new Launcher();
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new ScriptedRunner((0, None)), setup: async token =>
+        {
+            asked.SetResult();
+            await Task.Delay(Timeout.Infinite, token); // a question that never answers, as a stuck process does
+            return SetupState.Ready;
+        });
+        var starting = supervisor.StartAsync();
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        _ = await supervisor.StopAsync();
+        await starting.WaitAsync(TimeSpan.FromSeconds(10)); // ends, quietly, rather than waiting out the question's own 20 seconds
+        Assert.Empty(launcher.Launched);
+    }
+
+    [Fact]
+    public async Task TheLaunchWaitsForTheGateAfterTheQuestionAndQuitDuringItStartsNothing()
+    {
+        // Another launch holds the app's gate: the question is not behind it (it runs before, holding nothing), and the supervise launch is.
+        var held = new SemaphoreSlim(0, 1);
+        var rig = new Rig(held, (0, None));
+        var starting = rig.Supervisor.StartAsync();
+        await Eventually(() => rig.Runner.Asked == 1, "the question, with the gate held");
+        Assert.Empty(rig.Launcher.Launched);
+        held.Release(); // the other launch finished
+        await rig.Launcher.FirstLaunch.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await starting;
+
+        var blocked = new SemaphoreSlim(0, 1);
+        var second = new Rig(blocked, (0, None));
+        var waiting = second.Supervisor.StartAsync();
+        await Eventually(() => second.Runner.Asked == 1, "the question, with the gate held");
+        _ = await second.Supervisor.StopAsync();
+        await waiting.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Empty(second.Launcher.Launched);
     }
 
     [Fact]
@@ -308,13 +450,25 @@ public sealed class SetupTests
     [InlineData(SetupKind.Unavailable, false, false, true)]
     [InlineData(SetupKind.Checking, false, false, false)]
     [InlineData(SetupKind.Ready, false, false, false)]
-    [InlineData(SetupKind.Checking, true, false, true)]  // --setup: the page shows while it checks
+    [InlineData(SetupKind.Checking, true, false, true)]  // --setup, or a press of Check again: the page shows while it checks
     [InlineData(SetupKind.Ready, true, false, true)]     // and says all is well
-    [InlineData(SetupKind.Checking, false, true, true)]  // Check again on a page that is up keeps it up
-    [InlineData(SetupKind.Ready, false, true, true)]     // until Done
+    [InlineData(SetupKind.Checking, false, true, true)]  // a page that is up stays up while it asks again
+    [InlineData(SetupKind.Ready, false, true, false)]    // but one that came up by itself leaves by itself
     [InlineData(SetupKind.Waiting, true, true, false)]   // a quiet wait is never shown as a page
-    public void ThePageIsUpOnlyWhereItIsWanted(SetupKind kind, bool requested, bool visible, bool shown) =>
-        Assert.Equal(shown, new SetupState(kind, "", []).ShowsPage(requested, visible));
+    public void ThePageIsUpOnlyWhereItIsWanted(SetupKind kind, bool asked, bool visible, bool shown) =>
+        Assert.Equal(shown, new SetupState(kind, "", []).ShowsPage(asked, visible));
+
+    [Fact]
+    public void AnAnswerIsTheSameWhenItSaysTheSame()
+    {
+        var one = SetupAnswer.Parse(Ask);
+        var first = new SetupState(SetupKind.Attention, "r", one.Issues!);
+        Assert.True(first.Same(new SetupState(SetupKind.Attention, "r", SetupAnswer.Parse(Ask).Issues!)));
+        Assert.False(first.Same(new SetupState(SetupKind.Attention, "other", one.Issues!)));
+        Assert.False(first.Same(new SetupState(SetupKind.Stalled, "r", one.Issues!)));
+        Assert.False(first.Same(new SetupState(SetupKind.Attention, "r", [])));
+        Assert.False(first.Same(null));
+    }
 
     // ---- the words
 

@@ -215,6 +215,16 @@ func TestWindowsSuperviseAdoptsADaemonRunningFromARenamedImage(t *testing.T) {
 			t.Fatalf("%s is build %q, %v; want %s", path, out, err, want)
 		}
 	}
+	// Setup does not stand in the way of the adoption below: the old daemon answers, so supervise adopts it, and `setup next` has nothing to say about its lock
+	// (ADR 0014). Were it not adoptable, the same holder (its image renamed, its parent alive here) would be a holder that is not ours.
+	windowsInstallHook(t, &daemonServes, func() bool { _, err := q.gate.QueueControl("build", nil); return err == nil })
+	if locks := windowsSetupLocks(directory, q.gate.State); len(locks) != 0 {
+		t.Fatalf("setup stands in the way of adopting a daemon that answers: %+v", locks)
+	}
+	windowsInstallHook(t, &daemonServes, func() bool { return false })
+	if locks := windowsSetupLocks(directory, q.gate.State); len(locks) != 1 || locks[0].refusal == nil {
+		t.Fatalf("the same holder with nothing answering gives %+v", locks)
+	}
 	q.exe = heavy // the new app's supervise runs the new image
 	s := q.supervise()
 	s.until(helperPhase(helperQueue, phaseAdopted), "adoption of the old daemon")

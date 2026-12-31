@@ -15,10 +15,15 @@ public partial class App
         recordedSetup = new RecordedSetupAnswers(path);
         var check = new SetupCheck(recordedSetup, "agent-heavy.exe");
         window!.SwapRecordedSetup = recordedSetup.Use;
+        SetupState? previous = null;
         async Task Ask()
         {
             window.ShowSetup(SetupState.Checking);
-            window.ShowSetup(await check.AskAsync());
+            var next = await check.AskAsync();
+            // As the supervisor does: an answer that says what the last one said is that one.
+            if (previous is { } before && before.Same(next)) next = before;
+            previous = next;
+            window.ShowSetup(next);
         }
         Fault.Run(async () =>
         {
