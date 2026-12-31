@@ -23,6 +23,8 @@ mod assist;
 mod background;
 #[path = "gtk/commands.rs"]
 mod commands;
+#[path = "gtk/learning.rs"]
+mod learning;
 #[path = "gtk/permissions.rs"]
 mod permissions;
 #[path = "gtk/phone.rs"]
@@ -390,6 +392,10 @@ fn main() {
     // each suggestion applied by its own click through the operation the app already has.
     assist::assist(&app);
 
+    // 24. The Learning row: the page's groups, search and filters, a group's estimate, runs, parameters and workloads in the
+    // inspector, the narrow layout, and the links to and from a job's detail.
+    learning::learning(&app);
+
     // Steps that count before and after assert their own span; this one is the whole run, so a warning in a step that does not
     // count (or between steps) fails too.
     assert_eq!(
@@ -399,7 +405,7 @@ fn main() {
         WARNED.lock().unwrap()
     );
 
-    println!("ok: 23 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    println!("ok: 24 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
 /// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,

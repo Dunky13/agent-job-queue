@@ -16,6 +16,8 @@ use crate::client::{
 use crate::desktop::{self, Request};
 use crate::detail::{Detail, Hooks};
 use crate::general::{self, General};
+use crate::learning::Backend as LearningBackend;
+use crate::learning_page::LearningPage;
 use crate::model::{Advice, Job, List, Settings, Snapshot, Tone};
 use crate::pages::{Page, SETTINGS_HEADING};
 use crate::permissions::{self, Permissions};
@@ -260,6 +262,9 @@ pub struct Shell {
     footer_dot: gtk::Box,
     footer_text: gtk::Label,
     system: Rc<System>,
+    /// Learning: the groups and a group's detail, and what a capture or a test recorded in place of Go.
+    learning: Rc<LearningPage>,
+    learning_recording: RefCell<Option<(Vec<u8>, Vec<u8>)>>,
     advice: RefCell<Option<Advice>>,
     advice_error: RefCell<Option<String>>,
     advice_reading: Cell<bool>,
@@ -468,8 +473,12 @@ impl Shell {
             .margin_end(12)
             .build();
         let banner = adw::Banner::new("");
+        // Go's words in a banner are text: a `<` or `&` in a failure is shown, not parsed.
+        banner.set_use_markup(false);
         banner.set_button_label(Some(controls_copy::RESUME[0]));
         let drain_banner = adw::Banner::new("");
+        // Go's words in a banner are text: a `<` or `&` in a failure is shown, not parsed.
+        drain_banner.set_use_markup(false);
         let legacy = gtk::Label::builder()
             .label(controls_copy::LEGACY)
             .css_classes(["callout", style::tone_class(Tone::Neutral).as_str()])
@@ -534,6 +543,8 @@ impl Shell {
             .visible(false)
             .build();
         let error_banner = adw::Banner::new("");
+        // Go's words in a banner are text: a `<` or `&` in a failure is shown, not parsed.
+        error_banner.set_use_markup(false);
         // The Mac's order: what failed to load, then the paused, drain and legacy notices.
         queue_box.append(&error_banner);
         queue_box.append(&banner);
@@ -830,7 +841,9 @@ impl Shell {
             }
         });
         let system = System::new(open_scheduling);
+        let learning = LearningPage::new();
         stack.add_named(&system.page, Some(Page::System.title()));
+        stack.add_named(&learning.widget, Some(Page::Learning.title()));
         stack.add_named(&general.page, Some(Page::General.title()));
         stack.add_named(&scheduling.page, Some(Page::Scheduling.title()));
         stack.add_named(&agents.page, Some(Page::Agents.title()));
@@ -841,6 +854,7 @@ impl Shell {
             !matches!(
                 page,
                 Page::Queue
+                    | Page::Learning
                     | Page::System
                     | Page::General
                     | Page::Scheduling
@@ -877,10 +891,9 @@ impl Shell {
             }),
             learning: Box::new({
                 let me = me.clone();
-                move |_id| {
-                    // The learned workload's own page comes with the Learning pages; until then its page opens.
+                move |id| {
                     if let Some(shell) = me.borrow().upgrade() {
-                        shell.show(Page::Learning);
+                        shell.open_learning(&id);
                     }
                 }
             }),
@@ -950,6 +963,7 @@ impl Shell {
             adw::LengthUnit::Sp,
         ));
         overlay.add_setter(&inspector, "collapsed", Some(&true.to_value()));
+        overlay.add_setter(&learning.widget, "collapsed", Some(&true.to_value()));
         window.add_breakpoint(overlay);
         // The pane's least width is in sp and the page's in px, so the condition holds below either: at a text scale under 1 the
         // sp value is the smaller one and the two would overflow between them.
@@ -967,6 +981,7 @@ impl Shell {
         ));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
         narrow.add_setter(&inspector, "collapsed", Some(&true.to_value()));
+        narrow.add_setter(&learning.widget, "collapsed", Some(&true.to_value()));
         window.add_breakpoint(narrow);
         style::follow_appearance(&window);
         // Closing the window never stops the queue or the app: it hides (spec section 2, app presence).
@@ -1001,6 +1016,8 @@ impl Shell {
             footer_dot,
             footer_text,
             system,
+            learning,
+            learning_recording: RefCell::default(),
             advice: RefCell::default(),
             advice_error: RefCell::default(),
             advice_reading: Cell::new(false),
@@ -1142,15 +1159,22 @@ impl Shell {
         // released_cb calls set_show_sidebar (FALSE)): the window's own close path runs then, so the selection, the default
         // button, the remembered output and the focus follow, as they do for Done and Escape.
         let weak = Rc::downgrade(&shell);
-        shell.inspector.connect_show_sidebar_notify(move |split| {
-            if let Some(shell) = weak.upgrade()
-                && !split.shows_sidebar()
-                && shell.selected.get().is_some()
-                && !shell.hiding_inspector.get()
+        crate::overlay::on_hidden_by_the_page(
+            &shell.inspector,
             {
-                shell.close_detail();
-            }
-        });
+                let weak = weak.clone();
+                move || {
+                    weak.upgrade().is_some_and(|shell| {
+                        shell.selected.get().is_some() && !shell.hiding_inspector.get()
+                    })
+                }
+            },
+            move || {
+                if let Some(shell) = weak.upgrade() {
+                    shell.close_detail();
+                }
+            },
+        );
         // A key or a button pressed while focus is being put back is the person's: stop taking it back.
         let click = gtk::GestureClick::builder()
             .button(0)
@@ -1268,6 +1292,7 @@ impl Shell {
                     Some(Page::PhoneAccess) => shell.read_phone(),
                     Some(Page::Updates) => shell.read_updates(),
                     Some(Page::Permissions) => shell.read_permissions(),
+                    Some(Page::Learning) => shell.learning.reload(),
                     Some(Page::Queue | Page::System | Page::Scheduling) => {
                         *shell.save_error.borrow_mut() = None;
                         shell.read_advice();
@@ -1310,6 +1335,7 @@ impl Shell {
         );
         shell.update_footer();
         shell.update_system(None);
+        shell.learning.set_backend(shell.learning_backend());
         shell
     }
 
@@ -1357,6 +1383,7 @@ impl Shell {
                 self.read_settings();
             }
             Page::General => self.read_login(),
+            Page::Learning => self.learning.arrived(),
             Page::Agents => self.read_agents(),
             Page::PhoneAccess => self.read_phone(),
             Page::Updates => self.read_updates(),
@@ -1853,13 +1880,9 @@ impl Shell {
         }
     }
 
-    /// While the inspector overlays the page, the page behind it takes no focus, so Tab and a screen reader cannot enter it.
-    /// libadwaita makes it so itself from 1.7 (adw-overlay-split-view.c, `set_show_sidebar` and `set_collapsed`:
-    /// `gtk_widget_set_can_focus (content_bin, !collapsed || !show_sidebar)`); 1.5 and 1.6 do not, so the window does the same
-    /// on the page it gives the split view. `can-focus` false keeps focus from the widget and all its descendants.
+    /// While the inspector overlays the page, the page behind it takes no focus (`overlay::sync_inert`).
     fn sync_page_focusable(&self) {
-        let modal = self.inspector.is_collapsed() && self.inspector.shows_sidebar();
-        self.toasts.set_can_focus(!modal);
+        crate::overlay::sync_inert(&self.inspector, &self.toasts);
     }
 
     /// Whether focus is being put back after a layout change (see `restore_focus_after_paint`).
@@ -2015,7 +2038,10 @@ impl Shell {
     }
 
     /// Escape: closes the inspector when it is open. Whether it did tells the shortcut to stop there.
-    pub fn escape(&self) -> bool {
+    pub fn escape(self: &Rc<Self>) -> bool {
+        if self.current_page() == Page::Learning.title() {
+            return self.learning.close();
+        }
         let open = self.inspector.shows_sidebar();
         if open {
             self.close_detail();
@@ -3889,7 +3915,7 @@ impl Shell {
     pub fn menu_action(self: &Rc<Self>, name: &str, id: i64) {
         match name {
             "details" => self.open_detail(id),
-            "learning" => self.show(Page::Learning),
+            "learning" => self.open_learning_of(id),
             "log" => self.open_log_of(id),
             "next" | "last" | "start" | "pause" | "resume" | "cancel" => {
                 let command: &'static str = match name {
@@ -3911,6 +3937,52 @@ impl Shell {
             }
             _ => {}
         }
+    }
+
+    /// Opens the learned workload a job's learning names, as the Mac's "Open learned workload" does.
+    fn open_learning_of(self: &Rc<Self>, id: i64) {
+        let group = self
+            .last
+            .borrow()
+            .as_ref()
+            .and_then(|snapshot| snapshot.jobs.iter().find(|job| job.id == id))
+            .and_then(|job| job.resources.as_ref())
+            .and_then(|resources| resources.learning.as_ref())
+            .map(|learning| learning.id.clone());
+        if let Some(group) = group {
+            self.open_learning(&group);
+        }
+    }
+
+    /// Shows the learned workload with this id on the Learning page (a job's link).
+    pub fn open_learning(self: &Rc<Self>, id: &str) {
+        self.show(Page::Learning);
+        self.learning.open(id);
+    }
+
+    /// The Learning page, for the tests and the captures.
+    #[doc(hidden)]
+    pub fn learning(&self) -> Rc<LearningPage> {
+        Rc::clone(&self.learning)
+    }
+
+    /// What answers the Learning page: Go, or what a capture or a test recorded. A recorded window with no recording has
+    /// nothing to read.
+    fn learning_backend(&self) -> Option<LearningBackend> {
+        match &self.source {
+            Source::Live(client) => Some(LearningBackend::Live(client.clone())),
+            Source::Fixture(..) => self
+                .learning_recording
+                .borrow()
+                .clone()
+                .map(|(catalog, detail)| LearningBackend::Recorded { catalog, detail }),
+        }
+    }
+
+    /// Shows what `profiles list` and `profiles show` printed instead of asking Go (a capture, a test).
+    pub fn set_learning_recording(&self, catalog: Vec<u8>, detail: Vec<u8>) {
+        *self.learning_recording.borrow_mut() = Some((catalog, detail));
+        self.learning.set_backend(self.learning_backend());
     }
 
     fn open_log_of(self: &Rc<Self>, id: i64) {
