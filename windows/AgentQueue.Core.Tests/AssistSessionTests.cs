@@ -395,4 +395,39 @@ public sealed class AssistSessionTests
         Assert.Equal(AssistPhase.Idle, session.Phase);
         Assert.Null(session.Prepared);
     }
+
+    [Fact]
+    public async Task ASystemFailureOfTheHarnessIsShownAndNeverEscapes()
+    {
+        var (session, stand) = await Opened();
+        stand.OnHarness = (_, _) => throw new System.ComponentModel.Win32Exception(5);
+        await session.SendAsync();
+        Assert.StartsWith("Could not start the harness: ", session.Error, StringComparison.Ordinal);
+        Assert.Equal(AssistPhase.Idle, session.Phase);
+        Assert.Empty(stand.Parsed);
+    }
+
+    [Fact]
+    public async Task IncludeNamesIsOffAgainOnceTheDialogHasClosed()
+    {
+        var (session, stand) = await Opened();
+        await session.SetIncludeNamesAsync(true);
+        Assert.True(session.IncludeNames);
+        session.Close();
+        Assert.False(session.IncludeNames);
+        await session.OpenAsync();
+        Assert.Equal("assist prepare --json", stand.Controller[^1]);
+    }
+
+    [Fact]
+    public async Task TheStartOfAnInvalidAnswerEndsOnACharacterAndNotInTheMiddleOfOne()
+    {
+        var (session, stand) = await Opened();
+        // Each euro sign is three bytes, so 2,048 bytes is not a whole number of them.
+        stand.OnHarness = (_, _) => Task.FromResult(new string('\u20AC', 1_000));
+        stand.OnParse = (_, _) => throw new ClientException("no");
+        await session.SendAsync();
+        Assert.Equal(682, session.RawOutput!.Length);
+        Assert.DoesNotContain('\uFFFD', session.RawOutput);
+    }
 }

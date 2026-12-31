@@ -6,4 +6,8 @@
     <!-- The app restores this project for win-x64, so its lock file records that graph. -->
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- The tests read the one piece of logic that decides the harness's job is empty without a job to run it against. -->
+    <InternalsVisibleTo Include="AgentQueue.Core.Tests" />
+  </ItemGroup>
 </Project>

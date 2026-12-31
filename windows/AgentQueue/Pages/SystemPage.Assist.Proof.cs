@@ -13,15 +13,42 @@ namespace AgentQueue.Pages;
 
 internal sealed partial class SystemPage
 {
-    // A flyout that was closed a moment ago may still be closing and take no click: the press is made again until the question is drawn.
-    private static async Task PressUntilAsync(Button button, Func<bool> opened, string step)
+    // Learning's question is opened by one press and waited for by the flyout's own Opened event, and closed by one press and waited for by its Closed event: a second press never
+    // lands on a flyout that is still closing.
+    private static async Task OpenQuestionAsync(Button apply, Func<bool> drawn, string step)
     {
-        for (var attempt = 0; attempt < 5; attempt++)
+        var flyout = (Flyout)apply.Flyout;
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Opened(object? sender, object args) => opened.TrySetResult();
+        flyout.Opened += Opened;
+        try
+        {
+            AssistDialog.Press(apply);
+            await ProofKit.Bounded(opened.Task, step);
+        }
+        finally
+        {
+            flyout.Opened -= Opened;
+        }
+        // Its content is drawn after it is open.
+        await AssistDialog.Eventually(drawn, step);
+    }
+
+    private static async Task CloseQuestionAsync(Button apply, Button button, string step)
+    {
+        var flyout = (Flyout)apply.Flyout;
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Closed(object? sender, object args) => closed.TrySetResult();
+        flyout.Closed += Closed;
+        try
         {
             AssistDialog.Press(button);
-            if (await AssistDialog.Settles(opened, TimeSpan.FromSeconds(3))) return;
+            await ProofKit.Bounded(closed.Task, step);
         }
-        throw new TimeoutException($"the proof gave up waiting for: {step}");
+        finally
+        {
+            flyout.Closed -= Closed;
+        }
     }
 
     // A text box keeps a line break as a carriage return; the text sent is the report's, with its own line breaks.
@@ -138,24 +165,23 @@ internal sealed partial class SystemPage
 
         // Merge and split ask Learning's question first.
         var merge = answer.Suggestions[0];
-        await PressUntilAsync(d.ApplyOf(0), () => d.Flyouts().Count == 1 && d.FlyoutButton(AssistWords.Cancel) is not null, "Learning's question for the merge");
+        await OpenQuestionAsync(d.ApplyOf(0), () => d.Flyouts().Count == 1 && d.FlyoutButton(AssistWords.Cancel) is not null, "Learning's question for the merge");
         var question = AssistWords.ShareLearning(report.Group("g1")!.Label, report.Group("g2")!.Label);
         seen["merge question"] = string.Join(" | ", d.FlyoutText());
         Check("a merge asks Learning's question in Learning's words before anything is sent", d.FlyoutText().Contains(question.Title) && d.FlyoutText().Contains(question.Message) && stand.Commands.Count == count + 1);
         // The flyout moves the keyboard to its Cancel as it opens, which is an event of its own.
         var cancelHasIt = await AssistDialog.Settles(() => FocusManagerFocus(d) is Button { Content: AssistWords.Cancel });
         Check("the question's Cancel has the keyboard, and its accept says what it does", cancelHasIt && d.FlyoutButton(question.Action) is not null);
-        AssistDialog.Press(d.FlyoutButton(AssistWords.Cancel)!);
-        await AssistDialog.Eventually(() => d.Flyouts().Count == 0, "the question to close");
+        await CloseQuestionAsync(d.ApplyOf(0), d.FlyoutButton(AssistWords.Cancel)!, "the question to close");
         Check("Cancel sends nothing and leaves the suggestion to apply", stand.Commands.Count == count + 1 && !assist.IsApplied(0) && d.ApplyOf(0).IsEnabled);
-        await PressUntilAsync(d.ApplyOf(0), () => d.Flyouts().Count == 1 && d.FlyoutButton(question.Action) is not null, "the question again");
+        await OpenQuestionAsync(d.ApplyOf(0), () => d.Flyouts().Count == 1 && d.FlyoutButton(question.Action) is not null, "the question again");
         AssistDialog.Press(d.FlyoutButton(question.Action)!);
         await d.Until(() => assist.IsApplied(0), "the merge to be applied");
         Check("accepting sends the merge with the report's revision, the real ids and nothing else",
             stand.Commands.Count == count + 2 && Joined(stand.Commands[^1]) == $$"""profiles merge {{report.Group("g1")!.Id}} --json {"revision":1,"targetId":"{{report.Group("g2")!.Id}}"}""" && merge.Kind == AssistKind.Merge);
         Check("Go answered with the revision after the sheet's own change, so the sheet's revision is now 2", assist.Revision == 2);
 
-        await PressUntilAsync(d.ApplyOf(1), () => d.Flyouts().Count == 1 && d.FlyoutButton(AssistWords.Ungroup(report.Workload("w1")!.Label).Action) is not null, "Learning's question for the split");
+        await OpenQuestionAsync(d.ApplyOf(1), () => d.Flyouts().Count == 1 && d.FlyoutButton(AssistWords.Ungroup(report.Workload("w1")!.Label).Action) is not null, "Learning's question for the split");
         var ungroup = AssistWords.Ungroup(report.Workload("w1")!.Label);
         Check("a split asks Learning's question first, in its words", d.FlyoutText().Contains(ungroup.Title) && d.FlyoutText().Contains(ungroup.Message) && stand.Commands.Count == count + 2);
         AssistDialog.Press(d.FlyoutButton(ungroup.Action)!);
@@ -178,7 +204,7 @@ internal sealed partial class SystemPage
         AssistDialog.Press(d.ButtonNamed(AssistWords.Send)!);
         await d.Until(() => assist.Result is not null && !ReferenceEquals(assist.Result, answer), "the answer again");
         Check("asking again clears what the first answer did", d.OutcomeOf(0).Length == 0 && d.ApplyOf(0).IsEnabled && d.FocusIsTheRegion);
-        await PressUntilAsync(d.ApplyOf(0), () => d.Flyouts().Count == 1 && d.FlyoutButton(question.Action) is not null, "Learning's question once more");
+        await OpenQuestionAsync(d.ApplyOf(0), () => d.Flyouts().Count == 1 && d.FlyoutButton(question.Action) is not null, "Learning's question once more");
         AssistDialog.Press(d.FlyoutButton(question.Action)!);
         await AssistDialog.Eventually(() => d.OutcomeOf(0).Length > 0, "Go's refusal");
         Check("a revision that is no longer Go's is refused in Go's words, and the suggestion can be tried again",
@@ -200,7 +226,7 @@ internal sealed partial class SystemPage
         Check("the answer is on screen again, with the keyboard on its region", reopened.RowCount == 7 && reopened.FocusIsTheRegion);
         // The state the capture shows differs from the answer capture's by what the person did last, in view: a merge Go refuses as stale (the report's revision is
         // behind the recorded queue's by now), whose sentence shows under the first suggestion.
-        await PressUntilAsync(reopened.ApplyOf(0), () => reopened.Flyouts().Count == 1 && reopened.FlyoutButton(question.Action) is not null, "Learning's question in the reopened dialog");
+        await OpenQuestionAsync(reopened.ApplyOf(0), () => reopened.Flyouts().Count == 1 && reopened.FlyoutButton(question.Action) is not null, "Learning's question in the reopened dialog");
         AssistDialog.Press(reopened.FlyoutButton(question.Action)!);
         await AssistDialog.Eventually(() => reopened.OutcomeOf(0).Length > 0, "Go's refusal in the reopened dialog");
         Check("the reopened dialog applies as the first did, and Go's refusal shows under the suggestion", reopened.OutcomeOf(0) == "Learning changed since you opened it; refresh before saving" && !assist.IsApplied(0));

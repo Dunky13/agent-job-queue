@@ -32,7 +32,7 @@ internal sealed class WindowsSuperviseLauncher : ISuperviseLauncher
             };
             start.ArgumentList.Add("supervise");
             start.Environment["AGENT_QUEUE_LIFELINE"] = read.ToInt64().ToString(System.Globalization.CultureInfo.InvariantCulture);
-            process = Process.Start(start) ?? throw new InvalidOperationException("supervise did not start.");
+            process = StartLocked(start) ?? throw new InvalidOperationException("supervise did not start.");
             // Without the job the lifeline would be the only guard: that is a failure to start, shown, not a debug line.
             Native.AssignToJob(job, process);
             Native.Close(read); // the child has its own copy; the write end stays here
@@ -51,6 +51,12 @@ internal sealed class WindowsSuperviseLauncher : ISuperviseLauncher
             Native.Close(job);
             throw;
         }
+    }
+
+    // Under the app's launch lock, so no pipe a harness is being given is inherited by this child.
+    private static Process? StartLocked(ProcessStartInfo start)
+    {
+        lock (AgentQueue.Core.Cli.ProcessLaunch.Gate) return Process.Start(start);
     }
 
     private sealed class Session : ISuperviseSession

@@ -219,13 +219,70 @@ public sealed class AssistHarnessTests : IDisposable
         Assert.False(Directory.Exists(here));
     }
 
+    // A clock the test moves by hand: the timeout is the harness's own 5 minutes, reached when the stand-in is known to be running and not when a runner's clock gets there.
+    private sealed class ManualClock : TimeProvider
+    {
+        private readonly List<ManualTimer> timers = [];
+        private TimeSpan now;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new ManualTimer(callback, state, now + dueTime);
+            lock (timers) timers.Add(timer);
+            return timer;
+        }
+
+        public void Advance(TimeSpan by)
+        {
+            ManualTimer[] due;
+            lock (timers)
+            {
+                now += by;
+                due = [.. timers.Where(t => !t.Disposed && !t.Fired && t.Due <= now)];
+            }
+            foreach (var timer in due) timer.Fire();
+        }
+
+        private sealed class ManualTimer(TimerCallback callback, object? state, TimeSpan due) : ITimer
+        {
+            public TimeSpan Due { get; private set; } = due;
+            public bool Disposed { get; private set; }
+            public bool Fired { get; private set; }
+
+            public void Fire()
+            {
+                Fired = true;
+                callback(state);
+            }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                Due = dueTime;
+                return true;
+            }
+
+            public void Dispose() => Disposed = true;
+
+            public ValueTask DisposeAsync()
+            {
+                Disposed = true;
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
     [FactWithProcesses]
     public async Task TheTimeoutEndsTheWholeTreeToo()
     {
         var file = InTemp("sleeper.txt");
-        var error = await Assert.ThrowsAsync<ClientException>(() => new WindowsAssistHarness(TimeSpan.FromSeconds(45)).RunAsync(Script(Sleeper, "", file), CancellationToken.None).WaitAsync(Bound));
-        Assert.Equal("The harness did not answer within 45 seconds and was stopped.", error.Message);
+        var clock = new ManualClock();
+        var running = new WindowsAssistHarness(WindowsAssistHarness.DefaultTimeout, clock: clock).RunAsync(Script(Sleeper, "", file), CancellationToken.None);
+        // However long Windows PowerShell takes to start, its 5 minutes have not begun to run out: the clock moves when the stand-in has said it is there.
         var (harness, child, here) = await Recorded(file);
+        Assert.False(running.IsCompleted);
+        clock.Advance(WindowsAssistHarness.DefaultTimeout);
+        var error = await Assert.ThrowsAsync<ClientException>(() => running).WaitAsync(Bound);
+        Assert.Equal("The harness did not answer within 5 minutes and was stopped.", error.Message);
         AssertGone(harness);
         AssertGone(child);
         Assert.False(Directory.Exists(here));
@@ -238,10 +295,11 @@ public sealed class AssistHarnessTests : IDisposable
         var flood = Sleeper.Replace("Start-Sleep -Seconds 600", "$o = [Console]::OpenStandardOutput(); $b = New-Object byte[] 65536; while ($true) { $o.Write($b, 0, $b.Length) }", StringComparison.Ordinal);
         var error = await Assert.ThrowsAsync<ClientException>(() => new WindowsAssistHarness(outputLimit: 10_000).RunAsync(Script(flood, "", file), CancellationToken.None).WaitAsync(Bound));
         Assert.Equal(AssistWords.Overflow, error.Message);
-        var (harness, child, _) = await Recorded(file);
+        var (harness, child, here) = await Recorded(file);
         AssertGone(harness);
         // The child does not read or write anything: only the end of its job ended it.
         AssertGone(child);
+        Assert.False(Directory.Exists(here));
     }
 
     [FactWithProcesses]
@@ -279,6 +337,48 @@ public sealed class AssistHarnessTests : IDisposable
     {
         var run = Script("[Console]::Out.Write('done')", new string('p', 3 * 1024 * 1024));
         Assert.Equal("done", await new WindowsAssistHarness().RunAsync(run, CancellationToken.None).WaitAsync(Bound));
+    }
+
+    // ---- What the harness inherits ---------------------------------------------------------------------------------------------------
+
+    // A handle this app holds open and inheritable, with a marker in it, and its value given to the stand-in: an inherited handle keeps its value in the child, so the stand-in
+    // looks at that value and says what is in it (PeekNamedPipe does not wait and fails on anything that is not a pipe with data).
+    private async Task<string> WhatTheHarnessCanSeeOfAHandleAsync(WindowsAssistHarness harness, string marker)
+    {
+        using var server = new System.IO.Pipes.AnonymousPipeServerStream(System.IO.Pipes.PipeDirection.Out, HandleInheritability.Inheritable);
+        await server.WriteAsync(Encoding.ASCII.GetBytes(marker));
+        await server.FlushAsync();
+        var run = Script("""
+            Add-Type -TypeDefinition @'
+            using System;
+            using System.Runtime.InteropServices;
+            public static class Probe {
+              [DllImport("kernel32.dll", SetLastError = true)] static extern bool PeekNamedPipe(IntPtr pipe, byte[] buffer, int size, out int read, out int available, out int left);
+              public static string Peek(long value) {
+                var buffer = new byte[128]; int read, available, left;
+                if (!PeekNamedPipe(new IntPtr(value), buffer, buffer.Length, out read, out available, out left)) return "nothing";
+                return System.Text.Encoding.ASCII.GetString(buffer, 0, read);
+              }
+            }
+            '@
+            [Console]::Out.Write([Probe]::Peek([long]$args[0]))
+            """, "", server.GetClientHandleAsString());
+        return await harness.RunAsync(run, CancellationToken.None).WaitAsync(Bound);
+    }
+
+    [FactWithProcesses]
+    public async Task TheHarnessGetsNoHandleButItsThree()
+    {
+        var marker = "planted-" + Guid.NewGuid().ToString("N");
+        Assert.Equal("nothing", await WhatTheHarnessCanSeeOfAHandleAsync(new WindowsAssistHarness(), marker));
+    }
+
+    [FactWithProcesses]
+    public async Task TheSameHandleIsInheritedWhenTheListOfThreeIsLeftOut()
+    {
+        // The negative control: started with every inheritable handle, the stand-in reads the marker, so the test above can fail.
+        var marker = "planted-" + Guid.NewGuid().ToString("N");
+        Assert.Equal(marker, await WhatTheHarnessCanSeeOfAHandleAsync(new WindowsAssistHarness { InheritEveryHandle = true }, marker));
     }
 
     // ---- What is refused before anything starts --------------------------------------------------------------------------------------
@@ -383,6 +483,29 @@ public sealed class AssistHarnessTests : IDisposable
         Assert.True(created.Removed);
         Assert.False(Directory.Exists(here));
         Assert.Equal("keep", File.ReadAllText(Path.Combine(precious, "keep.txt")));
+    }
+
+    [FactWithProcesses]
+    public void AReadOnlyFileLinkedToAFileOutsideKeepsItsAttributes()
+    {
+        var outside = InTemp("outside.txt");
+        File.WriteAllText(outside, "x");
+        File.SetAttributes(outside, FileAttributes.ReadOnly);
+        var created = PrivateDirectory.Create(directory);
+        var linked = Path.Combine(created.Path, "linked.txt");
+        using (var link = Process.Start(new ProcessStartInfo("cmd.exe", ["/c", "mklink", "/H", linked, outside]) { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true })!)
+        {
+            link.StandardOutput.ReadToEnd();
+            link.WaitForExit();
+            Assert.Equal(0, link.ExitCode);
+        }
+        created.Dispose();
+        // Attributes belong to the file, not to the link, so the delete does not clear them: it fails on the read-only link, which is left, and the file outside is as it was.
+        Assert.False(created.Removed);
+        Assert.True(File.GetAttributes(outside).HasFlag(FileAttributes.ReadOnly));
+        File.SetAttributes(linked, FileAttributes.Normal);
+        PrivateDirectory.DeleteTree(created.Path);
+        File.SetAttributes(outside, FileAttributes.Normal);
     }
 
     // ---- The command line ------------------------------------------------------------------------------------------------------------

@@ -73,7 +73,7 @@ public sealed class ProcessRunner : IProcessRunner
         using var process = new Process { StartInfo = StartInfo(executable, arguments) };
         try
         {
-            process.Start();
+            lock (ProcessLaunch.Gate) process.Start();
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
         {

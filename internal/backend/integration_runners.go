@@ -287,13 +287,17 @@ func validAssistCommand(argv []string) error {
 	return nil
 }
 
+// assistWindowsLaunchers are the Windows counterparts of the shells and launchers above: command interpreters (cmd, powershell, pwsh, wsl), script hosts (wscript,
+// cscript, mshta, the osascript of Windows), programs that start any command line (rundll32, conhost, wt, explorer), forfiles (xargs) and runas (sudo).
+var assistWindowsLaunchers = []string{"cmd", "powershell", "pwsh", "wsl", "wscript", "cscript", "mshta", "rundll32", "conhost", "wt", "forfiles", "runas", "explorer"}
+
 // assistShell reports whether the executable is a shell or launcher by its name (best effort, as assistCommandShells says). On Windows a program's name carries
-// its extension and is not case sensitive, and the shells are cmd and PowerShell as well.
+// its extension and is not case sensitive, and the shells and launchers are cmd, PowerShell and the programs that run any command line or script they are given.
 func assistShell(executable string) bool {
 	name := filepath.Base(executable)
 	if runtime.GOOS == "windows" {
 		name = strings.TrimSuffix(strings.ToLower(name), ".exe")
-		if slices.Contains([]string{"cmd", "powershell", "pwsh", "wsl"}, name) {
+		if slices.Contains(assistWindowsLaunchers, name) {
 			return true
 		}
 	}

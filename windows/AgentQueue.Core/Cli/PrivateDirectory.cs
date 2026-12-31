@@ -1,4 +1,5 @@
 using AgentQueue.Core.Shell;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -27,14 +28,27 @@ public sealed class PrivateDirectory : IDisposable
         var path = System.IO.Path.Combine(parent ?? System.IO.Path.GetTempPath(), "agent-assist." + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)));
         var user = WindowsIdentity.GetCurrent().User ?? throw new ClientException(AssistWords.NoPrivateDirectory);
         var security = new DirectorySecurity();
+        // The owner is this user and not whatever the token's default owner is (an elevated one owns what it makes as Administrators): the owner may always change the list.
+        security.SetOwner(user);
         // Not protected, the directory would take whatever its parent grants (the temporary directory of a shared machine may grant more than its owner).
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-        // Never an existing one, which would keep whatever access list it has (and is not this code's to remove): the name is new and random.
-        if (Directory.Exists(path) || File.Exists(path)) throw new ClientException(AssistWords.NoPrivateDirectory);
+        // CreateDirectory with the list fails when the name is taken, which is one step: a directory that was already there keeps the list it has and is not this code's to remove.
+        var descriptorBytes = security.GetSecurityDescriptorBinaryForm();
+        var descriptor = Marshal.AllocHGlobal(descriptorBytes.Length);
         try
         {
-            new DirectoryInfo(path).Create(security);
+            Marshal.Copy(descriptorBytes, 0, descriptor, descriptorBytes.Length);
+            var attributes = new AssistNative.SecurityAttributes { Length = Marshal.SizeOf<AssistNative.SecurityAttributes>(), SecurityDescriptor = descriptor, InheritHandle = 0 };
+            if (!AssistNative.CreateDirectory(path, ref attributes))
+                throw new ClientException(AssistWords.NoPrivateDirectory + " " + new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()).Message);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(descriptor);
+        }
+        try
+        {
             if (!OnlyTheUser(path, user)) throw new ClientException(AssistWords.NoPrivateDirectory);
         }
         catch (ClientException)
@@ -50,14 +64,28 @@ public sealed class PrivateDirectory : IDisposable
         return new PrivateDirectory(path);
     }
 
-    /// <summary>Whether the directory's access list is its own (inherits nothing) and holds exactly one entry, which allows <paramref name="user"/>.</summary>
+    /// <summary>Whether the directory is owned by <paramref name="user"/> and its access list is its own (inherits nothing) and holds exactly one entry, which allows that user.</summary>
     public static bool OnlyTheUser(string path, SecurityIdentifier user)
     {
-        var security = new DirectoryInfo(path).GetAccessControl(AccessControlSections.Access);
+        var security = new DirectoryInfo(path).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+        if (security.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner || !owner.Equals(user)) return false;
         var rules = security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().ToList();
         return security.AreAccessRulesProtected
             && rules is [{ AccessControlType: AccessControlType.Allow, IsInherited: false } only]
             && only.IdentityReference.Equals(user);
+    }
+
+    private static uint LinkCount(string file)
+    {
+        try
+        {
+            using var handle = File.OpenHandle(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return AssistNative.GetFileInformationByHandle(handle, out var information) ? information.NumberOfLinks : uint.MaxValue;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return uint.MaxValue;
+        }
     }
 
     public void Dispose()
@@ -98,7 +126,8 @@ public sealed class PrivateDirectory : IDisposable
             else if (entry is DirectoryInfo child) DeleteTree(child.FullName);
             else
             {
-                entry.Attributes = FileAttributes.Normal;
+                // A read-only file is made writable to be deleted, unless the harness linked it to a file somewhere else: attributes belong to the file and not to the link.
+                if (entry.Attributes.HasFlag(FileAttributes.ReadOnly) && LinkCount(entry.FullName) == 1) entry.Attributes = FileAttributes.Normal;
                 entry.Delete();
             }
         }

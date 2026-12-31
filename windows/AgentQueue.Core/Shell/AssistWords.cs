@@ -60,11 +60,10 @@ public static class AssistWords
     /// <summary>What Apply says of a suggestion by its place in the answer: the name a screen reader gives the button, which is unique in the sheet.</summary>
     public static string ApplyName(int index, string effect) => $"Apply suggestion {index + 1}: {effect}";
 
-    // Windows only. The Mac's sheet has no names for its two text blocks, and a text box that holds a long text needs one for a screen reader. Explorer says
-    // a size as "12.3 KB" and "1.5 MB", where the Mac says "12 KB".
+    // Windows only. The Mac's sheet has no names for its two text blocks, and a text box that holds a long text needs one for a screen reader.
     public const string ReportName = "The text sent to the harness", RawName = "The start of the answer";
 
-    /// <summary>"12.3 KB": as File Explorer says a size (1,000 to the unit, as the Mac's file style does), in the culture's own number format.</summary>
+    /// <summary>"12.3 KB": 1,000 bytes to the unit as the Mac's file style counts (it says "12 KB"), with one decimal and the unit's capitals Windows writes, in the culture's own number format.</summary>
     public static string Size(long bytes, CultureInfo culture) => bytes switch
     {
         < 1_000 => bytes.ToString("N0", culture) + " bytes",

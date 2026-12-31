@@ -246,6 +246,9 @@ func assistCommandOf(runner integrationRunner) ([]string, bool, error) {
 		if runtime.GOOS == "darwin" {
 			fixed = []string{"/opt/homebrew/bin", "/usr/local/bin"}
 		}
+		if runtime.GOOS == "windows" {
+			fixed = nil // a Unix path is no place on Windows, and the message below must not name one
+		}
 		directories := append([]string{filepath.Join(integrationHome(), ".local/bin")}, fixed...)
 		directories = append(directories, filepath.SplitList(os.Getenv("PATH"))...)
 		// On Windows a program's file carries its extension; a script shim (claude.cmd) is not the harness, which the app starts without a shell.
@@ -258,6 +261,9 @@ func assistCommandOf(runner integrationRunner) ([]string, bool, error) {
 			if filepath.IsAbs(directory) && assistExecutable(candidate) {
 				return append([]string{candidate}, runner.assistPreset...), true, nil
 			}
+		}
+		if runtime.GOOS == "windows" {
+			return nil, true, fmt.Errorf("%s is not installed as %s in ~/.local/bin or PATH", runner.Name, name)
 		}
 		return nil, true, fmt.Errorf("%s is not installed in %s or PATH", runner.Name, strings.Join(append([]string{"~/.local/bin"}, fixed...), ", "))
 	}

@@ -127,11 +127,14 @@ public sealed class AssistSession(IAssistBackend backend)
         {
             return;
         }
-        catch (ClientException error)
+        catch (Exception error) when (error is ClientException or System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
         {
+            // The runner's contract is a ClientException with the sentence to show; anything else the system says is shown the same way and never reaches the app's last-resort
+            // handler, which ends the app.
+            var sentence = error is ClientException ? error.Message : AssistWords.NotStarted(error.Message);
             Publish(mine, () =>
             {
-                Error = error.Message;
+                Error = sentence;
                 Phase = AssistPhase.Idle;
             });
             return;
@@ -168,7 +171,13 @@ public sealed class AssistSession(IAssistBackend backend)
     private static string Excerpt(string output)
     {
         var bytes = Encoding.UTF8.GetBytes(output);
-        return Encoding.UTF8.GetString(bytes, 0, Math.Min(2_048, bytes.Length));
+        var length = Math.Min(2_048, bytes.Length);
+        // Not in the middle of a character: a cut that lands on a continuation byte goes back to the character's first byte and leaves that character out.
+        if (length < bytes.Length)
+        {
+            while (length > 0 && (bytes[length] & 0xC0) == 0x80) length--;
+        }
+        return Encoding.UTF8.GetString(bytes, 0, length);
     }
 
     /// <summary>
@@ -193,6 +202,8 @@ public sealed class AssistSession(IAssistBackend backend)
             Abandon();
             Prepared = null;
             ClearAnswer();
+            // Include names is off each time the dialog opens, as it is when the app starts: names are sent only when the person turns them on for this report.
+            IncludeNames = false;
         }
         Changed?.Invoke();
     }

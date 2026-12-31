@@ -11,7 +11,7 @@ internal static class AssistNative
 {
     public const uint CreateSuspended = 0x4, CreateUnicodeEnvironment = 0x400, ExtendedStartupInfoPresent = 0x80000, CreateNoWindow = 0x08000000;
     public const uint StartfUseStdHandles = 0x100, HandleFlagInherit = 0x1, KillOnJobClose = 0x2000;
-    public const int JobObjectAssociateCompletionPort = 7, JobObjectExtendedLimit = 9;
+    public const int JobObjectBasicAccounting = 1, JobObjectAssociateCompletionPort = 7, JobObjectExtendedLimit = 9;
     public const uint JobMessageActiveProcessZero = 4, WaitTimeout = 258;
     public static readonly IntPtr HandleList = (IntPtr)0x00020002; // PROC_THREAD_ATTRIBUTE_HANDLE_LIST
 
@@ -72,6 +72,22 @@ internal static class AssistNative
         public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
     }
 
+    // JOBOBJECT_BASIC_ACCOUNTING_INFORMATION: the count of processes still in the job is the fifth of its four 8-byte times and three counters.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BasicAccounting
+    {
+        public long TotalUserTime, TotalKernelTime, ThisPeriodTotalUserTime, ThisPeriodTotalKernelTime;
+        public uint TotalPageFaultCount, TotalProcesses, ActiveProcesses, TotalTerminatedProcesses;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public long CreationTime, LastAccessTime, LastWriteTime;
+        public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     public struct CompletionPort
     {
@@ -108,6 +124,18 @@ internal static class AssistNative
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetInformationJobObject(SafeFileHandle job, int information, IntPtr value, uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool QueryInformationJobObject(SafeFileHandle job, int information, out BasicAccounting value, uint size, IntPtr returned);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetFileInformationByHandle(SafeFileHandle file, out ByHandleFileInformation information);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "CreateDirectoryW", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CreateDirectory(string path, ref SecurityAttributes attributes);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -1,5 +1,6 @@
 using AgentQueue.Core.Shell;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
@@ -23,7 +24,7 @@ namespace AgentQueue.Core.Cli;
 /// Nothing here blocks the caller's thread: starting is done on the thread pool, and the waits are on the process, the job and the pipes.
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class WindowsAssistHarness(TimeSpan? timeout = null, int outputLimit = WindowsAssistHarness.OutputLimit, Func<string, string?>? environment = null) : IAssistHarness
+public sealed class WindowsAssistHarness(TimeSpan? timeout = null, int outputLimit = WindowsAssistHarness.OutputLimit, Func<string, string?>? environment = null, TimeProvider? clock = null) : IAssistHarness
 {
     public const int OutputLimit = 1 << 20, ErrorLimit = 2_048;
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(5);
@@ -33,6 +34,12 @@ public sealed class WindowsAssistHarness(TimeSpan? timeout = null, int outputLim
 
     private readonly TimeSpan limit = timeout ?? DefaultTimeout;
     private readonly Func<string, string?> variables = environment ?? Environment.GetEnvironmentVariable;
+
+    /// <summary>
+    /// A test's negative control, never set by the app: starts the harness the way a plain <c>CreateProcess</c> with inheritance would, handing it every inheritable
+    /// handle of this process and not only the three it is meant to have. The test that proves the harness cannot read a handle planted for it also proves it can here.
+    /// </summary>
+    internal bool InheritEveryHandle { get; init; }
 
     public async Task<string> RunAsync(AssistRun run, CancellationToken cancellation)
     {
@@ -47,34 +54,43 @@ public sealed class WindowsAssistHarness(TimeSpan? timeout = null, int outputLim
         cancellation.ThrowIfCancellationRequested();
 
         // Creating the directory and the process takes a moment of the disk and of virus scanners; it is not on the caller's thread.
-        using var live = await Task.Run(() => Live.Start(executable, line, environmentBlock), CancellationToken.None).ConfigureAwait(false);
-        return await live.RunAsync(Encoding.UTF8.GetBytes(run.Prompt), limit, outputLimit, cancellation).ConfigureAwait(false);
+        using var live = await Task.Run(() => Live.Start(executable, line, environmentBlock, !InheritEveryHandle), CancellationToken.None).ConfigureAwait(false);
+        return await live.RunAsync(Encoding.UTF8.GetBytes(run.Prompt), limit, outputLimit, clock ?? TimeProvider.System, cancellation).ConfigureAwait(false);
     }
 
     /// <summary>One started harness: the suspended process, its job, its pipes and its directory, which it ends and removes.</summary>
     private sealed class Live : IDisposable
     {
+        // How often the job is looked at while its completion port says nothing: the port is a wake-up, and its messages are not guaranteed to arrive.
+        private static readonly TimeSpan Slice = TimeSpan.FromMilliseconds(250);
+
         private readonly object gate = new();
         private readonly PrivateDirectory directory;
         private readonly SafeFileHandle job, port;
-        private readonly IntPtr process, thread;
+        private readonly SafeWaitHandle process, thread;
         private readonly FileStream input, output, errors;
         private readonly MemoryStream answer = new(), errorTail = new();
         private bool overflowed;
 
-        private Live(PrivateDirectory directory, SafeFileHandle job, SafeFileHandle port, AssistNative.ProcessInformation started, FileStream input, FileStream output, FileStream errors)
+        private Live(PrivateDirectory directory, SafeFileHandle job, SafeFileHandle port, SafeWaitHandle process, SafeWaitHandle thread, FileStream input, FileStream output, FileStream errors)
         {
             this.directory = directory;
             this.job = job;
             this.port = port;
-            process = started.Process;
-            thread = started.Thread;
+            this.process = process;
+            this.thread = thread;
             this.input = input;
             this.output = output;
             this.errors = errors;
         }
 
-        public static Live Start(string executable, string line, SortedDictionary<string, string> environment)
+        // The whole making of the pipes and the process is under the app's launch lock, so no other launch can inherit the harness's ends while they are inheritable.
+        public static Live Start(string executable, string line, SortedDictionary<string, string> environment, bool onlyTheStandardHandles)
+        {
+            lock (ProcessLaunch.Gate) return StartLocked(executable, line, environment, onlyTheStandardHandles);
+        }
+
+        private static Live StartLocked(string executable, string line, SortedDictionary<string, string> environment, bool onlyTheStandardHandles)
         {
             var directory = PrivateDirectory.Create();
             SafeFileHandle? job = null, port = null, inRead = null, inWrite = null, outRead = null, outWrite = null, errRead = null, errWrite = null;
@@ -89,17 +105,22 @@ public sealed class WindowsAssistHarness(TimeSpan? timeout = null, int outputLim
                 Pipe(out outWrite, out outRead, childReads: false);
                 Pipe(out errWrite, out errRead, childReads: false);
 
-                // The harness inherits these three and no other handle of this process.
-                var size = IntPtr.Zero;
-                _ = AssistNative.InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size); // fails by design, and says how much room the list needs
-                attributes = Marshal.AllocHGlobal(size);
-                if (!AssistNative.InitializeProcThreadAttributeList(attributes, 1, 0, ref size)) throw Failure();
-                attributesReady = true;
-                handles = Marshal.AllocHGlobal(3 * IntPtr.Size);
-                Marshal.WriteIntPtr(handles, 0, inRead.DangerousGetHandle());
-                Marshal.WriteIntPtr(handles, IntPtr.Size, outWrite.DangerousGetHandle());
-                Marshal.WriteIntPtr(handles, 2 * IntPtr.Size, errWrite.DangerousGetHandle());
-                if (!AssistNative.UpdateProcThreadAttribute(attributes, 0, AssistNative.HandleList, handles, 3 * IntPtr.Size, IntPtr.Zero, IntPtr.Zero)) throw Failure();
+                var flags = AssistNative.CreateSuspended | AssistNative.CreateUnicodeEnvironment | AssistNative.CreateNoWindow;
+                if (onlyTheStandardHandles)
+                {
+                    // The harness inherits these three and no other handle of this process.
+                    var size = IntPtr.Zero;
+                    _ = AssistNative.InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size); // fails by design, and says how much room the list needs
+                    attributes = Marshal.AllocHGlobal(size);
+                    if (!AssistNative.InitializeProcThreadAttributeList(attributes, 1, 0, ref size)) throw new ClientException(AssistWords.NotStarted(Failure().Message));
+                    attributesReady = true;
+                    handles = Marshal.AllocHGlobal(3 * IntPtr.Size);
+                    Marshal.WriteIntPtr(handles, 0, inRead.DangerousGetHandle());
+                    Marshal.WriteIntPtr(handles, IntPtr.Size, outWrite.DangerousGetHandle());
+                    Marshal.WriteIntPtr(handles, 2 * IntPtr.Size, errWrite.DangerousGetHandle());
+                    if (!AssistNative.UpdateProcThreadAttribute(attributes, 0, AssistNative.HandleList, handles, 3 * IntPtr.Size, IntPtr.Zero, IntPtr.Zero)) throw new ClientException(AssistWords.NotStarted(Failure().Message));
+                    flags |= AssistNative.ExtendedStartupInfoPresent;
+                }
 
                 var text = new StringBuilder();
                 foreach (var (name, value) in environment) text.Append(name).Append('=').Append(value).Append('\0');
@@ -109,7 +130,7 @@ public sealed class WindowsAssistHarness(TimeSpan? timeout = null, int outputLim
                 {
                     StartupInfo = new AssistNative.StartupInfo
                     {
-                        Size = Marshal.SizeOf<AssistNative.StartupInfoEx>(),
+                        Size = onlyTheStandardHandles ? Marshal.SizeOf<AssistNative.StartupInfoEx>() : Marshal.SizeOf<AssistNative.StartupInfo>(),
                         Flags = (int)AssistNative.StartfUseStdHandles,
                         StdInput = inRead.DangerousGetHandle(),
                         StdOutput = outWrite.DangerousGetHandle(),
@@ -117,7 +138,6 @@ public sealed class WindowsAssistHarness(TimeSpan? timeout = null, int outputLim
                     },
                     AttributeList = attributes,
                 };
-                var flags = AssistNative.CreateSuspended | AssistNative.CreateUnicodeEnvironment | AssistNative.ExtendedStartupInfoPresent | AssistNative.CreateNoWindow;
                 // The application name is the absolute path itself: no search of the current directory or the PATH finds another program.
                 if (!AssistNative.CreateProcess(executable, (line + '\0').ToCharArray(), IntPtr.Zero, IntPtr.Zero, true, flags, block, directory.Path, ref startup, out started))
                     throw new ClientException(AssistWords.NotStarted(Failure().Message));
@@ -127,8 +147,10 @@ public sealed class WindowsAssistHarness(TimeSpan? timeout = null, int outputLim
                 inRead.Dispose();
                 outWrite.Dispose();
                 errWrite.Dispose();
-                return new Live(directory, job, port, started,
+                var live = new Live(directory, job, port, new SafeWaitHandle(started.Process, ownsHandle: true), new SafeWaitHandle(started.Thread, ownsHandle: true),
                     new FileStream(inWrite, FileAccess.Write, 0, false), new FileStream(outRead, FileAccess.Read, 0, false), new FileStream(errRead, FileAccess.Read, 0, false));
+                started = default;
+                return live;
             }
             catch
             {
@@ -152,9 +174,9 @@ public sealed class WindowsAssistHarness(TimeSpan? timeout = null, int outputLim
             }
         }
 
-        public async Task<string> RunAsync(byte[] prompt, TimeSpan timeout, int outputLimit, CancellationToken cancellation)
+        public async Task<string> RunAsync(byte[] prompt, TimeSpan timeout, int outputLimit, TimeProvider clock, CancellationToken cancellation)
         {
-            using var timeoutSource = new CancellationTokenSource(timeout);
+            using var timeoutSource = new CancellationTokenSource(timeout, clock);
             using var ended = CancellationTokenSource.CreateLinkedTokenSource(cancellation, timeoutSource.Token);
             var exited = Exited(process, out var registration);
             // Stop and the timeout end the whole job from whichever thread they come on: the job exists and holds the process before any of them is listened to.
@@ -162,7 +184,7 @@ public sealed class WindowsAssistHarness(TimeSpan? timeout = null, int outputLim
             Task writing, reading, reportedErrors;
             try
             {
-                if (AssistNative.ResumeThread(thread) != 1 && !ended.IsCancellationRequested) throw new ClientException(AssistWords.NotStarted("the process could not be resumed."));
+                if (AssistNative.ResumeThread(thread.DangerousGetHandle()) != 1 && !ended.IsCancellationRequested) throw new ClientException(AssistWords.NotStarted("the process could not be resumed."));
                 writing = Task.Factory.StartNew(() => Write(prompt), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 reading = Task.Factory.StartNew(() => Read(output, (buffer, count) => Accept(buffer, count, outputLimit)), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 reportedErrors = Task.Factory.StartNew(() => Read(errors, Keep), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -213,7 +235,7 @@ public sealed class WindowsAssistHarness(TimeSpan? timeout = null, int outputLim
             lock (gate)
             {
                 if (overflowed) throw new ClientException(AssistWords.Overflow);
-                _ = AssistNative.GetExitCodeProcess(process, out var status);
+                _ = AssistNative.GetExitCodeProcess(process.DangerousGetHandle(), out var status);
                 if (status != 0) throw new ClientException(AssistWords.Failed(unchecked((int)status), Encoding.UTF8.GetString(errorTail.ToArray()).Trim()));
                 return Encoding.UTF8.GetString(answer.ToArray());
             }
@@ -221,13 +243,23 @@ public sealed class WindowsAssistHarness(TimeSpan? timeout = null, int outputLim
 
         public void Dispose()
         {
-            // The job's handle closing ends anything still in it (KILL_ON_JOB_CLOSE), then the directory the harness worked in goes.
+            // The job's handle closing ends anything still in it (KILL_ON_JOB_CLOSE).
             Terminate();
-            _ = AssistNative.CloseHandle(process);
-            _ = AssistNative.CloseHandle(thread);
+            // The directory goes only when nothing is left to be using it: a process this app could not end may still hold it, and deleting under it would race.
+            var idle = false;
+            try
+            {
+                idle = ActiveProcesses() == 0;
+            }
+            catch (ClientException)
+            {
+                // The job cannot be read: nothing proves it empty.
+            }
+            process.Dispose();
+            thread.Dispose();
             port.Dispose();
             job.Dispose();
-            directory.Dispose();
+            if (idle) directory.Dispose();
         }
 
         private void Terminate()
@@ -242,27 +274,22 @@ public sealed class WindowsAssistHarness(TimeSpan? timeout = null, int outputLim
             }
         }
 
-        private bool WaitEmpty(TimeSpan wait)
+        /// <summary>How many processes the job still holds: the one thing that says it is empty (the completion port's message says it too, but is not guaranteed to arrive).</summary>
+        private int ActiveProcesses()
         {
-            // The job reports its last process ending to its completion port, so this waits on that and not on a clock; another message ends no wait.
-            var deadline = DateTime.UtcNow + wait;
-            while (true)
-            {
-                var left = (deadline - DateTime.UtcNow).TotalMilliseconds;
-                if (left <= 0) return false;
-                if (AssistNative.GetQueuedCompletionStatus(port, out var message, out _, out _, (uint)left))
-                {
-                    if (message == AssistNative.JobMessageActiveProcessZero) return true;
-                }
-                else if ((uint)Marshal.GetLastWin32Error() == AssistNative.WaitTimeout)
-                {
-                    return false;
-                }
-                else
-                {
-                    throw Failure();
-                }
-            }
+            if (!AssistNative.QueryInformationJobObject(job, AssistNative.JobObjectBasicAccounting, out var accounting, (uint)Marshal.SizeOf<AssistNative.BasicAccounting>(), IntPtr.Zero))
+                throw new ClientException(AssistWords.NotStopped);
+            return (int)accounting.ActiveProcesses;
+        }
+
+        private bool WaitEmpty(TimeSpan wait) => JobEmpty.Wait(ActiveProcesses, Wake, wait, Slice);
+
+        // True when the job said something, false when it said nothing in the time; either way the caller looks at the job.
+        private bool Wake(TimeSpan wait)
+        {
+            if (AssistNative.GetQueuedCompletionStatus(port, out _, out _, out _, (uint)Math.Max(1, wait.TotalMilliseconds))) return true;
+            if ((uint)Marshal.GetLastWin32Error() == AssistNative.WaitTimeout) return false;
+            throw new ClientException(AssistWords.NotStopped);
         }
 
         private void Write(byte[] prompt)
@@ -335,21 +362,46 @@ public sealed class WindowsAssistHarness(TimeSpan? timeout = null, int outputLim
             }
         }
 
-        private static Task Exited(IntPtr process, out IDisposable registration)
+        // The wait holds its own reference to the process handle (the event shares it), and the registration is let go of only once the thread pool has finished with it, so the
+        // handle is never closed under a wait.
+        private static Task Exited(SafeWaitHandle process, out IDisposable registration)
         {
             var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var handle = new ManualResetEvent(false) { SafeWaitHandle = new SafeWaitHandle(process, ownsHandle: false) };
+            var shared = new SafeWaitHandle(process.DangerousGetHandle(), ownsHandle: false);
+            var handle = new ManualResetEvent(false) { SafeWaitHandle = shared };
             var wait = ThreadPool.RegisterWaitForSingleObject(handle, (_, _) => done.TrySetResult(), null, Timeout.Infinite, executeOnlyOnce: true);
-            registration = new Registration(wait, handle);
+            registration = new Registration(wait, handle, process);
             return done.Task;
         }
 
-        private sealed class Registration(RegisteredWaitHandle wait, ManualResetEvent handle) : IDisposable
+        private sealed class Registration : IDisposable
         {
+            private readonly RegisteredWaitHandle wait;
+            private readonly ManualResetEvent handle;
+            private readonly SafeWaitHandle process;
+            private bool referenced;
+
+            public Registration(RegisteredWaitHandle wait, ManualResetEvent handle, SafeWaitHandle process)
+            {
+                this.wait = wait;
+                this.handle = handle;
+                this.process = process;
+                process.DangerousAddRef(ref referenced);
+            }
+
             public void Dispose()
             {
-                _ = wait.Unregister(null);
+                // Unregistering with an event waits for the pool thread to be done with the handle; a wait that already fired has nothing to wait for.
+                using (var released = new ManualResetEvent(false))
+                {
+                    if (wait.Unregister(released)) released.WaitOne();
+                }
                 handle.Dispose();
+                if (referenced)
+                {
+                    process.DangerousRelease();
+                    referenced = false;
+                }
             }
         }
 

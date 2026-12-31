@@ -354,4 +354,26 @@ public sealed class AssistTests
         Assert.Contains("wipe", error.Message, StringComparison.Ordinal);
         Assert.IsType<JsonException>(error.InnerException);
     }
+
+    // ---- A job found empty -----------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void AJobIsEmptyWhenItsCountSaysSoWhetherOrNotItsMessageComes()
+    {
+        var looks = 0;
+        var woken = 0;
+        // The last process ends on the third look and the port says nothing at all: the wait still ends, true.
+        Assert.True(JobEmpty.Wait(() => ++looks >= 3 ? 0 : 1, _ => { woken++; return false; }, TimeSpan.FromMinutes(5), TimeSpan.FromMilliseconds(250)));
+        Assert.Equal(3, looks);
+        Assert.Equal(2, woken);
+        // Already empty: no wait for a message.
+        Assert.True(JobEmpty.Wait(() => 0, _ => throw new InvalidOperationException("waited"), TimeSpan.FromMinutes(5), TimeSpan.FromMilliseconds(250)));
+    }
+
+    [Fact]
+    public void AJobThatIsNeverEmptyIsNotFoundEmptyWhateverItsPortSays()
+    {
+        // Messages that arrive (true) do not make a job with a process in it empty; only the count does, and the limit ends the wait, false.
+        Assert.False(JobEmpty.Wait(() => 1, _ => true, TimeSpan.FromMilliseconds(30), TimeSpan.FromMilliseconds(5)));
+    }
 }

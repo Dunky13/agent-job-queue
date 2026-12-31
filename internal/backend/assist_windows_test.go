@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -24,8 +25,13 @@ func TestAssistCommandsWindows(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, _, e = assistCommandOf(claude); e == nil {
+	_, _, e = assistCommandOf(claude)
+	if e == nil {
 		t.Fatal("a harness that is not installed was found")
+	}
+	// The sentence says what is looked for on Windows, and names no Unix directory.
+	if !strings.Contains(e.Error(), "claude.exe") || strings.Contains(e.Error(), "/usr/local/bin") {
+		t.Fatalf("the message names the wrong thing to look for: %v", e)
 	}
 	// A file named for the harness without its extension, and a script shim, are not the program.
 	for _, name := range []string{"claude", "claude.cmd", "claude.bat", "claude.ps1"} {
@@ -53,7 +59,7 @@ func TestAssistCommandsWindows(t *testing.T) {
 	if e = os.WriteFile(harness, []byte("MZ"), 0o600); e != nil {
 		t.Fatal(e)
 	}
-	for _, shell := range []string{`cmd.exe`, `CMD.EXE`, `powershell.exe`, `PowerShell.exe`, `pwsh.exe`, `wsl.exe`, `bash.exe`, `sh.exe`, `cmd`} {
+	for _, shell := range []string{`cmd.exe`, `CMD.EXE`, `powershell.exe`, `PowerShell.exe`, `pwsh.exe`, `wsl.exe`, `bash.exe`, `sh.exe`, `cmd`, `wscript.exe`, `CScript.exe`, `mshta.exe`, `rundll32.exe`, `conhost.exe`, `wt.exe`, `forfiles.exe`, `runas.exe`, `explorer.exe`, `sudo.exe`} {
 		if validAssistCommand([]string{`C:\Windows\System32\` + shell}) == nil {
 			t.Fatalf("%s was accepted as the harness", shell)
 		}
@@ -75,6 +81,28 @@ func TestAssistCommandsWindows(t *testing.T) {
 	command, preset, e = assistCommandOf(gemini)
 	if e != nil || preset || command[0] != harness || command[2] != "$(rm -rf ~); echo pwned" {
 		t.Fatalf("user command: %v %v %v", e, preset, command)
+	}
+	// A name Windows would resolve to a launcher by trailing dots or spaces is not a program either: the extension is checked on the name as written.
+	for _, tricky := range []string{`C:\Windows\System32\cmd.exe.`, `C:\Windows\System32\cmd.exe `, `C:\Windows\System32\cmd.exe::$DATA`} {
+		if assistExecutable(tricky) {
+			t.Fatalf("%q was taken for a program", tricky)
+		}
+	}
+	// A path that reaches cmd.exe through a symbolic link or a short name is found out where the preset is not the one being looked up: the person's own command.
+	link := filepath.Join(f.home, "innocent.exe")
+	if e = os.Symlink(`C:\Windows\System32\cmd.exe`, link); e == nil {
+		viaLink, e2 := json.Marshal([]map[string]any{{"id": "linked", "name": "Linked", "instructionFile": filepath.Join(".linked", "LINKED.md"), "assistCommand": []string{link}}})
+		if e2 != nil {
+			t.Fatal(e2)
+		}
+		windowsIntegrationWrite(t, filepath.Join(f.home, "AppData", "Local", "agent-heavy", "config", "runners.json"), viaLink)
+		linked, e2 := integrationLookup("linked")
+		if e2 != nil {
+			t.Fatal(e2)
+		}
+		if _, _, e2 = assistCommandOf(linked); e2 == nil {
+			t.Fatal("cmd.exe was taken for the harness through a symbolic link")
+		}
 	}
 	// A script is not a program, even where it exists.
 	script := filepath.Join(f.home, "harness.cmd")
