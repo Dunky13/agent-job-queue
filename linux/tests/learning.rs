@@ -504,6 +504,7 @@ fn a_parameters_words_are_the_shared_words() {
         (1.5, "1.5× more"),
         (0.4, "2.5× less"),
         (3.04, "3× more"),
+        (1000.0, "1,000× more"),
     ] {
         finding.differences[0].ratio = ratio;
         assert!(
@@ -523,17 +524,15 @@ fn a_parameters_words_are_the_shared_words() {
 
 #[test]
 fn counts_floors_and_lines_are_spelled_as_the_mac_spells_them() {
-    assert_eq!(learning::plural(1, "run", None), "1 run");
-    assert_eq!(learning::plural(1234, "run", None), "1,234 runs");
-    assert_eq!(learning::plural(0, "workload", None), "0 workloads");
-    assert_eq!(
-        learning::plural(2, "successful run", None),
-        "2 successful runs"
-    );
+    assert_eq!(learning::plural(1, "run"), "1 run");
+    assert_eq!(learning::plural(1234, "run"), "1,234 runs");
+    assert_eq!(learning::plural(0, "workload"), "0 workloads");
+    assert_eq!(learning::plural(2, "successful run"), "2 successful runs");
     assert_eq!(learning::memory_floor(300), "300 bytes");
     assert_eq!(learning::memory_floor(536_870_912), "512 MiB");
     assert_eq!(learning::memory_floor(1_572_864), "1.5 MiB");
     assert_eq!(learning::memory_floor(4_294_967_296), "4 GiB");
+    assert_eq!(learning::memory_floor(1_048_576_000), "1,000 MiB");
     // The Mac spells a double as Swift does: "2.0", never "2".
     assert_eq!(learning::cpu_floor(2.0), "2.0 CPU cores");
     assert_eq!(learning::cpu_floor(1.0), "1.0 CPU core");

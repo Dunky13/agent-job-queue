@@ -18,14 +18,18 @@ WP10's Learning row for Linux ([spec](../specs/cross-platform-desktop.md) sectio
 
 - **Linux-only words**: none of the page's visible words are new. The words below are accessible names and tooltips the Mac does not have: the list's name "Learned workload groups", the Close button's "Close" (the Mac's `RowAction` title), and the spinner's "Loading learned workloads…". A row's accessible name is its name, confidence word, tags, significant parameters and line joined with ", ". (Pending your review.)
 - **The first group opens beside the list on a wide window**, as the Mac selects the first group on load. On a narrow window nothing opens until a group is chosen, because it would cover the list. A group a job's link opened stays open when the list read that began with the page ends.
-- **Escape closes the group** and gives focus back to its row (the window's Escape goes to the Learning page first on that page); Close does the same.
-- **Chips are not tab stops**; each group row is one stop, activated by Return or a click.
+- **Escape closes the group** and gives focus back to its row (the window's Escape goes to the Learning page first on that page); Close and a click on the dimmed list (libadwaita hides the pane itself) do the same. While a group covers the list on libadwaita 1.5 and 1.6 the list takes no focus, through code shared with the Queue's job detail (`linux/src/overlay.rs`).
+- **A group the page opened by itself gives the list back when the window turns narrow**; one the person chose stays.
+- **Requests are built from what was last asked.** The controls stay usable while a read is on its way (so keyboard focus is never taken away); a search, a filter, a page step and a refresh asked in between all keep what the person chose before them, one read of each kind runs at a time, and an answer that is not for the newest request is dropped. The list's error and a group's error are kept apart, and "Nothing learned yet" is said only when Go said so.
+- **Refresh reads the list only**, as the Mac's does; Reload Group (at the foot of the pane, also while the group is unavailable) reads the group, which stays on screen while it is read again.
+- **Chips are not tab stops**; each group row is one stop, activated by Return or a click. Chips and the project menu are shortened (the whole text is the tooltip) so an 80-character project does not widen a narrow window.
+- **Go's words are text.** A status page, a banner and the Queue's and System's group descriptions and row subtitles no longer parse Go's text as markup (a `<` or `&` in a path used to blank them).
 - **Parameter and estimate sentences are the Mac's wording**, computed in the shell from Go's numbers because Go does not word them (the Mac does the same). They are pinned by shared cases, including that a ratio is written to one decimal with ties to even, as the Mac's number style does.
 
 ## Known limits and differences from the Mac
 
-- **No drag and drop and no Command-click**: they are the Mac's way into a merge, which arrives with the second pull request as buttons, a menu and keys.
-- **No "Back to <group>" link and no unsaved-corrections guard yet**: they belong to the changes.
+- **No drag and drop and no Command-click**: they are the Mac's way into a merge, which arrives with the second pull request as buttons, a menu and keys. The owner decided not to port dragging for now.
+- **A step of the list asked while the page before it is being read is not taken** (the Mac disables the pager then); the buttons stay on so focus is not lost.
 - **A date is "<abbreviated date> at <short time>"** in the platform's order (spec section 1); the Mac's locale-formatted counts use the English thousands separator here.
 - **An estimate for a group Go knows nothing of yet** reads "from 0 successful runs on this computer in the last 30 days", as the Mac says it for the same answer.
 - **The Mac's "unknown" estimate case without a sample count** is covered by the shared case; Go always sends a count for a group, so the page always says it.
@@ -38,7 +42,7 @@ WP10's Learning row for Linux ([spec](../specs/cross-platform-desktop.md) sectio
 
 ## NOT PERFORMED
 
-- A real GNOME or KDE desktop: Orca reading the page, a screen magnifier, a high-contrast theme, the page in a real window manager, and libadwaita 1.5 itself (the checks ran on 1.7, built against the 1.5 API).
+- A real GNOME or KDE desktop: Orca reading the page, a screen magnifier, a high-contrast theme, the page in a real window manager, and libadwaita 1.5 itself (the GTK suite ran on libadwaita 1.5.0 (Ubuntu 24.04) and 1.7.6 (Debian 13)).
 - The Mac's `LearningTests` with the new `learningFindings` cases: they were written against the Swift functions and not run here.
 - A pixel comparison with the Mac: the Mac has no committed Learning capture, so the captures are unpaired.
 

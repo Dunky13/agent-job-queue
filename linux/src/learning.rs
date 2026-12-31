@@ -123,6 +123,9 @@ pub mod copy {
     pub const RELOAD: &str = "Reload Group";
     pub const RELOAD_HELP: &str = "Discard unsaved edits and read the group again";
 
+    /// What the Mac says when Go answers for another group than the one asked for.
+    pub const OTHER_WORKLOAD: &str =
+        "Controller returned a different workload. Reload before trying again.";
     /// What a failed read says before Go's own words.
     pub const LOAD_FAILED: &str = "Could not load learned workloads. {}";
     pub const GROUP_FAILED: &str = "Could not load this workload. {}";
@@ -602,7 +605,7 @@ impl Backend {
                 if detail.profile.id == id {
                     Ok(detail)
                 } else {
-                    Err(contract("Go answered for another group."))
+                    Err(contract(copy::OTHER_WORKLOAD))
                 }
             }
             Self::Recorded { detail, .. } => parse_detail(detail),
@@ -651,14 +654,22 @@ pub fn grouped(count: i64) -> String {
     out
 }
 
-/// "1 run", "3 runs" (the Mac's `learningPlural`); `plural` is the word for more than one when it takes more than an s.
-pub fn plural(count: i64, word: &str, plural: Option<&str>) -> String {
-    let many = plural.map_or_else(|| format!("{word}s"), str::to_string);
+/// "1 run", "3 runs" (the Mac's `learningPlural`).
+pub fn plural(count: i64, word: &str) -> String {
     format!(
-        "{} {}",
+        "{} {word}{}",
         grouped(count),
-        if count == 1 { word } else { &many }
+        if count == 1 { "" } else { "s" }
     )
+}
+
+/// A decimal number as text with the English thousands separator in its whole part: "1000.5" is "1,000.5".
+fn group_decimal(text: &str) -> String {
+    let (whole, rest) = text.find('.').map_or((text, ""), |i| text.split_at(i));
+    let whole = whole
+        .parse::<i64>()
+        .map_or_else(|_| whole.to_string(), grouped);
+    format!("{whole}{rest}")
 }
 
 /// The abbreviated date and the shortened time, "Dec 20, 2026 at 3:04 PM" (the Mac's `learningDate`), in the platform's style.
@@ -678,7 +689,7 @@ fn stamp(timestamp: f64, with_time: bool, style: words::Style) -> String {
 pub fn group_line(profile: &Profile, style: words::Style) -> String {
     let mut line = format!(
         "{} · {} incomplete · peak {} · {}",
-        plural(profile.success_count, "run", None),
+        plural(profile.success_count, "run"),
         profile.incomplete_count,
         words::gibibytes(profile.peak_memory_bytes as f64),
         words::cores(profile.peak_cpu_cores)
@@ -715,7 +726,7 @@ pub fn estimate_basis(confidence: Confidence, family_samples: Option<i64>) -> St
     let runs = family_samples.map_or_else(String::new, |samples| {
         format!(
             ", from {} on this Mac in the last 30 days",
-            plural(samples, "successful run", None)
+            plural(samples, "successful run")
         )
     });
     words::platform(&format!(
@@ -748,8 +759,7 @@ pub fn finding_word(finding: &Significance) -> &'static str {
 
 /// A factor with at most one decimal, ties to even as the Mac's `.number.precision(.fractionLength(0...1))`: "8", "1.5".
 fn factor(value: f64) -> String {
-    let rounded = (value * 10.0).round_ties_even() / 10.0;
-    rounded.to_string()
+    group_decimal(&((value * 10.0).round_ties_even() / 10.0).to_string())
 }
 
 /// One sentence on what a parameter does to the cost (the Mac's `learningFinding`).
@@ -797,7 +807,7 @@ pub fn memory_floor(bytes: i64) -> String {
     }
     if bytes < 1_073_741_824 {
         let mebibytes = (bytes as f64 / MIB as f64 * 100.0).round() / 100.0;
-        return format!("{mebibytes} MiB");
+        return format!("{} MiB", group_decimal(&mebibytes.to_string()));
     }
     words::gibibytes(bytes as f64)
 }
@@ -860,10 +870,21 @@ pub fn run_lines(detail: &Detail, run: &Run, style: words::Style) -> (String, St
 pub fn member_line(member: &Member) -> String {
     format!(
         "{} · peak {} · {}",
-        plural(member.measurements.success_count, "run", None),
+        plural(member.measurements.success_count, "run"),
         words::gibibytes(member.measurements.peak_memory_bytes as f64),
         words::cores(member.measurements.peak_cpu_cores)
     )
+}
+
+/// A search as Go reads it: Go normalises to NFC and echoes that, so the page asks for it and compares like with like (the Mac's
+/// string comparison is canonical).
+pub fn search_text(text: &str) -> String {
+    gtk::glib::normalize(text.trim(), gtk::glib::NormalizeMode::DefaultCompose).to_string()
+}
+
+/// A workload count of a group, "4 workloads" (the Workloads heading's trailing words).
+pub fn workloads_count(detail: &Detail) -> String {
+    plural(detail.member_page.total.max(0), "workload")
 }
 
 /// Whether a search the person typed is one Go would take: its bound and no control characters (the Mac checks the member

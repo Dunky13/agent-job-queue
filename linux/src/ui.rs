@@ -473,8 +473,12 @@ impl Shell {
             .margin_end(12)
             .build();
         let banner = adw::Banner::new("");
+        // Go's words in a banner are text: a `<` or `&` in a failure is shown, not parsed.
+        banner.set_use_markup(false);
         banner.set_button_label(Some(controls_copy::RESUME[0]));
         let drain_banner = adw::Banner::new("");
+        // Go's words in a banner are text: a `<` or `&` in a failure is shown, not parsed.
+        drain_banner.set_use_markup(false);
         let legacy = gtk::Label::builder()
             .label(controls_copy::LEGACY)
             .css_classes(["callout", style::tone_class(Tone::Neutral).as_str()])
@@ -539,6 +543,8 @@ impl Shell {
             .visible(false)
             .build();
         let error_banner = adw::Banner::new("");
+        // Go's words in a banner are text: a `<` or `&` in a failure is shown, not parsed.
+        error_banner.set_use_markup(false);
         // The Mac's order: what failed to load, then the paused, drain and legacy notices.
         queue_box.append(&error_banner);
         queue_box.append(&banner);
@@ -1153,15 +1159,22 @@ impl Shell {
         // released_cb calls set_show_sidebar (FALSE)): the window's own close path runs then, so the selection, the default
         // button, the remembered output and the focus follow, as they do for Done and Escape.
         let weak = Rc::downgrade(&shell);
-        shell.inspector.connect_show_sidebar_notify(move |split| {
-            if let Some(shell) = weak.upgrade()
-                && !split.shows_sidebar()
-                && shell.selected.get().is_some()
-                && !shell.hiding_inspector.get()
+        crate::overlay::on_hidden_by_the_page(
+            &shell.inspector,
             {
-                shell.close_detail();
-            }
-        });
+                let weak = weak.clone();
+                move || {
+                    weak.upgrade().is_some_and(|shell| {
+                        shell.selected.get().is_some() && !shell.hiding_inspector.get()
+                    })
+                }
+            },
+            move || {
+                if let Some(shell) = weak.upgrade() {
+                    shell.close_detail();
+                }
+            },
+        );
         // A key or a button pressed while focus is being put back is the person's: stop taking it back.
         let click = gtk::GestureClick::builder()
             .button(0)
@@ -1867,13 +1880,9 @@ impl Shell {
         }
     }
 
-    /// While the inspector overlays the page, the page behind it takes no focus, so Tab and a screen reader cannot enter it.
-    /// libadwaita makes it so itself from 1.7 (adw-overlay-split-view.c, `set_show_sidebar` and `set_collapsed`:
-    /// `gtk_widget_set_can_focus (content_bin, !collapsed || !show_sidebar)`); 1.5 and 1.6 do not, so the window does the same
-    /// on the page it gives the split view. `can-focus` false keeps focus from the widget and all its descendants.
+    /// While the inspector overlays the page, the page behind it takes no focus (`overlay::sync_inert`).
     fn sync_page_focusable(&self) {
-        let modal = self.inspector.is_collapsed() && self.inspector.shows_sidebar();
-        self.toasts.set_can_focus(!modal);
+        crate::overlay::sync_inert(&self.inspector, &self.toasts);
     }
 
     /// Whether focus is being put back after a layout change (see `restore_focus_after_paint`).
