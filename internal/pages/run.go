@@ -27,6 +27,8 @@ func Run(arguments []string, output io.Writer) error {
 	resultFile := flags.String("result-file", "", "File that receives deploy=true or deploy=false")
 	publicKey := flags.String("public-key", "packaging/sparkle/public-ed-key.txt", "File holding the base64 Sparkle public key the app trusts")
 	signTool := flags.String("sign-update", "", "Path to Sparkle sign_update")
+	windowsInstaller := flags.String("windows-installer", "", "Windows installer to publish a signed Windows feed for; without it nothing Windows is written")
+	windowsKey := flags.String("windows-public-key", "packaging/windows/update-public-key.txt", "File holding the base64 Ed25519 public key the Windows app trusts")
 	if err := flags.Parse(arguments[1:]); err != nil {
 		return err
 	}
@@ -54,6 +56,9 @@ func Run(arguments []string, output io.Writer) error {
 			return err
 		}
 		d.public = key
+		if d.windows, err = loadWindowsDelivery(*windowsInstaller, *windowsKey, os.Getenv, func(name string) { _ = os.Unsetenv(name) }); err != nil {
+			return err
+		}
 		return d.prepare(request{tagCommit{*tag, *commit}, *artifact, *siteDir, *outDir, *resultFile})
 	case "verify-live":
 		if *outDir == "" || *artifact == "" {
@@ -64,6 +69,9 @@ func Run(arguments []string, output io.Writer) error {
 			return err
 		}
 		d.public = key
+		if d.windows, err = loadWindowsVerifier(*windowsInstaller, *windowsKey); err != nil {
+			return err
+		}
 		return d.verifyLive(*outDir, *artifact)
 	}
 	return errors.New(usage)

@@ -122,6 +122,8 @@ type delivery struct {
 	fetch    func(string) ([]byte, error) // live site reads; errNotFound for HTTP 404
 	attempts int                          // live read-back attempts
 	pause    func()
+	// windows is the optional Windows feed (windows_feed.go); nil publishes and signs nothing Windows.
+	windows *windowsDelivery
 }
 
 func newDelivery(ctx context.Context, output io.Writer) *delivery {
@@ -140,7 +142,7 @@ func childEnvironment(tool string) []string {
 	var result []string
 	if filepath.Base(tool) == "gh" {
 		for _, entry := range os.Environ() {
-			if !strings.HasPrefix(entry, keyVariable+"=") {
+			if !strings.HasPrefix(entry, keyVariable+"=") && !strings.HasPrefix(entry, windowsKeyVariable+"=") {
 				result = append(result, entry)
 			}
 		}

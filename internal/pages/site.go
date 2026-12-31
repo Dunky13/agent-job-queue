@@ -257,9 +257,20 @@ func (s *session) vetLive(live *latest, data manifest) (superseded bool, err err
 
 // alreadyCurrent reports whether the live feed and latest.json already describe
 // this build, ignoring every signature.
-func (d *delivery) alreadyCurrent(live *latest, value checkedRelease) (bool, error) {
+func (d *delivery) alreadyCurrent(live *latest, value checkedRelease, windows map[string][]byte) (bool, error) {
 	if live == nil || *live != newLatest(value) {
 		return false, nil
+	}
+	// Ed25519 signs the same bytes to the same signature, so a Windows feed is current only when both files are the bytes
+	// this run would deploy.
+	for name, want := range windows {
+		got, err := d.fetch(siteURL + "/" + name)
+		if errors.Is(err, errNotFound) || (err == nil && !bytes.Equal(got, want)) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
 	}
 	body, err := d.fetch(siteURL + "/" + appcastName)
 	if errors.Is(err, errNotFound) {
@@ -301,6 +312,10 @@ func (d *delivery) prepare(req request) error {
 	if err := bindArtifact(req.artifact, target); err != nil {
 		return err
 	}
+	windows, err := d.windowsFiles(target.data)
+	if err != nil {
+		return err
+	}
 	live, err := d.live()
 	if err != nil {
 		return err
@@ -313,7 +328,7 @@ func (d *delivery) prepare(req request) error {
 		fmt.Fprintf(d.output, "Superseded: the live site already serves build %d, newer than build %d. Nothing deployed.\n", live.Build, target.data.Build)
 		return d.result(req, false)
 	}
-	current, err := d.alreadyCurrent(live, target)
+	current, err := d.alreadyCurrent(live, target, windows)
 	if err != nil {
 		return err
 	}
@@ -336,10 +351,19 @@ func (d *delivery) prepare(req request) error {
 	if err != nil {
 		return err
 	}
-	if err := assembleSite(req.siteDir, req.outDir, map[string][]byte{appcastName: []byte(appcast), latestName: body}); err != nil {
+	generated := map[string][]byte{appcastName: []byte(appcast), latestName: body}
+	for name, content := range windows {
+		generated[name] = content
+	}
+	if err := assembleSite(req.siteDir, req.outDir, generated); err != nil {
 		return err
 	}
 	fmt.Fprintf(d.output, "Assembled the site for %s with its signed feed and latest.json.\n", target.data.Tag)
+	if d.windows == nil {
+		fmt.Fprintln(d.output, "Windows feed: not published (no Windows installer was given).")
+	} else {
+		fmt.Fprintf(d.output, "Windows feed: published for %s with its detached signature.\n", filepath.Base(d.windows.installer))
+	}
 	return d.result(req, true)
 }
 
@@ -369,12 +393,19 @@ func (d *delivery) verifyLive(outDir, artifact string) error {
 	if err := verifySignatures(d.public, archive, wantFeed); err != nil {
 		return err
 	}
+	windows, err := d.windowsDeployed(outDir, expected)
+	if err != nil {
+		return err
+	}
 	var last error
 	for attempt := 1; attempt <= d.attempts; attempt++ {
 		if attempt > 1 {
 			d.pause()
 		}
 		superseded, err := d.checkLive(expected, wantFeed, archive)
+		if err == nil && !superseded {
+			err = d.checkLiveWindows(windows)
+		}
 		if err == nil {
 			if superseded {
 				fmt.Fprintf(d.output, "The live site already serves a newer build than %s; nothing to verify.\n", expected.Tag)
