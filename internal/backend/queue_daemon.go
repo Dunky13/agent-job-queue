@@ -650,6 +650,9 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 	if op == "withdraw" {
 		return d.withdraw(p)
 	}
+	if ids, several := p["ids"]; several && (op == "next" || op == "last") {
+		return d.reorderEnds(ids, op == "next")
+	}
 	id, ok := integer(p["id"])
 	if !ok || id < 0 {
 		return nil, errors.New("Invalid queue job ID")

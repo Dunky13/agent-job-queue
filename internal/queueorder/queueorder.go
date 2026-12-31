@@ -4,6 +4,7 @@ package queueorder
 
 import (
 	"errors"
+	"maps"
 	"math"
 	"slices"
 )
@@ -125,4 +126,38 @@ func PlanEnd(waiting []int, id int, front bool, priority map[int]int64) (map[int
 		return Plan(append([]int{id}, order...), 0, priority)
 	}
 	return Plan(append(order, id), len(order), priority)
+}
+
+// PlanEnds is PlanEnd for several jobs at once: ids move to that end of waiting
+// as a block and keep their dispatch order. Jobs already in place keep their value.
+func PlanEnds(waiting, ids []int, front bool, priority map[int]int64) (map[int]int64, error) {
+	var block []int
+	for _, id := range waiting {
+		if slices.Contains(ids, id) {
+			block = append(block, id)
+		}
+	}
+	for _, id := range ids {
+		if !slices.Contains(block, id) {
+			return nil, errors.New("The job is not waiting in its lane")
+		}
+	}
+	planned, order := maps.Clone(priority), slices.Clone(waiting)
+	for index := range block {
+		id, at := block[index], index
+		if !front { // from the tail inward
+			id, at = block[len(block)-1-index], len(waiting)-1-index
+		}
+		if order[at] == id {
+			continue
+		}
+		order = slices.DeleteFunc(order, func(other int) bool { return other == id })
+		order = slices.Insert(order, at, id)
+		changes, err := Plan(order, at, planned)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(planned, changes)
+	}
+	return planned, nil
 }

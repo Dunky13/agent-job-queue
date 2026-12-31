@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,7 +33,8 @@ const usage = `Usage: agent-heavy <command>
   daemon
   wait JOB_ID
   logs JOB_ID
-  cancel|start|next|last JOB_ID [--json]
+  cancel|start JOB_ID [--json]
+  next|last JOB_ID... [--json]
   pause-job|resume-job JOB_ID [--json]
   move JOB_ID --before|--after TARGET_ID
   priority JOB_ID PRIORITY
@@ -221,6 +223,33 @@ func runLaneArguments(rest []string, lanes bool) ([]string, string, string, stri
 	return rest, label, lane, onDrain, nil
 }
 
+// reorderAll is next or last with several job IDs.
+func reorderAll(g *Gate, command string, arguments []string) error {
+	ids := make([]int, len(arguments))
+	for index, argument := range arguments {
+		id, err := argumentInt(argument)
+		if err != nil {
+			return err
+		}
+		if id < 0 {
+			return usageError("Task ID must be nonnegative")
+		}
+		if slices.Contains(ids[:index], id) {
+			return usageError(fmt.Sprintf("Job %d is named twice", id))
+		}
+		ids[index] = id
+	}
+	err := ReorderAll(g, ids, command)
+	// An older daemon reads only a single id, so it refuses the list. This one never sees an invalid ID from here.
+	if err != nil && strings.Contains(err.Error(), "Invalid queue job ID") {
+		err = fmt.Errorf("%w (the running queue daemon predates moving several jobs: update agent-heavy and restart the queue)", err)
+	}
+	if err == nil {
+		fmt.Printf("agent-heavy: moved %d jobs\n", len(ids))
+	}
+	return err
+}
+
 // actionMessage is the sentence an action command prints with --json, empty
 // when args is not one of those actions. The ID or value is already validated
 // by the action itself, so a failure never reaches it.
@@ -238,8 +267,14 @@ func actionMessage(args []string) string {
 	}
 	switch command {
 	case "next":
+		if len(rest) > 1 {
+			return policy.MovedAllFirst(len(rest))
+		}
 		return policy.MovedFirst(number())
 	case "last":
+		if len(rest) > 1 {
+			return policy.MovedAllLast(len(rest))
+		}
 		return policy.MovedLast(number())
 	case "start":
 		return policy.Started(number())
@@ -483,6 +518,9 @@ func dispatchCommand(g *Gate, args []string) (int, error) {
 		}
 		return WaitJob(g, id)
 	case "cancel", "pause-job", "resume-job", "logs", "cleanup", "next", "last", "limit", "start":
+		if len(rest) > 1 && (command == "next" || command == "last") {
+			return 0, reorderAll(g, command, rest)
+		}
 		if len(rest) != 1 {
 			if command == "limit" {
 				return 125, usageError("Usage: agent-heavy limit COUNT")

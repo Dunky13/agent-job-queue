@@ -4,6 +4,8 @@ import Foundation
 /// instead of reading job flags, so menus, confirmations and the store cannot disagree.
 enum QueueAction: Equatable {
     case next(QueueJob), last(QueueJob), start(QueueJob), cancel(QueueJob)
+    /// Moves several waiting jobs to the front or end of their lanes in one change, in the order they have.
+    case move([QueueJob], toFront: Bool)
     /// Stops a running job's processes, or starts a paused job's again.
     case pauseJob(QueueJob), resumeJob(QueueJob)
     case resume
@@ -17,7 +19,7 @@ enum QueueAction: Equatable {
     var job: QueueJob? {
         switch self {
         case .next(let job), .last(let job), .start(let job), .cancel(let job), .pauseJob(let job), .resumeJob(let job): job
-        case .resume, .drain, .undrain, .limit, .scheduling: nil
+        case .move, .resume, .drain, .undrain, .limit, .scheduling: nil
         }
     }
 
@@ -26,6 +28,7 @@ enum QueueAction: Equatable {
         switch self {
         case .next: "next"
         case .last: "last"
+        case .move(_, let toFront): toFront ? "next" : "last"
         case .start: "start"
         case .cancel: "cancel"
         case .pauseJob: "pause-job"
@@ -43,7 +46,7 @@ enum QueueAction: Equatable {
         switch self {
         case .start: .start
         case .cancel: .cancel
-        case .next, .last, .pauseJob, .resumeJob, .resume, .drain, .undrain, .limit, .scheduling: nil
+        case .next, .last, .move, .pauseJob, .resumeJob, .resume, .drain, .undrain, .limit, .scheduling: nil
         }
     }
 
@@ -54,6 +57,8 @@ enum QueueAction: Equatable {
         switch self {
         case .next(let job): return job.actions.next.enabled
         case .last(let job): return job.actions.last.enabled
+        case .move(let jobs, let toFront):
+            return !jobs.isEmpty && jobs.allSatisfy { toFront ? $0.actions.next.enabled : $0.actions.last.enabled }
         case .start(let job): return job.actions.start.enabled
         case .cancel(let job): return job.actions.cancel.enabled
         case .pauseJob(let job): return job.actions.pause.enabled
@@ -74,6 +79,7 @@ enum QueueAction: Equatable {
         case .undrain: .undrainKeepPausedWithMessage
         case .limit(let limit): .limit(limit)
         case .scheduling(let mode): .scheduling(mode)
+        case .move(let jobs, _): .jobsAction(name, ids: jobs.map(\.id))
         case .next(let job), .last(let job), .start(let job), .cancel(let job), .pauseJob(let job), .resumeJob(let job): .jobAction(name, id: job.id)
         }
     }

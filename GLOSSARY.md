@@ -25,7 +25,7 @@ A recurring kind of job that the queue learns resource use for, grouped from sim
 _Avoid_: Profile, job type
 
 **Queue action**:
-An operator decision on the queue or one job, such as Run next, Start now, Cancel, Resume, or changing the parallel limit or scheduling mode.
+An operator decision on the queue, one job or several waiting jobs, such as Run next, Start now, Cancel, Resume, or changing the parallel limit or scheduling mode.
 _Avoid_: Command, button, operation
 
 ## Learning and scheduling

@@ -65,7 +65,7 @@ agent-heavy -- go test -p 2 ./...
 ```sh
 agent-heavy status               # what runs and what waits
 agent-heavy limit 2              # run up to two jobs at once (1 to 8)
-agent-heavy next 17              # move job 17 to the front of its lane
+agent-heavy next 17              # move job 17 to the front of its lane (or several: next 17 21)
 agent-heavy move 17 --before 12  # place job 17 just ahead of waiting job 12 (or --after)
 agent-heavy start 17             # start job 17 now, beyond the limit
 agent-heavy pause-job 17         # stop job 17's processes until resume-job 17

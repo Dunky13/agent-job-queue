@@ -258,6 +258,7 @@ func TestDrainWords(t *testing.T) {
 func TestResultSentences(t *testing.T) {
 	for got, want := range map[string]string{
 		MovedFirst(7): "Job #7 moved to the front of its lane.", MovedLast(7): "Job #7 moved to the end of its lane.",
+		MovedAllFirst(3): "3 jobs moved to the front of their lanes.", MovedAllLast(3): "3 jobs moved to the end of their lanes.",
 		Started(7): "Job #7 requested to start outside the parallel limit.", Cancelled(7): "Cancellation requested for job #7.",
 		Resumed(): "Queue resumed.", Undrained(): "Drain removed. New jobs are accepted.", LimitChanged(3): "Parallel job limit changed to 3.",
 		SchedulingChanged("adaptive"):    "Scheduling changed to Adaptive.",

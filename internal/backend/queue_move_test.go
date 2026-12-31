@@ -413,6 +413,51 @@ func TestNextAndLastAreNoOpsAtTheEndsAndSurviveTheCeiling(t *testing.T) {
 	}
 }
 
+func TestNextAndLastMoveSeveralJobsAtOnce(t *testing.T) {
+	d, _ := laneDaemon(t, 8, nil)
+	for _, id := range []int{1, 2, 3, 4} {
+		moveTestCommand(t, d, id, "", 0, "Queued")
+	}
+	moveTestCommand(t, d, 8, "elsewhere", 0, "Queued")
+	moveTestCommand(t, d, 9, "elsewhere", 0, "Stashed")
+	if _, err := d.control("next", Object{"ids": []any{4, 9, 3}}); err != nil {
+		t.Fatal(err)
+	}
+	// Each lane's jobs lead their own lane, in the order they had.
+	order := func(lane string) []int {
+		t.Helper()
+		waiting, _, err := d.laneWaiting(lane)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]int, len(waiting))
+		for index, job := range waiting {
+			ids[index] = job.id
+		}
+		return ids
+	}
+	if got, other := order(defaultLaneName), order("elsewhere"); !slices.Equal(got, []int{3, 4, 1, 2}) || !slices.Equal(other, []int{9, 8}) {
+		t.Fatalf("next: %v %v", got, other)
+	}
+	if _, err := d.control("last", Object{"ids": []any{3, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := order(defaultLaneName); !slices.Equal(got, []int{4, 2, 3, 1}) {
+		t.Fatalf("last: %v", got)
+	}
+	// One job that cannot move refuses the whole list.
+	moveTestCommand(t, d, 10, "", 0, "Running")
+	want := moveTestPriorities(t, d)
+	for name, ids := range map[string]any{"running": []any{1, 10}, "unknown": []any{1, 77}, "empty": []any{}, "not a list": 1, "negative": []any{1, -1}} {
+		if _, err := d.control("next", Object{"ids": ids}); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if got := moveTestPriorities(t, d); !sameMap(got, want) {
+			t.Errorf("%s: a refused move changed priorities: %v", name, got)
+		}
+	}
+}
+
 func TestMoveKeepsValueWhenOrderAlreadyHolds(t *testing.T) {
 	d, _ := laneDaemon(t, 8, nil)
 	moveTestCommand(t, d, 1, "", 5, "Queued")
