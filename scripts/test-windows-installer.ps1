@@ -50,7 +50,8 @@ function Old-Images([string]$Directory) { @(Get-ChildItem -Path $Directory -Filt
 # The app is not launched afterwards unless -Launch leaves /NoLaunch out. -Silent runs /SILENT alone, as the real-PC report did: no
 # wizard, but message boxes are not suppressed, so a dialog from the script would stop the run (and fail it at its time limit).
 function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [int]$Seconds = 240, [switch]$Launch, [switch]$Silent) {
-  $all = $(if ($Silent) { @('/SILENT') } else { @('/VERYSILENT', '/SUPPRESSMSGBOXES') }) + @('/NORESTART') + $(if ($Launch) { @() } else { @('/NoLaunch') }) + @("/LOG=$Log") + $Arguments
+  $mode = if ($Silent) { @('/SILENT') } else { @('/VERYSILENT', '/SUPPRESSMSGBOXES') }
+  $all = @($mode) + @('/NORESTART') + @($(if ($Launch) { @() } else { @('/NoLaunch') })) + @("/LOG=$Log") + $Arguments
   $process = Start-Process -FilePath $Path -ArgumentList $all -PassThru -WindowStyle Hidden -WorkingDirectory $Output
   if (-not $process.WaitForExit($Seconds * 1000)) {
     Stop-Process -Id $process.Id -Force
