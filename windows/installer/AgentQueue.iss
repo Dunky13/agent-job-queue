@@ -42,6 +42,12 @@ PrivilegesRequired=lowest
 ; itself through the restart gate and passes its process id instead.
 CloseApplications=no
 RestartApplications=no
+; Inno Setup 6.6 and later turns RedirectionGuard on for Setup and Uninstall, and a program they start (the app after an install, an
+; update, or a run that closed it and stopped) inherits it: its queue's jobs then fail to follow a junction a standard user made (error
+; 448, "untrusted mount point"), which pnpm's node_modules are made of, until the app is restarted by hand. CI showed it
+; (internal/wintest TestInstalledAppJobsFollowAJunctionTheUserMade). The installer is per user, so it runs as the same user whose files it
+; writes and the guard protects nothing from them; the exception is a run elevated by hand, whose [Run] programs do not inherit it anyway.
+RedirectionGuard=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
