@@ -760,7 +760,8 @@ try {
   $notesHeld.Dispose()
 }
 $text = Get-Content -Raw $log
-Assert-That ($text -match 'was kept because it holds other files \(4\)') 'The log does not say that the folder was kept, and how many files it holds.'
+# Five: the junction (kept as the link it is, not followed), the file in the person's folder, the two in the folder named like the product's, and notes.txt.
+Assert-That ($text -match 'was kept because it holds other files \(5\)') 'The log does not say that the folder was kept, and how many things it holds.'
 Assert-That ($text -match 'keep\.txt') 'The log does not name the person''s files.'
 foreach ($name in 'AgentQueue.exe', 'agent-heavy.exe', 'agent-remote.exe', 'AgentQueue.dll', 'agent-queue-files.txt', 'unins000.exe') { Assert-That (-not (Test-Path (Join-Path $installDir $name))) "$name was left by the uninstall." }
 Assert-Installed $false 'After the uninstall that kept a folder'
