@@ -265,7 +265,7 @@ function Invoke-SetupScenario([string]$Name, [bool]$Unsound) {
       Wait-Until { ((Get-Date) - $app.StartTime).TotalSeconds -gt 12 } 60 'the app to run past the restart throttle'
       $superviseId = [int]$result.superviseProcessId
       Stop-Process -Id $superviseId -Force
-      Wait-Until { @(Children $app.Id | Where-Object { $_.Id -ne $superviseId -and (Get-Process -Id $_.Id -ErrorAction SilentlyContinue).ProcessName -eq 'agent-heavy' }).Count -ge 1 } 120 'supervise to come back after it was killed'
+      Wait-Until { @(Children $app.Id | Where-Object { $_.Id -ne $superviseId -and @(Get-Process -Id $_.Id -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'agent-heavy' }).Count -gt 0 }).Count -ge 1 } 120 'supervise to come back after it was killed'
       Wait-Until { $null -ne (& $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue) } 120 'the queue to answer again after supervise was killed'
       Assert-That (-not (Test-SetupPage $app.Id)) 'the setup page came up after supervise was killed and restarted.'
 

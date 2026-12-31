@@ -167,7 +167,7 @@ function Test-Settled([double]$Share, [string]$Hash, [string]$Previous, [hashtab
 
 # Whether every part is drawn inside the bitmap: there are parts, each has a real size, and none is one colour. A bitmap with no parts proves nothing.
 function Test-PartsDrawn($Bitmap, $Parts) {
-  $list = @($Parts)
+  $list = @($Parts | Where-Object { $null -ne $_ })
   if ($list.Count -eq 0) { return $false }
   foreach ($part in $list) {
     if ($part.width -le 0 -or $part.height -le 0) { return $false }
@@ -178,6 +178,8 @@ function Test-PartsDrawn($Bitmap, $Parts) {
 
 # Polls frames from $Grab (which returns a bitmap the caller disposes) until one has settled, saves it, and says how many it took.
 function Save-Settled([string]$Name, [scriptblock]$Grab, $Parts = @()) {
+  # An `if` that finds no parts hands back $null, not an empty list: a missing part is no part.
+  $Parts = @($Parts | Where-Object { $null -ne $_ })
   $deadline = (Get-Date).AddSeconds(30)
   $previous = $null
   $share = 1.0

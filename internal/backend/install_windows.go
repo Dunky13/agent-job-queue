@@ -131,7 +131,8 @@ func installValidateAppPath(home, app string) error {
 	}
 	// The folder is compared as what it really is, so the installer's folder reached through a junction is the installer's folder; a name that cannot be
 	// resolved is compared as written.
-	if !integrationValidPath(app) || filepath.Clean(app) != app || !samePath(installResolve(app), location) {
+	// A plain drive path only: an extended or network spelling of the folder is the folder, but not a path the installer or the app ever uses.
+	if !integrationValidPath(app) || filepath.Clean(app) != app || strings.HasPrefix(app, `\\`) || !samePath(installResolve(app), location) {
 		return errors.New("Uninstall Agent Queue, then run its installer again")
 	}
 	return nil
@@ -365,10 +366,6 @@ func installPreflight(app string) installPreflightReport {
 	} else {
 		err = installValidateAppPath(home, app)
 	}
-	if err == nil {
-		// The walk checks the folder as it really is (see installRealPath), whichever way the app reached it.
-		app = installResolve(app)
-	}
 	return installReport(app, err)
 }
 
@@ -386,8 +383,10 @@ func installReport(app string, location error) installPreflightReport {
 		return report
 	}
 	chain := installWindowsChain(app)
+	// The walk checks the folder as it really is (see installRealPath), whichever way the app reached it; what is said of a file keeps the spelling it was given.
+	real := installResolve(app)
 	for _, filename := range []string{chain.app, chain.heavy, chain.remote} {
-		if err := installInspectPayload(app, filename); err != nil {
+		if err := installInspectPayload(real, filepath.Join(real, filepath.Base(filename))); err != nil {
 			report.add("app-file", "Agent Queue has a file that cannot be verified", filepath.Base(filename)+": "+err.Error(), filename, "download-release", "reveal")
 		}
 	}

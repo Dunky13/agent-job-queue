@@ -268,12 +268,23 @@ func TestWindowsSetupLocksNeedProofForARefusal(t *testing.T) {
 	directory := t.TempDir()
 	locks := func() []setupLock { return windowsSetupLocks(directory, state) }
 
-	t.Run("freed between the probe and the list", func(t *testing.T) {
+	t.Run("freed after a stranger was listed", func(t *testing.T) {
 		looks := 0
 		windowsInstallHook(t, &lockBusy, func(string) (bool, error) { looks++; return looks == 1, nil })
-		windowsInstallHook(t, &lockHolders, func(string) ([]int, error) { return nil, nil })
+		windowsInstallHook(t, &lockHolders, func(string) ([]int, error) { return []int{4242}, nil })
+		windowsInstallHook(t, &readProcessExecutable, func(int) (string, error) { return filepath.Join(t.TempDir(), "agent-heavy.exe"), nil })
+		windowsInstallHook(t, &readProcessStart, func(int) (string, error) { return "then", nil })
+		windowsInstallHook(t, &readProcessParent, func(int) (int, error) { return 1, nil })
 		if got := locks(); len(got) != 0 || looks != 2 {
-			t.Fatalf("a lock freed meanwhile gives %+v after %d looks", got, looks)
+			t.Fatalf("a lock freed on the second look gives %+v after %d looks", got, looks)
+		}
+	})
+	t.Run("freed between the probe and the list", func(t *testing.T) {
+		looks := 0
+		windowsInstallHook(t, &lockBusy, func(string) (bool, error) { looks++; return true, nil })
+		windowsInstallHook(t, &lockHolders, func(string) ([]int, error) { return nil, nil })
+		if got := locks(); len(got) != 0 {
+			t.Fatalf("a lock whose holder left before it was listed gives %+v", got)
 		}
 	})
 	t.Run("nobody is a queue program", func(t *testing.T) {
