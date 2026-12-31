@@ -37,8 +37,9 @@ func TestWindowsHostResourceSample(t *testing.T) {
 	if total == 0 || available == 0 || available > total || disk == 0 || metric(host["cpuCores"]) < 1 || host["memoryPressure"] == "" {
 		t.Fatalf("host sample %v", host)
 	}
-	// Swap is page-file use, not commit charge above physical memory (6.38 GiB on a PC whose page file held 0.18 GiB).
-	// The page file moves a little between the two reads, so the bound is generous, but commit charge is far outside it.
+	// Swap is the page-file use the host sample reports, read again here (the units are the winproc test's). The page file
+	// moves a little between the two reads, so the bound is generous. The old commit-charge figure fails it only where
+	// commit charge exceeds physical use by more than the bound, which a runner need not do.
 	swap, _ := metricUint(host["swapUsedBytes"])
 	file, err := winproc.PageFileInUse()
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -140,15 +141,25 @@ func addPageFile(_ uintptr, info *enumPageFileInformation, _ uintptr) uintptr {
 	return 1 // TRUE: go on to the next page file
 }
 
-// PageFileInUse is the bytes of every page file in use now, from EnumPageFilesW (psapi.h, Windows 7 and later). That is
-// the real page-file use, the figure Task Manager and Win32_PageFileUsage give, and unlike commit charge it needs no
-// subtraction. A machine with no page file reports 0, which is true. It needs no rights and starts no process.
+// PageFileInUse is the bytes of every page file in use now, from EnumPageFilesW (psapi.h, Windows 7 and later), which Microsoft
+// documents as calling back "for each installed pagefile" with sizes "in pages". That is the real page-file use, the figure
+// Win32_PageFileUsage gives, and unlike commit charge it needs no subtraction. It needs no rights and starts no process.
 func PageFileInUse() (uint64, error) {
 	pageFileLock.Lock()
 	defer pageFileLock.Unlock()
 	pageFilePages = 0
-	if r, _, err := procEnumPageFiles.Call(pageFileEntry, 0); r == 0 {
-		return 0, fmt.Errorf("cannot read the page file use: %w", err)
+	r, _, err := procEnumPageFiles.Call(pageFileEntry, 0)
+	return pageFileBytes(r != 0, err, pageFilePages)
+}
+
+// pageFileBytes turns the call's answer into bytes. A machine with no page file has nothing to call back for and uses none:
+// the page says nothing of a FALSE answer for it, so a FALSE that carries no error (ERROR_SUCCESS) reads as none. Any other
+// error is the API failing, and is returned.
+func pageFileBytes(succeeded bool, err error, pages uint64) (uint64, error) {
+	if !succeeded {
+		if errno, ok := err.(syscall.Errno); !ok || errno != 0 {
+			return 0, fmt.Errorf("cannot read the page file use: %w", err)
+		}
 	}
-	return pageFilePages * uint64(os.Getpagesize()), nil
+	return pages * uint64(os.Getpagesize()), nil
 }

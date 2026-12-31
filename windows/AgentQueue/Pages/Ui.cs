@@ -93,15 +93,21 @@ internal static class Ui
     /// </summary>
     public static T NameParts<T>(T owner, params (string Part, string Name)[] parts) where T : FrameworkElement
     {
-        void Apply()
-        {
-            foreach (var (part, name) in parts)
-            {
-                if (FindPart(owner, part) is { } found) AutomationProperties.SetName(found, name);
-            }
-        }
-        owner.Loaded += (_, _) => Apply();
+        owner.Loaded += (_, _) => NamePartsNow(owner, parts);
         return owner;
+    }
+
+    /// <summary>
+    /// Names the parts now. A collapsed control is loaded before it is ever measured, so its template does not exist yet at Loaded:
+    /// it is applied here, which runs the control's own naming first so that this one is the last.
+    /// </summary>
+    public static void NamePartsNow(FrameworkElement owner, params (string Part, string Name)[] parts)
+    {
+        _ = (owner as Control)?.ApplyTemplate();
+        foreach (var (part, name) in parts)
+        {
+            if (FindPart(owner, part) is { } found) AutomationProperties.SetName(found, name);
+        }
     }
 
     /// <summary>The accessible name of a template part, or null while the control has not been loaded.</summary>

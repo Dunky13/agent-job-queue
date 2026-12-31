@@ -236,7 +236,7 @@ public sealed partial class MainWindow : Window
 
     internal (bool Swapped, bool Promoted, bool Removed, bool Restored, string RowNames, bool FocusKeptOnSwap, bool FocusKeptOnPromote)? ProveReorder() => queuePage?.ProveReorder();
 
-    internal Task<(bool Acquired, bool NoticeShown, bool FocusKept, bool CloseNamed, bool NoticeExpires)>? ProveChangeAsync() => queuePage?.ProveChangeAsync();
+    internal Task<(bool Acquired, bool NoticeShown, bool FocusKept, bool CloseNamed, bool NoticeExpires, bool ErrorAnnounced, bool LayoutStable)>? ProveChangeAsync() => queuePage?.ProveChangeAsync();
 
     // The same two steps closing the window and the tray's Open take.
     internal (bool StoppedWhenHidden, bool RunningWhenShown)? ProveHiddenTimer() => queuePage?.ProveHiddenTimer(

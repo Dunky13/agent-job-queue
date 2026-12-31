@@ -1181,8 +1181,19 @@ func TestPageFileUseSumsPagesAsBytes(t *testing.T) {
 			t.Fatal("the callback must ask for the next page file")
 		}
 	}
-	if pageFilePages != 7 {
-		t.Fatalf("pages in use %d, want 7", pageFilePages)
+	got, err := pageFileBytes(true, nil, pageFilePages)
+	if err != nil || got != 7*uint64(os.Getpagesize()) {
+		t.Fatalf("seven pages are %d bytes, %v", got, err)
+	}
+}
+
+// No page file is no use, not a failure of the host sample; a real error is not hidden as none.
+func TestNoPageFileReadsAsNoneAndARealErrorIsReturned(t *testing.T) {
+	if got, err := pageFileBytes(false, syscall.Errno(0), 0); err != nil || got != 0 {
+		t.Fatalf("a FALSE with no error read as %d, %v", got, err)
+	}
+	if _, err := pageFileBytes(false, windows.ERROR_ACCESS_DENIED, 0); !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		t.Fatalf("a real error was %v", err)
 	}
 }
 

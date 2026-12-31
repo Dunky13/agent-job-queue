@@ -15,6 +15,7 @@ namespace AgentQueue.Pages;
 
 internal sealed partial class SchedulingPage
 {
+    private static readonly string[] SpinParts = ["UpSpinButton", "DownSpinButton"];
     private readonly TaskCompletionSource firstRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource? done;
 
@@ -124,7 +125,7 @@ internal sealed partial class SchedulingPage
             && memoryBox.Minimum == recorded.Range.Min && memoryBox.Maximum == recorded.Range.Max && cpuBox.Minimum == recorded.Range.Min && cpuBox.Maximum == recorded.Range.Max);
         Check("the headroom boxes are named for what they set", AutomationProperties.GetName(memoryBox) == "Memory headroom" && AutomationProperties.GetName(cpuBox) == "CPU headroom");
         // WinUI names a number box's spin buttons "Increase" and "Decrease" alone, which two boxes make four of the same name.
-        seen["spin buttons"] = string.Join(" | ", new[] { memoryBox, cpuBox }.SelectMany(box => new[] { "UpSpinButton", "DownSpinButton" }.Select(part => Ui.PartName(box, part))));
+        seen["spin buttons"] = string.Join(" | ", new[] { memoryBox, cpuBox }.SelectMany(box => SpinParts.Select(part => Ui.PartName(box, part))));
         Check("the spin buttons are named with their field", Ui.PartName(memoryBox, "UpSpinButton") == "Increase Memory headroom" && Ui.PartName(memoryBox, "DownSpinButton") == "Decrease Memory headroom"
             && Ui.PartName(cpuBox, "UpSpinButton") == "Increase CPU headroom" && Ui.PartName(cpuBox, "DownSpinButton") == "Decrease CPU headroom");
         Check("the headroom boxes say Go's range", AutomationProperties.GetHelpText(memoryBox) == recorded.Range.Text);

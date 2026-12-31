@@ -287,8 +287,10 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$change.Acquired) 'the Run next button could not take the keyboard focus.'
       Assert-That ([bool]$change.NoticeShown) 'a change through the real path did not report the backend''s sentence.'
       Assert-That ([bool]$change.FocusKept) 'the keyboard left the job''s row after a real change.'
-      Assert-That ([bool]$change.CloseNamed) 'the change notice''s close button is not named for what it dismisses (it reads "Close", as the window''s own does).'
-      Assert-That ([bool]$change.NoticeExpires) 'the change''s sentence stayed on screen; the Mac clears it after five seconds.'
+      Assert-That ([bool]$change.CloseNamed) 'the failure bar''s close button is not named for what it dismisses the first time it shows (it reads "Close", as the window''s own does).'
+      Assert-That ([bool]$change.NoticeExpires) 'the change''s sentence stayed in the footer; the Mac clears it after five seconds.'
+      Assert-That ([bool]$change.LayoutStable) 'the change''s sentence moved the page (the Mac''s footer keeps the list''s height).'
+      Assert-That ([bool]$change.ErrorAnnounced) 'a failure was not said once to a screen reader.'
       $hidden = $result.hiddenTimer
       Assert-That ($null -ne $hidden) 'the hidden-window timer proof did not run.'
       Assert-That ([bool]$hidden.StoppedWhenHidden) 'the elapsed timer kept running while the window was hidden.'

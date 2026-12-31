@@ -270,7 +270,7 @@ jobs:
           $build = [int](go run -p 2 ./cmd/queue-build-info --version $env:BUILD_VERSION --field build)
           if ($build -lt 1) { throw "A release needs a tracked build number, got $build." }
           "build=$build" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          ./scripts/build-windows-payload.ps1 -Output "$env:RUNNER_TEMP/payload" -Build $build
+          ./scripts/build-windows-payload.ps1 -Output "$env:RUNNER_TEMP/payload" -Build $build -Version $env:BUILD_VERSION
       - name: Sign every unsigned program of the payload
         id: sign
         shell: pwsh

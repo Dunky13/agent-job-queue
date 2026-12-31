@@ -121,7 +121,7 @@ internal sealed partial class SchedulingPage : UserControl
         // The page checks the value against Go's range and refuses it with Go's sentence; the control does not quietly clamp what was typed.
         ValidationMode = NumberBoxValidationMode.Disabled,
         MinWidth = 140,
-    }, SchedulingWords.NameOf(title)), ("UpSpinButton", SchedulingWords.IncreaseOf(title)), ("DownSpinButton", SchedulingWords.DecreaseOf(title)), ("PopupUpSpinButton", SchedulingWords.IncreaseOf(title)), ("PopupDownSpinButton", SchedulingWords.DecreaseOf(title)));
+    }, SchedulingWords.NameOf(title)), ("UpSpinButton", SchedulingWords.IncreaseOf(title)), ("DownSpinButton", SchedulingWords.DecreaseOf(title)));
 
     // A headroom is a whole percent, so the unit follows the box; the box's own name and value carry the meaning, and the sign is hidden from the control view.
     private static StackPanel Percent(Border box)

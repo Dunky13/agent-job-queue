@@ -247,7 +247,7 @@ public partial class App
                 Fault.Run(async () =>
                 {
                     var result = await proving;
-                    change = new { result.Acquired, result.NoticeShown, result.FocusKept, result.CloseNamed, result.NoticeExpires };
+                    change = new { result.Acquired, result.NoticeShown, result.FocusKept, result.CloseNamed, result.NoticeExpires, result.ErrorAnnounced, result.LayoutStable };
                 });
             }
             return false;
