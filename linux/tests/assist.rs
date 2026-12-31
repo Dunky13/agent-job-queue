@@ -337,6 +337,7 @@ fn each_suggestion_applies_once_and_learning_revisions_follow_the_sheet_s_own_ch
         Applied {
             outcome: Ok(()),
             revision: 2,
+            unread: false,
         },
     );
     assert!(session.applied(0));
@@ -348,6 +349,7 @@ fn each_suggestion_applies_once_and_learning_revisions_follow_the_sheet_s_own_ch
         Applied {
             outcome: Err("The learning data changed".into()),
             revision: 2,
+            unread: false,
         },
     );
     assert_eq!(
@@ -410,6 +412,23 @@ fn scripts() -> &'static Scripts {
             libc::atexit(remove_scripts);
         }
         let d = dir.to_string_lossy().into_owned();
+        // What Go answers a learning change with: the group after it, as Learning reads it, at the revision named.
+        for revision in [8, 12] {
+            let mut detail: Value = serde_json::from_slice(
+                &std::fs::read(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../native/tests/fixtures/learning-detail.json"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            detail["revision"] = json!(revision);
+            std::fs::write(dir.join(format!("detail-{revision}")), detail.to_string()).unwrap();
+        }
+        let mut drifted: Value = serde_json::from_slice(&std::fs::read(dir.join("detail-8")).unwrap()).unwrap();
+        drifted["added"] = json!(true);
+        drifted["profile"]["tool"] = json!("a-tool-added-later");
+        std::fs::write(dir.join("detail-8-drifted"), drifted.to_string()).unwrap();
         let all: &[(&str, String)] = &[
             // The harness: echoes its prompt, shows where it runs, what it was given, and how it was started.
             ("echo", "cat".into()),
@@ -460,12 +479,19 @@ fn scripts() -> &'static Scripts {
             (
                 "go-profiles",
                 format!(
-                    "echo \"$*\" > '{d}/profiles-argv'\ncat > '{d}/profiles-stdin'\necho '{{\"revision\":8,\"profile\":{{}}}}'"
+                    "echo \"$*\" > '{d}/profiles-argv'\ncat > '{d}/profiles-stdin'\ncat '{d}/detail-8'"
                 ),
             ),
             (
                 "go-profiles-jump",
-                "cat >/dev/null\necho '{\"revision\":12}'".into(),
+                format!("cat >/dev/null\ncat '{d}/detail-12'"),
+            ),
+            ("go-profiles-drifted", format!("cat >/dev/null\ncat '{d}/detail-8-drifted'")),
+            ("go-profiles-no-revision", "cat >/dev/null\necho '{\"profile\":{}}'".into()),
+            ("go-profiles-not-json", "cat >/dev/null\necho 'done'".into()),
+            (
+                "go-profiles-revision-only",
+                "cat >/dev/null\necho '{\"revision\":8}'".into(),
             ),
             (
                 "go-stale",
@@ -816,6 +842,42 @@ fn a_learning_change_sends_the_json_on_stdin_and_follows_the_revision_only_by_on
     // Learning changed elsewhere meanwhile (the revision jumped): later suggestions keep the old revision and refuse as stale.
     let jumped = go("go-profiles-jump").apply(&merge, 7);
     assert_eq!((jumped.outcome, jumped.revision), (Ok(()), 7));
+}
+
+/// A change Go accepted is applied whatever else its answer holds: only the revision that proves the outcome is read.
+#[test]
+fn a_change_go_accepted_is_never_reported_failed_for_a_field_the_app_does_not_need() {
+    let (p, a) = (prepared(), answer());
+    let merge = p.commands(suggestion(&a, "merge"), 7).unwrap();
+    // The whole group with a field this app does not know and a tool word it does not know: applied, and the revision follows.
+    let drifted = go("go-profiles-drifted").apply(&merge, 7);
+    assert_eq!(
+        (drifted.outcome, drifted.revision, drifted.unread),
+        (Ok(()), 8, false)
+    );
+    // Only the revision, which is what proves it.
+    let proof = go("go-profiles-revision-only").apply(&merge, 7);
+    assert_eq!(
+        (proof.outcome, proof.revision, proof.unread),
+        (Ok(()), 8, false)
+    );
+    // No revision at all, or not JSON: still applied, with a note to look at Learning; the revision stays, so a later learning
+    // suggestion is refused by Go as stale, which is right.
+    for script in ["go-profiles-no-revision", "go-profiles-not-json"] {
+        let unread = go(script).apply(&merge, 7);
+        assert_eq!(
+            (unread.outcome, unread.revision, unread.unread),
+            (Ok(()), 7, true),
+            "{script}"
+        );
+    }
+    let mut session = ready();
+    session.begin_send().expect("send");
+    session.finish_send(Reply::Answer(answer()));
+    session.begin_apply(0).expect("merge");
+    session.finish_apply(0, go("go-profiles-not-json").apply(&merge, 7));
+    assert_eq!(session.outcomes[&0], Outcome::AppliedUnread);
+    assert!(session.applied(0), "it is not offered again");
 }
 
 #[test]

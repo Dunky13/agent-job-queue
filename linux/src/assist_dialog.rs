@@ -487,6 +487,7 @@ impl Assist {
                 .unwrap_or(assist::Applied {
                     outcome: Err(copy::STOPPED.into()),
                     revision,
+                    unread: false,
                 });
             assist.in_flight.set(assist.in_flight.get() - 1);
             if !assist.closed.get() {
@@ -597,6 +598,10 @@ impl Assist {
                     Some(Outcome::Applied) => {
                         row.outcome.set_label(copy::APPLIED);
                         style::set_tone(&row.outcome, Tone::Positive);
+                    }
+                    Some(Outcome::AppliedUnread) => {
+                        row.outcome.set_label(copy::APPLIED_UNREAD);
+                        style::set_tone(&row.outcome, Tone::Caution);
                     }
                     Some(Outcome::Failed(why)) => {
                         row.outcome.set_label(why);

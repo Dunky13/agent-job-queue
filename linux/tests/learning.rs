@@ -6,6 +6,7 @@ use agent_queue::client::Command;
 use agent_queue::learning::{
     self, Backend, Filter, Metric, Pin, copy, parse_catalog, parse_detail,
 };
+use agent_queue::learning_change::{self as change, Draft, Item, Selection, Unit};
 use agent_queue::model::{Confidence, PredictionSource, Tone};
 use agent_queue::words::{self, Style};
 use serde_json::{Value, json};
@@ -374,34 +375,10 @@ fn the_learning_labels_are_the_shared_copy_in_this_platforms_words() {
         .map(|v| v.as_str().unwrap().to_string())
         .collect();
     let ours: Vec<String> = copy::SHARED.iter().map(|s| words::platform(s)).collect();
-    // The labels of the changes (merge, split, reset, corrections) come with the page that makes them.
-    let changes = [
-        "Clear",
-        "Merge…",
-        "Merge",
-        "Keep",
-        "Add to merge selection",
-        "Remove from merge selection",
-        " (kept)",
-        " (moves with its group)",
-        "Split into its own group",
-        "Split this workload out?",
-        "Split",
-        "Corrections",
-        "Name",
-        "Minimum RAM",
-        "Minimum CPU",
-        "Minimums only raise the learned reservation. Leave a field blank for automatic.",
-        "Save Corrections",
-        "Reset Measurements…",
-        "Reset measured runs?",
-        "Reset",
-        "Significant",
-    ];
     for label in &labels {
         let want = words::platform(label);
         assert!(
-            ours.contains(&want) || changes.contains(&label.as_str()),
+            ours.contains(&want),
             "the Mac's label {label:?} is not on the Linux page"
         );
     }
@@ -446,6 +423,47 @@ fn the_page_words_are_the_shared_page_copy() {
     assert_eq!(copy::GROUP_FAILED, text("groupFailed"));
     assert_eq!(copy::MEMBERS_CHANGED, text("membersChanged"));
     assert_eq!(copy::MEMBERS_WRONG_PAGE, text("membersWrongPage"));
+    assert_eq!(copy::MERGE_TITLE, text("mergeTitle"));
+    assert_eq!(copy::MERGE_EFFECT, text("mergeEffect"));
+    assert_eq!(copy::SPLIT_BODY, text("splitBody"));
+    assert_eq!(copy::RESET_BODY, text("resetBody"));
+    assert_eq!(copy::TO_MERGE, text("toMerge"));
+    assert_eq!(copy::BACK, text("back"));
+    assert_eq!(copy::CONFIRM_FAILED, text("confirmFailed"));
+    assert_eq!(copy::REFRESH_FAILED, text("refreshFailed"));
+    assert_eq!(copy::OTHER_WORKLOAD, text("otherWorkload"));
+    let list = |key: &str| -> Vec<String> {
+        page[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(list("itemKinds"), [copy::GROUP, copy::WORKLOAD]);
+    assert_eq!(
+        list("pins"),
+        [copy::PIN, copy::IGNORE, copy::UNPIN, copy::STOP_IGNORING]
+    );
+    assert_eq!(
+        list("pinHelps"),
+        [copy::PIN_HELP, copy::IGNORE_HELP, copy::UNPIN_HELP]
+    );
+    assert_eq!(
+        list("menu"),
+        [
+            copy::SHOW_GROUP_ITEM,
+            copy::ADD_ITEM,
+            copy::REMOVE_ITEM,
+            copy::MERGE_INTO_ITEM,
+            copy::SPLIT_ITEM
+        ]
+    );
+    assert_eq!(list("fields")[..1], [copy::RAM_UNIT]);
+    assert_eq!(
+        list("fields")[1..],
+        agent_queue::learning_change::Unit::ALL.map(|unit| unit.name())
+    );
     let titles: Vec<&str> = page["filterTitles"]
         .as_array()
         .unwrap()
@@ -580,4 +598,513 @@ fn a_search_is_checked_against_gos_own_limit() {
     assert!(!learning::search_is_valid("tab\there", rules));
     let long = "x".repeat(usize::try_from(rules.max_search_length).unwrap() + 1);
     assert!(!learning::search_is_valid(&long, rules));
+}
+
+// ---- Changes ---------------------------------------------------------------------------------------------------------
+
+fn detail() -> learning::Detail {
+    parse_detail(&bytes("learning-detail.json")).unwrap()
+}
+
+fn rules() -> learning::Rules {
+    parse_catalog(&bytes("learning-catalog.json"))
+        .unwrap()
+        .rules
+}
+
+fn id(letter: char) -> String {
+    letter.to_string().repeat(64)
+}
+
+fn body(change: &change::Change) -> Value {
+    serde_json::from_slice(&change.payload).unwrap()
+}
+
+#[test]
+fn the_selection_is_bounded_and_comes_from_one_reading() {
+    let rules = rules();
+    let mut selection = Selection::default();
+    let (a, b) = (Item::group(&id('a'), "A", 3), Item::group(&id('b'), "B", 3));
+    selection.toggle(&a, &rules).unwrap();
+    selection.toggle(&b, &rules).unwrap();
+    assert_eq!(selection.summary(), "To merge: 2 groups");
+    // A workload of a selected group moves with it and is not counted; one of another group is.
+    let inside = Item::workload("w1", "W1", &id('a'), 3);
+    let outside = Item::workload("w2", "W2", &id('c'), 3);
+    selection.toggle(&inside, &rules).unwrap();
+    selection.toggle(&outside, &rules).unwrap();
+    assert!(selection.moves_with_its_group(&inside) && !selection.moves_with_its_group(&outside));
+    assert_eq!(selection.summary(), "To merge: 2 groups and 1 workload");
+    // Taking an item out is the same call, and a workload alone says so in the singular.
+    selection.toggle(&a, &rules).unwrap();
+    selection.toggle(&b, &rules).unwrap();
+    assert_eq!(selection.summary(), "To merge: 2 workloads");
+    selection.toggle(&inside, &rules).unwrap();
+    assert_eq!(selection.summary(), "To merge: 1 workload");
+    // Go's own sentences refuse the rest: another reading, and too many.
+    let stale = Item::group(&id('d'), "D", 4);
+    assert_eq!(
+        selection.toggle(&stale, &rules),
+        Err(rules.selection_stale.clone())
+    );
+    let mut small = rules.clone();
+    small.max_selection = 1;
+    assert_eq!(
+        selection.toggle(&Item::group(&id('e'), "E", 3), &small),
+        Err(small.too_many.clone())
+    );
+    assert_eq!(selection.items().len(), 1, "a refused item is not added");
+}
+
+#[test]
+fn a_merge_sends_the_other_groups_and_the_workloads_that_do_not_move_with_one() {
+    let rules = rules();
+    let mut selection = Selection::default();
+    for item in [
+        Item::group(&id('a'), "A", 3),
+        Item::group(&id('b'), "B", 3),
+        Item::workload("w1", "W1", &id('a'), 3),
+        Item::workload("w2", "W2", &id('c'), 3),
+    ] {
+        selection.toggle(&item, &rules).unwrap();
+    }
+    let made = change::combine(&selection, &id('b'), &rules).unwrap();
+    assert_eq!(
+        (made.operation, made.id.as_str()),
+        ("combine", id('b').as_str())
+    );
+    assert_eq!(
+        body(&made),
+        json!({"revision": 3, "profileIds": [id('a')], "families": ["w2"]})
+    );
+    // The answer must be the group kept; a different one is not taken for the change.
+    let mut answer = detail();
+    answer.profile.id = id('b');
+    assert!(made.accepts(&answer));
+    answer.profile.id = id('a');
+    assert!(!made.accepts(&answer));
+    // What Go's sentences say for each way it cannot go ahead.
+    assert_eq!(
+        change::combine(&selection, &id('c'), &rules).unwrap_err(),
+        rules.need_destination
+    );
+    assert_eq!(
+        change::combine(&selection, "not-a-group", &rules).unwrap_err(),
+        rules.need_destination
+    );
+    assert_eq!(
+        change::combine(&selection, &id('B'), &rules).unwrap_err(),
+        rules.need_destination
+    );
+    let mut alone = Selection::default();
+    alone
+        .toggle(&Item::group(&id('a'), "A", 3), &rules)
+        .unwrap();
+    assert_eq!(
+        change::combine(&alone, &id('a'), &rules).unwrap_err(),
+        rules.need_other
+    );
+    assert_eq!(
+        change::combine(&Selection::default(), &id('a'), &rules).unwrap_err(),
+        rules.need_other
+    );
+}
+
+#[test]
+fn a_split_a_pin_and_a_reset_carry_the_revision_they_were_asked_on() {
+    let detail = detail();
+    let family = detail.members[0].family.clone();
+    let split = change::split(&detail, &family).expect("two workloads");
+    assert_eq!(body(&split), json!({"revision": 3, "family": family}));
+    assert_eq!(
+        (split.operation, split.id.as_str()),
+        ("split", detail.profile.id.as_str()),
+        "a split names the group the workload leaves"
+    );
+    assert!(
+        !split.accepts(&detail),
+        "a split answers with the new group, not the old one"
+    );
+    let mut other = detail.clone();
+    other.profile.id = id('9');
+    assert!(split.accepts(&other));
+    assert!(change::split(&detail, "not-a-member").is_none());
+    let mut single = detail.clone();
+    single.profile.member_count = 1;
+    assert!(
+        change::split(&single, &family).is_none(),
+        "a lone workload has nowhere to go"
+    );
+
+    let reset = change::reset(&detail);
+    assert_eq!(
+        (reset.operation, body(&reset)),
+        ("reset", json!({"revision": 3, "confirm": true}))
+    );
+    assert_eq!(reset.id, detail.profile.id);
+    assert!(reset.accepts(&detail));
+
+    let found = parse_detail(&bytes("learning-significance.json")).unwrap();
+    let pinned = change::pin(&found, "flag:-race", None).unwrap();
+    assert_eq!(
+        (pinned.operation, pinned.id.as_str()),
+        ("significance", found.profile.id.as_str())
+    );
+    assert_eq!(
+        body(&pinned),
+        json!({"revision": 4, "feature": "flag:-race", "pin": null})
+    );
+    assert_eq!(
+        body(&change::pin(&found, "scope:all", Some(Pin::Significant)).unwrap())["pin"],
+        "significant"
+    );
+    assert_eq!(
+        body(&change::pin(&found, "scope:all", Some(Pin::Ignored)).unwrap())["pin"],
+        "ignored"
+    );
+    assert!(change::pin(&found, "flag:-unlisted", None).is_none());
+}
+
+fn draft<'a>(label: &'a str, memory: &'a str, cpu: &'a str, unit: Unit) -> Draft<'a> {
+    Draft {
+        label,
+        memory,
+        cpu,
+        unit,
+    }
+}
+
+#[test]
+fn the_corrections_are_what_go_takes_or_go_s_own_sentence() {
+    let detail = detail();
+    let rules = detail.rules.clone();
+    // The fields start from the group: 4 GiB and 3.5 cores are shown as such.
+    let (label, memory, cpu) = change::draft_of(&detail, Unit::Gib);
+    assert_eq!(
+        (label.as_str(), memory.as_str(), cpu.as_str()),
+        ("Edited tests", "4", "3.5")
+    );
+    assert_eq!(change::draft_of(&detail, Unit::Mib).1, "4096");
+    // Untouched, the floors go back exactly as they were; a blank field is an explicit null (automatic).
+    let same = change::edit(&detail, &draft(&label, &memory, &cpu, Unit::Gib)).unwrap();
+    assert_eq!(
+        (same.operation, same.id.as_str()),
+        ("edit", detail.profile.id.as_str())
+    );
+    assert_eq!(
+        body(&same),
+        json!({"revision": 3, "label": "Edited tests", "memoryFloorBytes": 4_294_967_296_i64, "cpuFloorCores": 3.5})
+    );
+    assert!(!change::is_unsaved(
+        &detail,
+        &draft(&label, &memory, &cpu, Unit::Gib)
+    ));
+    let blank = change::edit(&detail, &draft("  Renamed ", " ", "", Unit::Gib)).unwrap();
+    assert_eq!(
+        body(&blank),
+        json!({"revision": 3, "label": "Renamed", "memoryFloorBytes": null, "cpuFloorCores": null})
+    );
+    assert!(
+        blank
+            .payload
+            .windows(21)
+            .any(|w| w == b"\"memoryFloorBytes\":nu"),
+        "an explicit null, not an omission"
+    );
+    // A number typed in a field is rounded to a byte, a comma is a point, and MiB is a unit of its own.
+    let typed = change::edit(&detail, &draft("Edited tests", "1,5", "2", Unit::Gib)).unwrap();
+    assert_eq!(body(&typed)["memoryFloorBytes"], 1_610_612_736_i64);
+    assert_eq!(body(&typed)["cpuFloorCores"], 2.0);
+    let mib = change::edit(&detail, &draft("Edited tests", "512", "3.5", Unit::Mib)).unwrap();
+    assert_eq!(body(&mib)["memoryFloorBytes"], 536_870_912_i64);
+    assert_eq!(
+        body(&mib)["cpuFloorCores"],
+        3.5,
+        "an unchanged number is the stored one"
+    );
+    assert!(change::is_unsaved(
+        &detail,
+        &draft("Edited tests", "512", "3.5", Unit::Gib)
+    ));
+    // Go's sentences, each for its own mistake; nothing is sent.
+    let long = "x".repeat(usize::try_from(rules.max_label_length).unwrap() + 1);
+    for (draft, want) in [
+        (draft("", "4", "3.5", Unit::Gib), &rules.label_invalid),
+        (draft(&long, "4", "3.5", Unit::Gib), &rules.label_invalid),
+        (draft("a\tb", "4", "3.5", Unit::Gib), &rules.label_invalid),
+        (
+            draft("A", "four", "3.5", Unit::Gib),
+            &rules.memory_number_invalid,
+        ),
+        (
+            draft("A", "-1", "3.5", Unit::Gib),
+            &rules.memory_number_invalid,
+        ),
+        (
+            draft("A", "0", "3.5", Unit::Gib),
+            &rules.memory_number_invalid,
+        ),
+        (
+            draft("A", "inf", "3.5", Unit::Gib),
+            &rules.memory_number_invalid,
+        ),
+        (
+            draft("A", "4", "many", Unit::Gib),
+            &rules.cpu_number_invalid,
+        ),
+        (
+            draft("A", "99999999", "1", Unit::Gib),
+            &rules.memory_invalid,
+        ),
+        (draft("A", "4", "100000", Unit::Gib), &rules.cpu_invalid),
+    ] {
+        assert_eq!(
+            change::edit(&detail, &draft).unwrap_err(),
+            *want,
+            "{draft:?}"
+        );
+        assert!(
+            change::is_unsaved(&detail, &draft),
+            "a field Go would refuse is an edit: {draft:?}"
+        );
+    }
+    // A number is shown without grouping and with at most twelve decimals.
+    for (value, want) in [
+        (4.0, "4"),
+        (0.5, "0.5"),
+        (3.5, "3.5"),
+        (1234567.0, "1234567"),
+        (1e-10, "0.0000000001"),
+        (1e-13, "0.0000000000001"),
+        (0.1 + 0.2, "0.3"),
+        // A text the page's own parser would refuse as a possible thousand gets a fourth decimal.
+        (1.125, "1.1250"),
+        (2.125, "2.1250"),
+        (12.345, "12.3450"),
+        (0.125, "0.125"),
+        (1234.567, "1234.567"),
+    ] {
+        assert_eq!(change::number_text(value), want);
+        assert!(
+            matches!(change::parse_number(want), Ok(Some(_))),
+            "the page reads what it shows: {want}"
+        );
+    }
+}
+
+/// A group with these minimums, as Go sent them.
+fn floors(bytes: i64, cores: f64) -> learning::Detail {
+    let mut detail = detail();
+    detail.profile.memory_floor_bytes = Some(bytes);
+    detail.profile.cpu_floor_cores = Some(cores);
+    detail
+}
+
+#[test]
+fn what_the_page_shows_it_sends_back_exactly() {
+    const GIB: f64 = 1_073_741_824.0;
+    const MIB: i64 = 1_048_576;
+    // The stored memory in bytes, and as the memory field shows it in GiB; the cores beside it.
+    let cases: [(i64, &str, f64, &str); 7] = [
+        (1024 * MIB, "1", 4.0, "4"),
+        (1152 * MIB, "1.1250", 2.125, "2.1250"),
+        (1536 * MIB, "1.5", 1.125, "1.1250"),
+        (128 * MIB, "0.125", 0.125, "0.125"),
+        ((1.125 * GIB) as i64, "1.1250", 12.345, "12.3450"),
+        // A whole number of bytes is a little off 1234.5678 GiB, so only its start is known.
+        (
+            (1234.5678 * GIB).round() as i64,
+            "1234.5678~",
+            1234.5678,
+            "1234.5678",
+        ),
+        (1, "0.000000000931", 1e-10, "0.0000000001"),
+    ];
+    for (bytes, in_gib, cores, cpu_text) in cases {
+        let detail = floors(bytes, cores);
+        let (_, memory, cpu) = change::draft_of(&detail, Unit::Gib);
+        match in_gib.strip_suffix('~') {
+            Some(start) => assert!(memory.starts_with(start), "{memory}"),
+            None => assert_eq!(memory, in_gib),
+        }
+        assert_eq!(cpu, cpu_text);
+        assert!(
+            matches!(change::parse_number(&memory), Ok(Some(_)))
+                && matches!(change::parse_number(&cpu), Ok(Some(_))),
+            "a text the page shows is a text it reads: {memory} {cpu}"
+        );
+        let exact = json!({"revision": 3, "label": "Edited tests", "memoryFloorBytes": bytes, "cpuFloorCores": cores});
+        // Saved untouched, and after the name was edited: the number Go sent.
+        let same = change::edit(&detail, &draft("Edited tests", &memory, &cpu, Unit::Gib)).unwrap();
+        assert_eq!(body(&same), exact, "{in_gib}");
+        assert!(!change::is_unsaved(
+            &detail,
+            &draft("Edited tests", &memory, &cpu, Unit::Gib)
+        ));
+        let renamed = change::edit(&detail, &draft("Renamed", &memory, &cpu, Unit::Gib)).unwrap();
+        assert_eq!(body(&renamed)["memoryFloorBytes"], bytes, "{in_gib}");
+        assert_eq!(body(&renamed)["cpuFloorCores"], cores, "{in_gib}");
+        assert!(change::is_unsaved(
+            &detail,
+            &draft("Renamed", &memory, &cpu, Unit::Gib)
+        ));
+        // The unit switched to MiB shows the stored number in MiB, and back shows what it showed, whatever the number is.
+        let in_mib = change::switch_unit(&detail, &memory, Unit::Gib, Unit::Mib).unwrap();
+        assert_eq!(in_mib, change::draft_of(&detail, Unit::Mib).1, "{in_gib}");
+        assert!(
+            matches!(change::parse_number(&in_mib), Ok(Some(_))),
+            "{in_mib}"
+        );
+        assert_eq!(
+            change::switch_unit(&detail, &in_mib, Unit::Mib, Unit::Gib).unwrap(),
+            memory
+        );
+        let in_mib_saved =
+            change::edit(&detail, &draft("Edited tests", &in_mib, &cpu, Unit::Mib)).unwrap();
+        assert_eq!(body(&in_mib_saved), exact, "untouched in MiB: {in_mib}");
+        let in_mib_renamed =
+            change::edit(&detail, &draft("Renamed", &in_mib, &cpu, Unit::Mib)).unwrap();
+        assert_eq!(body(&in_mib_renamed)["memoryFloorBytes"], bytes);
+    }
+    // Go's own number is read exactly, whatever its digits: 17 significant digits are not rounded to the 15 people type.
+    let mut found = fixture("learning-detail.json");
+    found["profile"]["cpuFloorCores"] = json!(0.013000000000000001);
+    let found = parse_detail(&serde_json::to_vec(&found).unwrap()).unwrap();
+    assert_eq!(found.profile.cpu_floor_cores, Some(0.013000000000000001));
+    let (label, memory, cpu) = change::draft_of(&found, Unit::Gib);
+    let same = change::edit(&found, &draft(&label, &memory, &cpu, Unit::Gib)).unwrap();
+    assert_eq!(body(&same)["cpuFloorCores"], 0.013000000000000001);
+    // A number the person typed is converted as it is and read in the unit it is in; text the parser refuses is left alone,
+    // so a later fix of it is theirs (1.125 would be 1.125 MiB, not 1152).
+    let detail = floors(4_294_967_296, 3.5);
+    assert_eq!(
+        change::switch_unit(&detail, "1.5", Unit::Gib, Unit::Mib).unwrap(),
+        "1536"
+    );
+    assert_eq!(
+        change::switch_unit(&detail, "1,25", Unit::Gib, Unit::Mib).unwrap(),
+        "1280"
+    );
+    for text in ["1.125", "1,024", "abc", "-1", "1e3", "0"] {
+        assert_eq!(
+            change::switch_unit(&detail, text, Unit::Gib, Unit::Mib),
+            None,
+            "{text:?}"
+        );
+    }
+    // Four digits before the sign cannot be a grouped thousand.
+    assert_eq!(change::parse_number("1234.567"), Ok(Some(1234.567)));
+    assert_eq!(change::parse_number("1234,567"), Ok(Some(1234.567)));
+}
+
+#[test]
+fn a_recording_changes_nothing_and_says_so() {
+    let backend = Backend::Recorded {
+        catalog: bytes("learning-catalog.json"),
+        detail: bytes("learning-detail.json"),
+    };
+    let reset = change::reset(&detail());
+    let why = backend
+        .change(&reset)
+        .expect_err("a recording cannot change learning")
+        .to_string();
+    assert_eq!(why, copy::RECORDED);
+}
+
+#[test]
+fn a_typed_number_is_never_guessed() {
+    use change::{Refusal, parse_number};
+    // Fractions, in either sign; a blank field is automatic.
+    for (text, want) in [
+        ("", None),
+        ("   ", None),
+        ("4", Some(4.0)),
+        ("1.5", Some(1.5)),
+        ("1,5", Some(1.5)),
+        ("0,125", Some(0.125)),
+        ("0.125", Some(0.125)),
+        ("00,125", Some(0.125)),
+        (".125", Some(0.125)),
+        ("1,0240", Some(1.024)),
+        ("1,02", Some(1.02)),
+        ("5.", Some(5.0)),
+        (" 12 ", Some(12.0)),
+        ("1024", Some(1024.0)),
+        ("1234.567", Some(1234.567)),
+    ] {
+        assert_eq!(parse_number(text), Ok(want), "{text:?}");
+    }
+    // A separator and exactly three digits after a whole part that is not zero could be a thousand: refused, with the text.
+    for text in [
+        "1,024", "1.024", "12,288", "10,000", "100.000", "01,024", "999,999",
+    ] {
+        assert_eq!(
+            parse_number(text),
+            Err(Refusal::Ambiguous(text.into())),
+            "{text:?}"
+        );
+    }
+    // Not a number as Go means it: signs, exponents, spaces inside, two separators, other scripts' digits, nothing, zero.
+    for text in [
+        "-1",
+        "+5",
+        "1e3",
+        "1E3",
+        "1 024",
+        "1.234,5",
+        "1,234.5",
+        "1,234,567",
+        "1..5",
+        ",",
+        ".",
+        "٣",
+        "１２",
+        "4 GiB",
+        "inf",
+        "NaN",
+        "0",
+        "0.0",
+        "0,000",
+    ] {
+        assert_eq!(parse_number(text), Err(Refusal::Invalid), "{text:?}");
+    }
+    // The same in every field and unit: the sentence names the number, and what to write instead.
+    let detail = detail();
+    for unit in Unit::ALL {
+        let ambiguous = change::edit(&detail, &draft("A", "1,024", "", unit)).unwrap_err();
+        assert!(
+            ambiguous.starts_with("‘1,024’ could mean a thousand or a fraction."),
+            "{ambiguous}"
+        );
+        assert!(
+            ambiguous.contains("as 1024,") && ambiguous.contains("as 1.0240."),
+            "{ambiguous}"
+        );
+        let cpu = change::edit(&detail, &draft("A", "", "1.024", unit)).unwrap_err();
+        assert!(
+            cpu.contains("as 1024,") && cpu.contains("as 1.0240."),
+            "{cpu}"
+        );
+        assert_eq!(
+            change::edit(&detail, &draft("A", "1e3", "", unit)).unwrap_err(),
+            detail.rules.memory_number_invalid
+        );
+        assert_eq!(
+            change::edit(&detail, &draft("A", "", "-2", unit)).unwrap_err(),
+            detail.rules.cpu_number_invalid
+        );
+        // Fractions and wholes become the bytes the unit says, whichever separator was typed.
+        let half = change::edit(&detail, &draft("A", "0,5", "", unit)).unwrap();
+        assert_eq!(
+            body(&half)["memoryFloorBytes"],
+            (0.5 * unit.bytes()).round() as i64,
+            "{unit:?}"
+        );
+        let whole = change::edit(&detail, &draft("A", "1024", "", unit)).unwrap();
+        assert_eq!(
+            body(&whole)["memoryFloorBytes"],
+            (1024.0 * unit.bytes()).round() as i64,
+            "{unit:?}"
+        );
+    }
 }
