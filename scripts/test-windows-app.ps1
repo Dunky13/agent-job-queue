@@ -719,7 +719,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           throw "${Name}: the Learning page proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
         }
         # A proof that quietly checks nothing proves nothing: the page has this many named checks.
-        Assert-That ($checks.Count -ge 60) "the Learning page proof ran $($checks.Count) checks, expected at least 60."
+        Assert-That ($checks.Count -ge 120) "the Learning page proof ran $($checks.Count) checks, expected at least 120."
         $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
         if ($failed.Count -gt 0) { throw "${Name}: the Learning page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.learning | ConvertTo-Json -Compress)" }
       }
