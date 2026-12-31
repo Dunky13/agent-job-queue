@@ -586,29 +586,6 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       $journal = "$report.journal"
       $saved = 'said Instructions saved. Start a new agent session to load them.'
       $uiaScript = Join-Path $PSScriptRoot 'test-windows-app-uia.ps1'
-$VK.Down = 0x28; $VK.Up = 0x26; $VK.Tab = 0x09; $VK.Shift = 0x10
-# Real mouse input, and the contrast theme: the quick panel and the icon menu are captured in High Contrast too, which the script turns on for those cases and puts back.
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class Flyouts {
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
-  // A click as the mouse makes it: the pointer moves there, the left button goes down and comes up.
-  public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); mouse_event(0x4, 0, 0, 0, UIntPtr.Zero); }
-
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct HIGHCONTRAST { public uint cbSize; public uint dwFlags; public string lpszDefaultScheme; }
-  [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SystemParametersInfoW")] private static extern bool SystemParametersInfo(uint action, uint param, ref HIGHCONTRAST value, uint flags);
-  // HCF_AVAILABLE (0x2) with or without HCF_HIGHCONTRASTON (0x1); SPIF_SENDCHANGE (0x2) tells every app, and nothing is written to the profile.
-  public static bool HighContrast(bool on) {
-    HIGHCONTRAST value = new HIGHCONTRAST();
-    value.cbSize = (uint)Marshal.SizeOf(typeof(HIGHCONTRAST));
-    value.dwFlags = on ? 0x3u : 0x2u;
-    value.lpszDefaultScheme = "High Contrast Black";
-    return SystemParametersInfo(0x43, value.cbSize, ref value, 0x2);
-  }
-}
-'@
       function Read-Journal { if (Test-Path $journal) { @(Get-Content $journal) } else { @() } }
       function Count-Journal([string]$Line) { @(Read-Journal | Where-Object { $_ -eq $Line }).Count }
       function Read-Controls { (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uiaScript -ProcessId $process.Id -Controls) | ConvertFrom-Json }
@@ -1008,6 +985,29 @@ public static class Chords {
 '@
 $VK = @{ Ctrl = 0x11; Alt = 0x12; W = 0x57; R = 0x52; F4 = 0x73; F5 = 0x74; Comma = 0xBC; Escape = 0x1B }
 $uiaScript = Join-Path $PSScriptRoot 'test-windows-app-uia.ps1'
+$VK.Down = 0x28; $VK.Up = 0x26; $VK.Tab = 0x09; $VK.Shift = 0x10
+# Real mouse input, and the contrast theme: the quick panel and the icon menu are captured in High Contrast too, which the script turns on for those cases and puts back.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class Flyouts {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+  // A click as the mouse makes it: the pointer moves there, the left button goes down and comes up.
+  public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); mouse_event(0x4, 0, 0, 0, UIntPtr.Zero); }
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct HIGHCONTRAST { public uint cbSize; public uint dwFlags; public string lpszDefaultScheme; }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SystemParametersInfoW")] private static extern bool SystemParametersInfo(uint action, uint param, ref HIGHCONTRAST value, uint flags);
+  // HCF_AVAILABLE (0x2) with or without HCF_HIGHCONTRASTON (0x1); SPIF_SENDCHANGE (0x2) tells every app, and nothing is written to the profile.
+  public static bool HighContrast(bool on) {
+    HIGHCONTRAST value = new HIGHCONTRAST();
+    value.cbSize = (uint)Marshal.SizeOf(typeof(HIGHCONTRAST));
+    value.dwFlags = on ? 0x3u : 0x2u;
+    value.lpszDefaultScheme = "High Contrast Black";
+    return SystemParametersInfo(0x43, value.cbSize, ref value, 0x2);
+  }
+}
+'@
 
 function Read-Uia([int]$ProcessId, [string]$Mode) {
   $json = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uiaScript -ProcessId $ProcessId "-$Mode"
