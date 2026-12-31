@@ -24,6 +24,8 @@ use crate::permissions::{self, Permissions};
 use crate::phone::{self, Phone};
 use crate::rows::{Confirmation, JobRow, PAUSE_MENU, RESUME_MENU, ROW_BUTTONS};
 use crate::scheduling::{self, Pickers, Scheduling};
+use crate::setup::Packager;
+use crate::setup_page::{self, SetupWindow};
 use crate::style;
 use crate::system::copy::controls as controls_copy;
 use crate::system::{AdviceView, HostMeters, System, announce};
@@ -327,6 +329,8 @@ pub struct Shell {
     phone_sent: RefCell<Vec<String>>,
     /// Told after Go has recorded the choice, so the helper supervisor starts or stops the phone service.
     pub on_phone_access: RefCell<Option<PhoneHook>>,
+    /// The setup window: its own window, shown by `--setup`, by a refusal that stands, and when a person opens the app over one.
+    setup: Rc<SetupWindow>,
     /// Settings > Permissions: what this session offers (the notification service, the tray host) and how it is told.
     permissions: Rc<Permissions>,
     permissions_env: RefCell<permissions::Environment>,
@@ -665,6 +669,21 @@ impl Shell {
                 }
             }),
         });
+        let setup = SetupWindow::new(
+            app,
+            true,
+            Packager::this_system(),
+            setup_page::Hooks {
+                desktop: Rc::new({
+                    let me = me.clone();
+                    move |request, parent, failed| {
+                        if let Some(shell) = me.borrow().upgrade() {
+                            shell.desktop_from(parent, request, move |text| failed(text));
+                        }
+                    }
+                }),
+            },
+        );
         let permissions = Permissions::new(permissions::Hooks {
             act: Rc::new({
                 let me = me.clone();
@@ -1059,6 +1078,7 @@ impl Shell {
             phone_epoch: Cell::new(0),
             phone_sent: RefCell::default(),
             on_phone_access: RefCell::new(None),
+            setup,
             permissions,
             permissions_env: RefCell::new(permissions::this_session()),
             permissions_recorded: Cell::new(false),
@@ -2179,16 +2199,26 @@ impl Shell {
 
     /// Asks the desktop: open a file, show it in the file manager, copy text.
     pub fn desktop(self: &Rc<Self>, request: Request) {
-        if let Some(handler) = self.desktop_hook.borrow().as_ref() {
-            handler(request);
-            return;
-        }
         let shell = Rc::downgrade(self);
-        desktop::perform(self.window.upcast_ref(), request, move |text| {
+        self.desktop_from(self.window.upcast_ref(), request, move |text| {
             if let Some(shell) = shell.upgrade() {
                 shell.toast(&text);
             }
         });
+    }
+
+    /// The same for another window of the app (the setup window), which is told of a failure in its own words.
+    pub fn desktop_from(
+        &self,
+        parent: &gtk::Window,
+        request: Request,
+        failed: impl Fn(String) + 'static,
+    ) {
+        if let Some(handler) = self.desktop_hook.borrow().as_ref() {
+            handler(request);
+            return;
+        }
+        desktop::perform(parent, request, failed);
     }
 
     #[doc(hidden)]
@@ -3495,6 +3525,11 @@ impl Shell {
     #[doc(hidden)]
     pub fn phone_in_flight(&self) -> bool {
         self.phone_reading.get() || self.phone_state.borrow().busy != phone::Busy::No
+    }
+
+    /// The setup window (`--setup`, a standing refusal): the page of what is wrong with the installation.
+    pub fn setup_window(&self) -> &Rc<SetupWindow> {
+        &self.setup
     }
 
     #[doc(hidden)]

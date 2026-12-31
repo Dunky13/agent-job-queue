@@ -123,6 +123,15 @@ fn stand_in(scratch: &Scratch, harness: &str) -> agent_queue::client::Client {
     prepared["preset"] = serde_json::json!(false);
     std::fs::write(scratch.0.join("prepared"), prepared.to_string()).unwrap();
     std::fs::write(scratch.0.join("revision"), "1").unwrap();
+    // What Go answers a learning change with: the group after it, which Learning reads strictly, with the revision the stand-in sets.
+    std::fs::write(
+        scratch.0.join("detail"),
+        serde_json::to_string(
+            &serde_json::from_slice::<serde_json::Value>(&read("learning-detail.json")).unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let d = scratch.0.display();
     let heavy = scratch.script(
         "agent-heavy",
@@ -137,7 +146,7 @@ case "$1 $2" in
   echo "$input" > "$d/stdin-$2"
   want=$(cat "$d/revision")
   case "$input" in
-  *"\"revision\":$want,"*) next=$((want + 1)); echo "$next" > "$d/revision"; echo "{{\"revision\":$next}}" ;;
+  *"\"revision\":$want,"*) next=$((want + 1)); echo "$next" > "$d/revision"; sed "s/\"revision\":3,/\"revision\":$next,/" "$d/detail" ;;
   *) echo '{{"error":"The learning data changed since it was loaded. Reload and try again."}}'; exit 1 ;;
   esac ;;
 "limit "*) echo '{{"message":"Parallel job limit changed."}}' ;;
