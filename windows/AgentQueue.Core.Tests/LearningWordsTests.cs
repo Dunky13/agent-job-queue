@@ -44,6 +44,51 @@ public class LearningWordsTests
     }
 
     [Fact]
+    public void TheSharedListIsExactlyTheWordsThePageShows()
+    {
+        string[] all =
+        [
+            LearningWords.Search, LearningWords.Significant, LearningWords.AnyProject, LearningWords.AnyTool, LearningWords.AnyConfidence, LearningWords.NoMatchTitle, LearningWords.NoMatch,
+            LearningWords.NothingTitle, LearningWords.Nothing, LearningWords.NoWorkloads, LearningWords.PreviousPage, LearningWords.NextPage, LearningWords.LoadingGroup,
+            LearningWords.GroupUnavailableTitle, LearningWords.GroupUnavailable, LearningWords.Estimate, LearningWords.NoEstimate, LearningWords.Runs, LearningWords.Successful,
+            LearningWords.Incomplete, LearningWords.PeakMemory, LearningWords.PeakCpu, LearningWords.LastRun, LearningWords.Parameters, LearningWords.NoParameters,
+            LearningWords.Pinned, LearningWords.Ignored, LearningWords.NotSignificant, LearningWords.Workloads, LearningWords.FindWorkload, LearningWords.PreviousWorkloads,
+            LearningWords.NextWorkloads, LearningWords.NoWorkloadMatch, LearningWords.Variants, LearningWords.RecentRuns, LearningWords.NoRuns, LearningWords.Reload,
+            LearningWords.Clear, LearningWords.MergeButton, LearningWords.Merge, LearningWords.Keep, LearningWords.AddToMerge, LearningWords.RemoveFromMerge, LearningWords.Kept,
+            LearningWords.MovesWithGroup, LearningWords.SplitOut, LearningWords.SplitTitle, LearningWords.Split, LearningWords.Corrections, LearningWords.Name, LearningWords.MinimumRam,
+            LearningWords.MinimumCpu, LearningWords.Cores, LearningWords.MinimumsNote, LearningWords.Save, LearningWords.ResetButton, LearningWords.ResetTitle, LearningWords.Reset,
+        ];
+        Assert.Equal(Shared().Select(Words.Platform).Order(), all.Order());
+    }
+
+    // The words the Mac keeps in its own source and not in the shared list: each fixed part of them is in the Swift file they come from, so they cannot drift from it.
+    [Theory]
+    [InlineData("LearningSection.swift", "MergeTitle")]
+    [InlineData("LearningSection.swift", "MergeEffect")]
+    [InlineData("LearningSection.swift", "SplitBody")]
+    [InlineData("LearningSection.swift", "ResetBody")]
+    [InlineData("LearningSection.swift", "ToMerge")]
+    [InlineData("LearningSection.swift", "Back")]
+    [InlineData("LearningSection.swift", "StopIgnoring")]
+    [InlineData("LearningSection.swift", "PinHelp")]
+    [InlineData("LearningSection.swift", "IgnoreHelp")]
+    [InlineData("LearningSection.swift", "UnpinHelp")]
+    [InlineData("LearningSection.swift", "MergeChoose")]
+    [InlineData("LearningSection.swift", "MergeIntoItem")]
+    [InlineData("LearningSection.swift", "SplitItem")]
+    [InlineData("LearningSection.swift", "AddItem")]
+    [InlineData("LearningSection.swift", "RemoveItem")]
+    [InlineData("LearningSection.swift", "ShowGroupItem")]
+    [InlineData("AgentLearning.swift", "ConfirmFailed")]
+    [InlineData("AgentLearning.swift", "RefreshFailed")]
+    public void AMacWordIsInTheMacsSource(string file, string name)
+    {
+        var text = (string)typeof(LearningWords).GetField(name)!.GetValue(null)!;
+        var source = File.ReadAllText(Path.Combine(Repository.Root, "native", "Learning", file));
+        foreach (var part in text.Split("{}").Select(p => p.Trim()).Where(p => p.Length >= 3)) Assert.Contains(part, source, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ThePageWordsAreTheSharedPageWords()
     {
         var page = Copy("learningPage");
@@ -72,8 +117,11 @@ public class LearningWordsTests
     public void WhatThisPlatformAddsIsPinned()
     {
         Assert.Equal(["Learned workload groups", "Loading learned workloads…", "Dismiss", "Use Refresh to read the learned workloads again.", "Learned workload group",
-            "A change is being made. Open the group again when it has finished."],
-            [LearningWords.ListName, LearningWords.Loading, LearningWords.Dismiss, LearningWords.TryAgain, LearningWords.DetailName, LearningWords.OpenWhenDone]);
+            "A change is being made. Open the group again when it has finished.",
+            "Add the group to keep to the selection first: use its add button.", "Add groups to the selection to merge them.",
+            "Agent Queue is still reading. Confirm again when it has finished.", "A recorded status cannot change what is learned."],
+            [LearningWords.ListName, LearningWords.Loading, LearningWords.Dismiss, LearningWords.TryAgain, LearningWords.DetailName, LearningWords.OpenWhenDone,
+                LearningWords.MergeNeedsTarget, LearningWords.MergeHint, LearningWords.Busy, LearningWords.Recorded]);
     }
 
     [Fact]

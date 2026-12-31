@@ -395,4 +395,6 @@ internal sealed class NoLearning : ILearningBackend
     public Task<LearningCatalog> CatalogAsync(int offset, string query, LearningFilter filter, CancellationToken cancellation) => throw new ClientException("The recorded queue has no learned workloads.");
 
     public Task<LearningDetail> DetailAsync(string id, (string Query, int Offset)? members, CancellationToken cancellation) => throw new ClientException("The recorded queue has no learned workloads.");
+
+    public Task<LearningDetail> ChangeAsync(LearningChange change, CancellationToken cancellation) => throw new ClientException(LearningWords.Recorded);
 }

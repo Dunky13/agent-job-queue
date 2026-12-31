@@ -33,7 +33,13 @@ internal sealed partial class LearningPage : UserControl
     private readonly TextBox search = new() { PlaceholderText = LearningWords.Search };
     private readonly ToggleButton significant = new() { Content = LearningWords.Significant };
     private readonly ComboBox project = new(), tool = new(), confidence = new();
-    private readonly NoticeLine listError = new();
+    private readonly NoticeLine listError = new(), outcome = new();
+    private readonly Button dismiss = Ui.Named(new Button { Content = LearningWords.Dismiss }, LearningWords.Dismiss);
+    private readonly Grid selectionBar = new() { ColumnSpacing = Ui.Space(2), Visibility = Visibility.Collapsed };
+    private readonly TextBlock selectionText = new() { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 };
+    private readonly Button clearSelection = Ui.Named(new Button { Content = LearningWords.Clear }, LearningWords.Clear), mergeButton = Ui.Named(new Button { Content = LearningWords.MergeButton, Style = Ui.Style("AccentButtonStyle") }, LearningWords.MergeButton);
+    private readonly TextBlock mergeHint = Ui.Secondary(LearningWords.MergeHint);
+    private int toldOutcome;
     private readonly AccessibleList rowsHost = new() { Spacing = Ui.Space(1) };
     private readonly StackPanel status = Ui.Column(Ui.Space(2));
     private readonly TextBlock statusTitle = Ui.Text("", "BodyStrongTextBlockStyle"), statusMessage = Ui.Secondary("", caption: false), pageLabel = Ui.Secondary("");
@@ -46,12 +52,13 @@ internal sealed partial class LearningPage : UserControl
     private bool syncing, listening, wasOpen, pendingFocus;
     private int toldListError;
     private string? lastOpener;
+    private readonly Grid outcomeBanner;
 
     public LearningPage(QueueMonitor monitor)
     {
         this.monitor = monitor;
         session = new LearningSession(monitor.Backend.Learning);
-        inspector = new LearningDetailView(session, CloseGroup);
+        inspector = new LearningDetailView(session, CloseGroup, new LearningAsks(AskReset, AskSplit));
         refresh = Ui.Refresh("Refresh the learned workloads");
         refresh.Click += (_, _) => Fault.Run(session.RefreshAsync);
         previous = IconButton("\uE76B", LearningWords.PreviousPage);
@@ -104,10 +111,23 @@ internal sealed partial class LearningPage : UserControl
         AutomationProperties.SetAccessibilityView(spinner, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         AutomationProperties.SetName(rowsHost, LearningWords.ListName);
 
+        // The selection a merge works on: what it holds, to clear, and the way to the question.
+        selectionBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        selectionBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        selectionBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        selectionBar.Children.Add(selectionText);
+        Grid.SetColumn(clearSelection, 1);
+        Grid.SetColumn(mergeButton, 2);
+        selectionBar.Children.Add(clearSelection);
+        selectionBar.Children.Add(mergeButton);
+        ToolTipService.SetToolTip(mergeButton, LearningWords.MergeChoose);
+        clearSelection.Click += (_, _) => session.ClearMerge();
+        mergeButton.Click += (_, _) => Fault.Run(() => MergeQuestionAsync(null));
         var top = Ui.Column(Ui.Space(3));
         top.Padding = new Thickness(Ui.Space(5), Ui.Space(5), Ui.Space(5), Ui.Space(2));
         top.Children.Add(PageScaffold.Header(Destination, refresh));
         top.Children.Add(filters);
+        top.Children.Add(selectionBar);
         top.Children.Add(listError);
         var list = Ui.Column(Ui.Space(2));
         list.Padding = new Thickness(Ui.Space(5), 0, Ui.Space(5), Ui.Space(3));
@@ -119,6 +139,9 @@ internal sealed partial class LearningPage : UserControl
         pager.Children.Add(previous);
         pager.Children.Add(pageLabel);
         pager.Children.Add(next);
+        mergeHint.VerticalAlignment = VerticalAlignment.Center;
+        mergeHint.Margin = new Thickness(Ui.Space(3), 0, 0, 0);
+        pager.Children.Add(mergeHint);
 
         pane = new Grid();
         pane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -138,7 +161,26 @@ internal sealed partial class LearningPage : UserControl
         layout.Children.Add(pane);
         Grid.SetColumn(inspectorHost, 1);
         layout.Children.Add(inspectorHost);
-        Content = layout;
+        // What the last change said sits above the list and the group, so it is where the person is looking at every width, also when the group replaces the list.
+        var banner = new Grid { ColumnSpacing = Ui.Space(2), Padding = new Thickness(Ui.Space(5), Ui.Space(2), Ui.Space(5), Ui.Space(2)), Visibility = Visibility.Collapsed };
+        banner.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        banner.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        banner.Children.Add(outcome);
+        Grid.SetColumn(dismiss, 1);
+        banner.Children.Add(dismiss);
+        dismiss.Click += (_, _) =>
+        {
+            session.DismissOutcome();
+            _ = refresh.Focus(FocusState.Programmatic);
+        };
+        outcomeBanner = banner;
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.Children.Add(banner);
+        Grid.SetRow(layout, 1);
+        root.Children.Add(layout);
+        Content = root;
         SizeChanged += (_, _) => Measured();
 
         // The window caches this page, so it listens while it is on screen, draws what it missed when it returns, and reads the list when there is none.
@@ -226,6 +268,123 @@ internal sealed partial class LearningPage : UserControl
     /// <summary>Return in the search box: the search as typed, as Go reads it, from the first page.</summary>
     internal void SubmitSearch() => Fault.Run(() => session.SearchAsync(search.Text));
 
+    // ---- The merge selection and the questions that come first ----
+
+    private LearningItem ItemOf(LearningProfile profile) => LearningItem.Group(profile.Id, profile.Label, session.Catalog?.Revision ?? 0);
+
+    private void Toggle(LearningProfile profile) => session.ToggleMerge(ItemOf(profile));
+
+    private bool OthersSelected(LearningProfile profile) => session.Merge.Items.Any(item => item.Key != ItemOf(profile).Key);
+
+    // The context menu's way into a merge: the group joins the selection first, so the question never offers a destination it cannot keep.
+    private Task AddAndAskAsync(LearningProfile profile)
+    {
+        var item = ItemOf(profile);
+        if (!session.Merge.Contains(item)) session.ToggleMerge(item);
+        return session.Merge.Contains(item) ? MergeQuestionAsync(profile.Id) : Task.CompletedTask;
+    }
+
+    private ContentDialog Question(string title, UIElement content, string action, bool destructive)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = title,
+            Content = content,
+            PrimaryButtonText = action,
+            CloseButtonText = LearningWords.Cancel,
+            // Cancel is the default: Enter and Escape both leave things as they are.
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (destructive)
+        {
+            dialog.PrimaryButtonStyle = Ui.Style("AqDestructiveButtonStyle");
+            Ui.MakeDestructive(dialog);
+        }
+#if TEST_HOOKS
+        asking = dialog;
+        answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+#endif
+        return dialog;
+    }
+
+    /// <summary>Merge…: the selection as it is reviewed here, the group to keep, and what will happen; the merge sends what was reviewed or says why not.</summary>
+    internal async Task MergeQuestionAsync(string? preset)
+    {
+        var reviewed = session.Merge.Items.ToList();
+        var targets = session.Merge.Targets;
+        var content = Ui.Column(Ui.Space(2));
+        string? target = null;
+        var effect = Ui.Secondary("", caption: false);
+        if (targets.Count == 0)
+        {
+            content.Children.Add(Ui.Secondary(LearningWords.MergeNeedsTarget, caption: false));
+        }
+        else
+        {
+            target = preset is not null && targets.Any(t => t.Identity == preset) ? preset : targets[0].Identity;
+            var keep = Ui.Named(new ComboBox(), LearningWords.Keep);
+            foreach (var item in targets) keep.Items.Add(new ComboBoxItem { Content = item.Label, Tag = item.Identity });
+            keep.SelectedItem = keep.Items.OfType<ComboBoxItem>().First(i => (string)i.Tag == target);
+            var listed = Ui.Column(Ui.Space(1));
+            void Show()
+            {
+                var kept = targets.First(t => t.Identity == target).Label;
+                effect.Text = Words.Fill(LearningWords.MergeEffect, kept);
+                listed.Children.Clear();
+                foreach (var item in reviewed)
+                {
+                    var tail = item.Identity == target && item.IsGroup ? LearningWords.Kept : session.Merge.MovesWithItsGroup(item) ? LearningWords.MovesWithGroup : "";
+                    listed.Children.Add(Ui.Text($"{(item.IsGroup ? LearningWords.Group : LearningWords.Workload)}: {item.Label}{tail}", "CaptionTextBlockStyle"));
+                }
+            }
+            keep.SelectionChanged += (_, _) =>
+            {
+                target = (string)((ComboBoxItem)keep.SelectedItem).Tag;
+                Show();
+            };
+            Show();
+            content.Children.Add(keep);
+            content.Children.Add(effect);
+            content.Children.Add(new ScrollViewer { Content = listed, MaxHeight = 140 });
+        }
+        var title = Words.Fill(LearningWords.MergeTitle, LearningWords.Plural(reviewed.Count(i => !session.Merge.MovesWithItsGroup(i)), "item", Culture));
+        var dialog = Question(title, content, LearningWords.Merge, destructive: false);
+        dialog.IsPrimaryButtonEnabled = target is not null;
+        // The merge sends what was reviewed, or says why it cannot.
+        await AskAsync(dialog, () => target is { } kept ? session.ConfirmMergeAsync(kept, reviewed) : Task.CompletedTask);
+    }
+
+    // The question over the window; what the person confirms is done, and what they decline is left as it was.
+    private static async Task AskAsync(ContentDialog dialog, Func<Task> confirmed)
+    {
+        try
+        {
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary) await confirmed();
+        }
+        finally
+        {
+#if TEST_HOOKS
+            answered?.TrySetResult();
+#endif
+        }
+    }
+
+    private void AskSplit(LearningDetail detail, LearningMember member)
+    {
+        var body = Ui.Text(Words.Fill(LearningWords.SplitBody, member.Label));
+        var (id, revision, family) = (detail.Profile.Id, detail.Revision, member.Family);
+        var dialog = Question(LearningWords.SplitTitle, body, LearningWords.Split, destructive: false);
+        Fault.Run(() => AskAsync(dialog, () => session.ConfirmSplitAsync(family, id, revision)));
+    }
+
+    private void AskReset(LearningDetail detail)
+    {
+        var (id, revision) = (detail.Profile.Id, detail.Revision);
+        var dialog = Question(LearningWords.ResetTitle, Ui.Text(LearningWords.ResetBody), LearningWords.Reset, destructive: true);
+        Fault.Run(() => AskAsync(dialog, () => session.ConfirmResetAsync(id, revision)));
+    }
+
     private void FilterChosen()
     {
         if (syncing) return;
@@ -279,17 +438,26 @@ internal sealed partial class LearningPage : UserControl
         if (!listening || XamlRoot is null) return;
         var held = HeldBy();
         var inInspector = IsInside(held, inspectorHost);
-        var heldRow = rows.FirstOrDefault(r => ReferenceEquals(r.Value, held)).Key;
+        var heldInPage = IsInside(held, this) && !inInspector;
+        var heldRow = rows.FirstOrDefault(r => ReferenceEquals(r.Value, held) || ReferenceEquals(r.Value.PickButton, held)).Key;
+        var heldPick = heldRow is not null && ReferenceEquals(rows[heldRow].PickButton, held);
         SyncControls();
         RenderBanner();
+        RenderOutcome();
         RenderList();
+        RenderSelection();
         RenderPager();
         Arrange();
         inspector.Render();
         // A group the page closed itself (a narrow window gives the list back) leaves the keyboard on the row it was opened from; a refresh leaves it where it is, and
         // a row that is gone hands it to the first one.
         if (inInspector && session.Selected is null) GiveBackTheKeyboard(lastOpener);
-        else if (heldRow is not null && !rows.ContainsKey(heldRow) && HeldBy() is null) GiveBackTheKeyboard(null);
+        else if (heldInPage && !IsInside(held, this))
+        {
+            // What held the keyboard was turned off or taken away (the selection cleared after a merge, a row that is gone): the same row's button, else the row, else the first.
+            if (heldRow is not null && rows.TryGetValue(heldRow, out var same) && (heldPick && same.PickButton.IsEnabled ? same.PickButton.Focus(FocusState.Programmatic) : same.Focus(FocusState.Programmatic))) return;
+            GiveBackTheKeyboard(null);
+        }
         if (session.Selected is null) pendingFocus = false;
         else MoveIntoGroup();
     }
@@ -332,6 +500,37 @@ internal sealed partial class LearningPage : UserControl
         if (!ReferenceEquals(box.SelectedItem, item)) box.SelectedItem = item;
     }
 
+    // What the last change said: its result or Go's refusal, above the page where the person is looking, said once. A read never takes it away.
+    private void RenderOutcome()
+    {
+        if (session.ShownOutcome is { } shown)
+        {
+            if (shown.Refusal) outcome.Show(shown.Text, Tone.Caution, NoticeLine.Warning);
+            else outcome.Show(shown.Text, Tone.Positive, NoticeLine.Done);
+            outcomeBanner.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            outcome.Hide();
+            outcomeBanner.Visibility = Visibility.Collapsed;
+        }
+        if (session.OutcomeEvent == toldOutcome) return;
+        toldOutcome = session.OutcomeEvent;
+        if (session.ShownOutcome is { } told) outcome.Say(told.Refusal);
+    }
+
+    // The selection a merge works on, and each button that depends on it, from the session's gates.
+    private void RenderSelection()
+    {
+        var gates = session.Gates;
+        selectionBar.Visibility = session.Merge.IsEmpty ? Visibility.Collapsed : Visibility.Visible;
+        selectionText.Text = session.Merge.Summary(Culture);
+        clearSelection.IsEnabled = gates.CanClear;
+        mergeButton.IsEnabled = gates.CanMerge;
+        foreach (var row in rows.Values) row.SetCanPick(gates.CanPick);
+        mergeHint.Visibility = session.Merge.IsEmpty && session.View == LearningView.List ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     // What the list's last read said, apart from the group's, and said once.
     private void RenderBanner()
     {
@@ -351,10 +550,11 @@ internal sealed partial class LearningPage : UserControl
         foreach (var id in rows.Keys.Except(wanted).ToList()) rows.Remove(id);
         for (var i = 0; i < groups.Count; i++)
         {
-            if (!rows.TryGetValue(groups[i].Id, out var row)) rows[groups[i].Id] = row = new LearningRowView(OpenRow);
+            if (!rows.TryGetValue(groups[i].Id, out var row)) rows[groups[i].Id] = row = new LearningRowView(new LearningRowCommands(OpenRow, Toggle, p => Fault.Run(() => AddAndAskAsync(p)), OthersSelected));
             row.Update(groups[i], Culture, Zone);
             row.SetPosition(i + 1, groups.Count);
             row.SetSelected(groups[i].Id == session.Selected);
+            row.SetPicked(session.Merge.Contains(ItemOf(groups[i])));
         }
         // The panel is changed only when the order is, and the row that held the keyboard gets it back.
         var current = rowsHost.Children.OfType<LearningRowView>().Select(r => r.Profile.Id).ToList();

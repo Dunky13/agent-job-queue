@@ -57,7 +57,7 @@ public static class LearningWords
     public const string Back = "Back to {}", PinWord = "Pin", Ignore = "Ignore", Unpin = "Unpin", StopIgnoring = "Stop Ignoring";
     public const string PinHelp = "Always estimate jobs with this parameter separately", IgnoreHelp = "Never estimate jobs with this parameter separately", UnpinHelp = "Let the measured runs decide again";
     public const string ShowGroupItem = "Show Group", AddItem = "Add to Merge Selection", RemoveItem = "Remove from Merge Selection", MergeIntoItem = "Merge Selection into This Group…", SplitItem = "Split into Its Own Group…";
-    public const string RamUnit = "RAM unit";
+    public const string RamUnit = "RAM unit", MergeChoose = "Choose the group to keep and merge the rest of the selection into it";
     public const string ConfirmFailed = "Could not confirm the correction. {} Reload to check whether it was applied before retrying. Your edits are preserved.";
     public const string RefreshFailed = "The correction was saved, but the list could not refresh. {}";
 

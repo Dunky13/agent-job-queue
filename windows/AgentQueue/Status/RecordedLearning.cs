@@ -14,6 +14,7 @@ namespace AgentQueue.Status;
 /// </summary>
 internal sealed class RecordedLearning(string catalogPath, string detailPath) : ILearningBackend
 {
+    private string detailFile = detailPath;
     private static readonly string[] Searched = ["label", "project", "tool", "operation"];
     private readonly object gate = new();
     private JsonObject? catalogState;
@@ -110,7 +111,7 @@ internal sealed class RecordedLearning(string catalogPath, string detailPath) : 
     private JsonObject Group(string id)
     {
         if (groups.TryGetValue(id, out var known)) return known;
-        var detail = Read(detailPath);
+        var detail = Read(detailFile);
         if ((string?)detail["profile"]!["id"] != id)
         {
             var other = Catalog()["profiles"]!.AsArray().Select(g => g!.AsObject()).FirstOrDefault(g => (string?)g["id"] == id)
@@ -160,7 +161,8 @@ internal sealed class RecordedLearning(string catalogPath, string detailPath) : 
     // Both copies of a group's own numbers (its row and its detail) change together.
     private void Both(string id, Action<JsonObject> change)
     {
-        change(CatalogProfile(id));
+        // A group that is not in the list (one a link opened) has only its detail.
+        if (Catalog()["profiles"]!.AsArray().Select(g => g!.AsObject()).FirstOrDefault(g => (string?)g["id"] == id) is { } row) change(row);
         change(Group(id)["profile"]!.AsObject());
     }
 
@@ -259,6 +261,17 @@ internal sealed class RecordedLearning(string catalogPath, string detailPath) : 
         }
         Revision++;
         return LearningReader.Detail(Answer(id, null, message).ToJsonString());
+    }
+
+    /// <summary>
+    /// Shows the group Go recorded with parameters and more workloads than a page (<c>learning-significance.json</c>, beside the others) instead of the first recorded one,
+    /// and answers its id. The groups already read are forgotten, as a controller that was restarted would.
+    /// </summary>
+    public string UseParameters()
+    {
+        detailFile = Path.Combine(Path.GetDirectoryName(detailFile)!, "learning-significance.json");
+        groups.Clear();
+        return (string)Read(detailFile)["profile"]!["id"]!;
     }
 
     /// <summary>How many groups the recorded catalog holds now, which the launch check reads after a merge.</summary>

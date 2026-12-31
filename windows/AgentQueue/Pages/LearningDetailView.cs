@@ -19,6 +19,7 @@ internal sealed class LearningDetailView : UserControl
 {
     private readonly LearningSession session;
     private readonly Action close;
+    private readonly LearningAsks asks;
     private readonly TextBlock title = Ui.Text("", "SubtitleTextBlockStyle"), confidence = new(), counts = Ui.Secondary(""), controller = Ui.Secondary("");
     private readonly FlowPanel tags = new() { Spacing = Ui.Space(1) };
     private readonly Button closeButton, reloadButton;
@@ -38,18 +39,33 @@ internal sealed class LearningDetailView : UserControl
     private readonly StackPanel variantRows = Ui.Column(Ui.Space(2)), recentRows = Ui.Column(Ui.Space(2));
     private readonly Dictionary<string, string> keys = [];
     private string syncedGroup = "", syncedQuery = "";
-    private int toldGroupError, toldMemberError;
+    private int toldGroupError, toldMemberError, syncedDraft = -1;
+    private readonly Section corrections = new(LearningWords.Corrections);
+    private readonly TextBox nameBox = new() { PlaceholderText = LearningWords.GroupNameField }, memoryBox = new() { PlaceholderText = LearningWords.AutomaticField }, cpuBox = new() { PlaceholderText = LearningWords.AutomaticField };
+    private readonly ComboBox unitBox = Ui.Named(new ComboBox(), LearningWords.RamUnit);
+    private readonly Button saveButton = new() { Content = LearningWords.Save }, resetButton = new() { Content = LearningWords.ResetButton };
+    private readonly HyperlinkButton back = new() { Padding = new Thickness(0) };
+    private bool syncingDraft;
 
-    public LearningDetailView(LearningSession session, Action close)
+    // The controls that act on the group, by what they do: the state they are in comes from the session's gates in one place, and the keyboard is kept on them through a redraw.
+    private readonly Dictionary<string, Control> actions = [];
+    private string? parkedKey;
+    private object? parkedAt;
+
+    public LearningDetailView(LearningSession session, Action close, LearningAsks asks)
     {
         this.session = session;
         this.close = close;
+        this.asks = asks;
         closeButton = Ui.Named(new Button { Content = new FontIcon { Glyph = "\uE711", FontSize = 14 } }, LearningWords.Close);
         ToolTipService.SetToolTip(closeButton, LearningWords.Close);
         closeButton.Click += (_, _) => close();
         reloadButton = Ui.IconButton("\uE72C", LearningWords.Reload);
         ToolTipService.SetToolTip(reloadButton, LearningWords.ReloadHelp);
         reloadButton.Click += (_, _) => Fault.Run(session.ReloadGroupAsync);
+        actions["close"] = closeButton;
+        actions["reload"] = reloadButton;
+        BuildCorrections();
 
         var header = new Grid { ColumnSpacing = Ui.Space(3) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -61,6 +77,11 @@ internal sealed class LearningDetailView : UserControl
         header.Children.Add(title);
         Grid.SetColumn(closeButton, 1);
         header.Children.Add(closeButton);
+        back.Visibility = Visibility.Collapsed;
+        back.Click += (_, _) =>
+        {
+            if (session.UngroupedFrom is { } from) Fault.Run(() => session.OpenAsync(from.Id));
+        };
         var facts = Ui.Row(Ui.Space(2));
         facts.Children.Add(confidence);
         facts.Children.Add(counts);
@@ -90,15 +111,17 @@ internal sealed class LearningDetailView : UserControl
         content.Children.Add(runs.Root);
         content.Children.Add(parameters.Root);
         content.Children.Add(workloads.Root);
+        content.Children.Add(corrections.Root);
         content.Children.Add(variants);
         content.Children.Add(recent);
         // Reload Group is at the foot of the group, and also while the group is unavailable: it is not part of the content.
         var foot = Ui.Row(Ui.Space(2));
+        foot.Children.Add(resetButton);
         foot.Children.Add(reloadButton);
 
         var column = Ui.Column(Ui.Space(2));
         column.Padding = new Thickness(Ui.Space(4));
-        foreach (UIElement item in new UIElement[] { header, facts, tags, controller, groupError, loading, unavailable, content, foot }) column.Children.Add(item);
+        foreach (UIElement item in new UIElement[] { header, back, facts, tags, controller, groupError, loading, unavailable, content, foot }) column.Children.Add(item);
         Content = new ScrollViewer { Content = column, HorizontalScrollBarVisibility = Microsoft.UI.Xaml.Controls.ScrollBarVisibility.Disabled };
         IsTabStop = false;
         AutomationProperties.SetName(this, LearningWords.DetailName);
@@ -107,6 +130,25 @@ internal sealed class LearningDetailView : UserControl
     }
 
     public Button CloseButton => closeButton;
+
+    internal TextBox NameBox => nameBox;
+
+    internal TextBox MemoryBox => memoryBox;
+
+    internal TextBox CpuBox => cpuBox;
+
+    internal ComboBox UnitBox => unitBox;
+
+    internal Button SaveButton => saveButton;
+
+    internal Button ResetButton => resetButton;
+
+    internal HyperlinkButton BackLink => back;
+
+    /// <summary>A control that acts on the group by what it does ("pin:scope:all:pin", "split:FAMILY", "add:FAMILY", "save"), or null.</summary>
+    internal Control? Action(string key) => actions.GetValueOrDefault(key);
+
+    internal IReadOnlyList<string> ActionKeys => [.. actions.Keys];
 
     public Button ReloadButton => reloadButton;
 
@@ -154,6 +196,71 @@ internal sealed class LearningDetailView : UserControl
     public bool FocusClose() => closeButton.Focus(FocusState.Programmatic);
 
     // ---- Building ----
+
+    private void BuildCorrections()
+    {
+        AutomationProperties.SetName(nameBox, LearningWords.Name);
+        AutomationProperties.SetName(memoryBox, LearningWords.MinimumRam);
+        AutomationProperties.SetName(cpuBox, LearningWords.MinimumCpu);
+        foreach (var unit in Enum.GetValues<MemoryUnit>()) unitBox.Items.Add(new ComboBoxItem { Content = LearningNumbers.Name(unit), Tag = unit.ToString() });
+        unitBox.SelectedIndex = 0;
+        unitBox.SelectionChanged += (_, _) =>
+        {
+            if (syncingDraft || unitBox.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+            session.SetUnit(Enum.Parse<MemoryUnit>(tag));
+        };
+        foreach (var box in new[] { nameBox, memoryBox, cpuBox })
+        {
+            box.TextChanged += (_, _) =>
+            {
+                if (!syncingDraft) session.SetDraft(nameBox.Text, memoryBox.Text, cpuBox.Text);
+            };
+        }
+        var grid = new Grid { ColumnSpacing = Ui.Space(3), RowSpacing = Ui.Space(2) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (var i = 0; i < 3; i++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        void Row(int row, string label, UIElement field)
+        {
+            var name = Ui.Secondary(label, caption: false);
+            name.VerticalAlignment = VerticalAlignment.Center;
+            AutomationProperties.SetAccessibilityView(name, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+            Grid.SetRow(name, row);
+            Grid.SetRow((FrameworkElement)field, row);
+            Grid.SetColumn((FrameworkElement)field, 1);
+            grid.Children.Add(name);
+            grid.Children.Add(field);
+        }
+        var ram = new Grid { ColumnSpacing = Ui.Space(2) };
+        ram.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        ram.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        ram.Children.Add(memoryBox);
+        Grid.SetColumn(unitBox, 1);
+        ram.Children.Add(unitBox);
+        var cpu = new Grid { ColumnSpacing = Ui.Space(2) };
+        cpu.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        cpu.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        cpu.Children.Add(cpuBox);
+        var cores = Ui.Secondary(LearningWords.Cores);
+        cores.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetAccessibilityView(cores, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        Grid.SetColumn(cores, 1);
+        cpu.Children.Add(cores);
+        Row(0, LearningWords.Name, nameBox);
+        Row(1, LearningWords.MinimumRam, ram);
+        Row(2, LearningWords.MinimumCpu, cpu);
+        corrections.Body.Children.Add(grid);
+        corrections.Body.Children.Add(Ui.Secondary(LearningWords.MinimumsNote));
+        saveButton.Click += (_, _) => Fault.Run(session.SaveAsync);
+        actions["save"] = saveButton;
+        corrections.Body.Children.Add(saveButton);
+        Ui.MakeDestructive(resetButton);
+        resetButton.Click += (_, _) =>
+        {
+            if (session.Detail is { } detail) asks.Reset(detail);
+        };
+        actions["reset"] = resetButton;
+    }
 
     private void BuildWorkloads()
     {
@@ -206,6 +313,9 @@ internal sealed class LearningDetailView : UserControl
     /// <summary>Draws the group, or why there is none, from the session.</summary>
     public void Render()
     {
+        // What held the keyboard, by what it does, before anything is redrawn: rows are rebuilt and controls are turned off, and the keyboard follows them.
+        var beforeElement = Held;
+        var before = FocusKey();
         var detail = session.Detail;
         var open = session.Selected is not null;
         Visibility = open ? Visibility.Visible : Visibility.Collapsed;
@@ -221,13 +331,14 @@ internal sealed class LearningDetailView : UserControl
             if (session.GroupError is not null && detail is null) groupError.Say(refusal: true);
         }
         reloadButton.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        reloadButton.IsEnabled = !session.GroupLoading;
         if (detail is null)
         {
             title.Text = "";
             confidence.Text = counts.Text = controller.Text = "";
             tags.Children.Clear();
             keys.Clear();
+            back.Visibility = Visibility.Collapsed;
+            ApplyGates(before, beforeElement);
             return;
         }
         RenderHeader(detail);
@@ -235,7 +346,112 @@ internal sealed class LearningDetailView : UserControl
         RenderRuns(detail);
         RenderParameters(detail);
         RenderWorkloads(detail);
+        RenderCorrections(detail);
         RenderHistory(detail);
+        ApplyGates(before, beforeElement);
+    }
+
+    // The fields show what the session set (a group read, a change, a unit) and never what is being typed: they are copied only when the session says it set them.
+    private void RenderCorrections(LearningDetail detail)
+    {
+        if (session.UngroupedFrom is { } from && from.Id != detail.Profile.Id)
+        {
+            back.Content = Words.Fill(LearningWords.Back, from.Label);
+            AutomationProperties.SetName(back, (string)back.Content);
+            back.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            back.Visibility = Visibility.Collapsed;
+        }
+        var readOnly = session.Changing;
+        nameBox.IsReadOnly = memoryBox.IsReadOnly = cpuBox.IsReadOnly = readOnly;
+        if (session.DraftEvent == syncedDraft) return;
+        syncedDraft = session.DraftEvent;
+        syncingDraft = true;
+        try
+        {
+            nameBox.Text = session.Draft.Label;
+            memoryBox.Text = session.Draft.Memory;
+            cpuBox.Text = session.Draft.Cpu;
+            unitBox.SelectedIndex = (int)session.Draft.Unit;
+        }
+        finally
+        {
+            syncingDraft = false;
+        }
+    }
+
+    // ---- The keyboard and the state of what acts on the group ----
+
+    private object? Held => XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
+
+    private string? FocusKey() => actions.FirstOrDefault(a => ReferenceEquals(a.Value, Held)).Key;
+
+    // A control by what it does: exactly, or after a redraw by the same row's other control (Pin became Unpin).
+    private KeyValuePair<string, Control>? Resolve(string key)
+    {
+        if (actions.TryGetValue(key, out var exact)) return new(key, exact);
+        var at = key.LastIndexOf(':');
+        if (at < 0 || !key.StartsWith("pin:", StringComparison.Ordinal)) return null;
+        var row = actions.Where(a => a.Key.StartsWith(key[..(at + 1)], StringComparison.Ordinal)).Select(a => (KeyValuePair<string, Control>?)a).FirstOrDefault();
+        return row;
+    }
+
+    /// <summary>
+    /// What each control that acts on the group may do, from the session's gates and nowhere else, so it is right whatever order answers arrived in. A control that holds the keyboard
+    /// when it is turned off hands it to Close, and gets it back when it is turned on again, unless the person has moved it meanwhile.
+    /// </summary>
+    internal void ApplyGates() => ApplyGates(FocusKey(), Held);
+
+    private bool Here(object? element)
+    {
+        for (var node = element as DependencyObject; node is not null; node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node))
+        {
+            if (ReferenceEquals(node, this)) return true;
+        }
+        return false;
+    }
+
+    private void ApplyGates(string? before, object? beforeElement)
+    {
+        var gates = session.Gates;
+        foreach (var (key, control) in actions)
+        {
+            control.IsEnabled = key switch
+            {
+                "close" => true,
+                "reload" => gates.CanReload,
+                _ when key.StartsWith("add:", StringComparison.Ordinal) => gates.CanPick,
+                _ => gates.CanChange,
+            };
+        }
+        unitBox.IsEnabled = !session.Changing;
+        var held = Held;
+        // The control that held the keyboard was turned off: it goes to Close meanwhile.
+        if (before is not null && Resolve(before) is { } target && !target.Value.IsEnabled)
+        {
+            parkedKey = target.Key;
+            parkedAt = closeButton;
+            _ = closeButton.Focus(FocusState.Programmatic);
+            return;
+        }
+        // A control that was turned off is on again: it gets the keyboard back, unless the person has moved it meanwhile.
+        if (parkedKey is not null)
+        {
+            if (!ReferenceEquals(held, parkedAt))
+            {
+                (parkedKey, parkedAt) = (null, null);
+            }
+            else if (Resolve(parkedKey) is { } again && again.Value.IsEnabled)
+            {
+                _ = again.Value.Focus(FocusState.Programmatic);
+                (parkedKey, parkedAt) = (null, null);
+            }
+            return;
+        }
+        // Rows were rebuilt under the keyboard: it goes to the same control, or to Close when that is gone (a workload that was split out).
+        if (before is not null && (held is null || !Here(beforeElement))) _ = (Resolve(before)?.Value ?? closeButton).Focus(FocusState.Programmatic);
     }
 
     private void RenderHeader(LearningDetail detail)
@@ -310,12 +526,30 @@ internal sealed class LearningDetailView : UserControl
         var findings = detail.Significance;
         var key = string.Join("\u001f", findings.Select(f => $"{f.Feature}|{f.Significant}|{f.Pinned}|{LearningWords.Finding(f, Culture)}"));
         if (!Changed("parameters", key)) return;
+        Forget("pin:");
         parameterRows.Children.Clear();
         if (findings.Count == 0) parameterRows.Children.Add(Ui.Secondary(LearningWords.NoParameters));
         foreach (var finding in findings) parameterRows.Children.Add(ParameterRow(finding));
     }
 
-    private static StackPanel ParameterRow(LearningSignificance finding)
+    private void Forget(string prefix)
+    {
+        foreach (var key in actions.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList()) actions.Remove(key);
+    }
+
+    // A control that acts on the group, registered by what it does so its state comes from the gates and the keyboard can be found again after a redraw.
+    private Button Act(string key, string label, string name, string help, Func<Task> run, bool destructive = false)
+    {
+        var button = Ui.Named(new Button { Content = label }, name);
+        ToolTipService.SetToolTip(button, help);
+        AutomationProperties.SetHelpText(button, help);
+        if (destructive) Ui.MakeDestructive(button);
+        button.Click += (_, _) => Fault.Run(run);
+        actions[key] = button;
+        return button;
+    }
+
+    private Grid ParameterRow(LearningSignificance finding)
     {
         var word = LearningWords.FindingWord(finding);
         var sentence = LearningWords.Finding(finding, Culture);
@@ -332,7 +566,30 @@ internal sealed class LearningDetailView : UserControl
         text.Children.Add(explanation);
         // One name for the whole row to a screen reader: the parameter, its state and its sentence.
         AutomationProperties.SetName(text, $"{finding.Feature}, {word}. {sentence}");
-        return text;
+        // The Mac's buttons: pin it or ignore it, or let the measured runs decide again.
+        var buttons = Ui.Row(Ui.Space(1));
+        var feature = finding.Feature;
+        switch (finding.Pinned)
+        {
+            case LearningPin.Ignored:
+                buttons.Children.Add(Act($"pin:{feature}:clear", LearningWords.StopIgnoring, $"{LearningWords.StopIgnoring} {feature}", LearningWords.UnpinHelp, () => session.PinAsync(feature, null)));
+                break;
+            case LearningPin.Significant:
+                buttons.Children.Add(Act($"pin:{feature}:clear", LearningWords.Unpin, $"{LearningWords.Unpin} {feature}", LearningWords.UnpinHelp, () => session.PinAsync(feature, null)));
+                break;
+            default:
+                buttons.Children.Add(Act($"pin:{feature}:pin", LearningWords.PinWord, $"{LearningWords.PinWord} {feature}", LearningWords.PinHelp, () => session.PinAsync(feature, LearningPin.Significant)));
+                buttons.Children.Add(Act($"pin:{feature}:ignore", LearningWords.Ignore, $"{LearningWords.Ignore} {feature}", LearningWords.IgnoreHelp, () => session.PinAsync(feature, LearningPin.Ignored)));
+                break;
+        }
+        var row = new Grid { ColumnSpacing = Ui.Space(2) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.Children.Add(text);
+        Grid.SetColumn(buttons, 1);
+        row.Children.Add(buttons);
+        AutomationProperties.SetName(row, $"{finding.Feature}, {word}. {sentence}");
+        return row;
     }
 
     private void RenderWorkloads(LearningDetail detail)
@@ -355,15 +612,18 @@ internal sealed class LearningDetailView : UserControl
             toldMemberError = session.MemberEvent;
             if (session.MemberError is not null) memberError.Say(refusal: true);
         }
-        var key = string.Join("\u001f", detail.Members.Select(m => $"{m.Family}|{m.Label}|{LearningWords.MemberWhere(m)}|{string.Join(",", m.Features)}|{LearningWords.MemberLine(m, Culture)}")) + "\u001e" + string.Join(",", detail.Profile.SignificantFeatures);
+        var key = string.Join("\u001f", detail.Members.Select(m => $"{m.Family}|{m.Label}|{LearningWords.MemberWhere(m)}|{string.Join(",", m.Features)}|{LearningWords.MemberLine(m, Culture)}")) + "\u001e" + string.Join(",", detail.Profile.SignificantFeatures)
+            + "\u001e" + string.Join(",", detail.Members.Select(m => session.Merge.Contains(LearningItem.Workload(m.Family, m.Label, detail.Profile.Id, detail.Revision)) + "/" + session.Merge.MovesWithItsGroup(LearningItem.Workload(m.Family, m.Label, detail.Profile.Id, detail.Revision)))) + detail.Profile.MemberCount;
         noMembers.Visibility = detail.Members.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (!Changed("members", key)) return;
+        Forget("add:");
+        Forget("split:");
         memberRows.Children.Clear();
         var significant = detail.Profile.SignificantFeatures.ToHashSet();
-        foreach (var member in detail.Members) memberRows.Children.Add(MemberRow(member, significant));
+        foreach (var member in detail.Members) memberRows.Children.Add(MemberRow(detail, member, significant));
     }
 
-    private static StackPanel MemberRow(LearningMember member, HashSet<string> significant)
+    private Grid MemberRow(LearningDetail detail, LearningMember member, HashSet<string> significant)
     {
         var text = Ui.Column(Ui.Space(1));
         var name = Ui.Text(member.Label, "BodyTextBlockStyle");
@@ -378,8 +638,30 @@ internal sealed class LearningDetailView : UserControl
             text.Children.Add(features);
         }
         text.Children.Add(Ui.Secondary(LearningWords.MemberLine(member, Culture)));
-        AutomationProperties.SetName(text, string.Join(", ", new[] { member.Label, where }.Concat(member.Features).Append(LearningWords.MemberLine(member, Culture)).Where(part => part.Length > 0)));
-        return text;
+        var item = LearningItem.Workload(member.Family, member.Label, detail.Profile.Id, detail.Revision);
+        var picked = session.Merge.Contains(item);
+        var moves = session.Merge.MovesWithItsGroup(item);
+        var rowName = string.Join(", ", new[] { member.Label, where }.Concat(member.Features).Append(LearningWords.MemberLine(member, Culture)).Append(moves ? LearningWords.MovesWithGroup.Trim().Trim('(', ')') : "").Where(part => part.Length > 0));
+        AutomationProperties.SetName(text, rowName);
+        // The Mac's buttons beside a workload: add it to the merge selection, and split it into its own group (a group of one has nothing to split).
+        var buttons = Ui.Row(Ui.Space(1));
+        var pick = LearningPage.IconButton(picked ? "\uE73E" : "\uE710", $"{(picked ? LearningWords.RemoveFromMerge : LearningWords.AddToMerge)}: {member.Label}");
+        actions[$"add:{member.Family}"] = pick;
+        pick.Click += (_, _) => session.ToggleMerge(LearningItem.Workload(member.Family, member.Label, detail.Profile.Id, detail.Revision));
+        buttons.Children.Add(pick);
+        if (detail.Profile.MemberCount > 1) buttons.Children.Add(Act($"split:{member.Family}", LearningWords.Split, $"{LearningWords.SplitOut}: {member.Label}", LearningWords.SplitOut, () =>
+        {
+            asks.Split(detail, member);
+            return Task.CompletedTask;
+        }));
+        var row = new Grid { ColumnSpacing = Ui.Space(2) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.Children.Add(text);
+        Grid.SetColumn(buttons, 1);
+        row.Children.Add(buttons);
+        AutomationProperties.SetName(row, rowName);
+        return row;
     }
 
     private void RenderHistory(LearningDetail detail)
@@ -435,3 +717,6 @@ internal sealed class LearningDetailView : UserControl
         public TextBlock Trailing { get; }
     }
 }
+
+/// <summary>What the group's buttons ask the page for: the questions that come first (a change that cannot be undone asks), which the page puts over the window.</summary>
+internal sealed record LearningAsks(Action<LearningDetail> Reset, Action<LearningDetail, LearningMember> Split);

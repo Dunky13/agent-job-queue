@@ -15,6 +15,10 @@ namespace AgentQueue.Pages;
 
 internal sealed partial class LearningPage
 {
+    // The question on screen, which the proof answers.
+    private ContentDialog? asking;
+    private static TaskCompletionSource? answered;
+
     /// <summary>What the page shows, for the report: the rows, the state, the group, and whether the group is the page.</summary>
     internal Dictionary<string, string> Shown() => new()
     {
@@ -31,14 +35,14 @@ internal sealed partial class LearningPage
     // Waits until nothing is being read and nothing waits for a read, on the session's own changes: yielding to the dispatcher, never sleeping.
     private async Task IdleAsync()
     {
-        while (session.InFlight)
+        while (session.InFlight || session.Changing)
         {
             var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             void Raised() => changed.TrySetResult();
             session.Changed += Raised;
             try
             {
-                if (!session.InFlight) break;
+                if (!session.InFlight && !session.Changing) break;
                 await Bounded(changed.Task, "the page to finish reading");
             }
             finally
@@ -323,6 +327,8 @@ internal sealed partial class LearningPage
         // ---- What a screen reader is told ----
         Check("a row's peer reports its place in the set", Said(FrameworkElementAutomationPeer.CreatePeerForElement(rowsHost.Children.OfType<LearningRowView>().First()), p => p.GetPositionInSet().ToString(CultureInfo.InvariantCulture)) == "1");
         Check("the page is back to the recorded groups at the end", Names().SequenceEqual(names));
+
+        await ProveChangesAsync(checks, seen, recorded);
     }
 }
 

@@ -17,15 +17,17 @@ namespace AgentQueue.Pages;
 /// </summary>
 internal sealed class LearningRowView : UserControl
 {
-    private readonly Action<string> open;
+    private readonly LearningRowCommands commands;
+    private readonly Button pick = LearningPage.IconButton("\uE710", LearningWords.AddToMerge);
+    private readonly MenuFlyoutItem menuShow = new() { Text = LearningWords.ShowGroupItem }, menuPick = new() { Text = LearningWords.AddItem }, menuMerge = new() { Text = LearningWords.MergeIntoItem };
     private readonly Border card;
     private readonly TextBlock title = Ui.Text("", "BodyStrongTextBlockStyle"), confidence = new(), line = Ui.Secondary("");
     private readonly FlowPanel tags = new() { Spacing = Ui.Space(1) };
     private string key = "";
 
-    public LearningRowView(Action<string> open)
+    public LearningRowView(LearningRowCommands commands)
     {
-        this.open = open;
+        this.commands = commands;
         Profile = null!;
         // One line, as the Mac's row (lineLimit 1), so a narrow row shortens the name and never hides it.
         title.TextWrapping = TextWrapping.NoWrap;
@@ -43,7 +45,26 @@ internal sealed class LearningRowView : UserControl
         text.Children.Add(first);
         text.Children.Add(tags);
         text.Children.Add(line);
-        Content = card = new Border { Child = text, Padding = new Thickness(Ui.Space(3)), CornerRadius = Ui.Radius("M"), Style = Ui.Style("AqRowCardStyle") };
+        // The Mac's trailing button adds the group to the merge selection; it is the row's one other stop.
+        var grid = new Grid { ColumnSpacing = Ui.Space(2) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.Children.Add(text);
+        pick.VerticalAlignment = VerticalAlignment.Top;
+        pick.Click += (_, _) => commands.Toggle(Profile);
+        Grid.SetColumn(pick, 1);
+        grid.Children.Add(pick);
+        Content = card = new Border { Child = grid, Padding = new Thickness(Ui.Space(3)), CornerRadius = Ui.Radius("M"), Style = Ui.Style("AqRowCardStyle") };
+        // The Mac's context menu (a right click, Shift+F10 or the Menu key): show the group, add it to the selection, merge the selection into it.
+        var menu = new MenuFlyout();
+        menuShow.Click += (_, _) => Activate();
+        menuPick.Click += (_, _) => commands.Toggle(Profile);
+        menuMerge.Click += (_, _) => commands.MergeInto(Profile);
+        menu.Items.Add(menuShow);
+        menu.Items.Add(menuPick);
+        menu.Items.Add(menuMerge);
+        menu.Opening += (_, _) => menuMerge.Visibility = commands.OthersSelected(Profile) ? Visibility.Visible : Visibility.Collapsed;
+        ContextFlyout = menu;
         IsTabStop = true;
         UseSystemFocusVisuals = true;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
@@ -112,7 +133,27 @@ internal sealed class LearningRowView : UserControl
     }
 
     /// <summary>Opens the group: a click on the row, Enter or Space on it, or UI Automation's Invoke.</summary>
-    public void Activate() => open(Profile.Id);
+    public void Activate() => commands.Open(Profile.Id);
+
+    public Button PickButton => pick;
+
+    /// <summary>Whether the group is in the merge selection: the button says what it will do, and what it is for.</summary>
+    public bool IsPicked { get; private set; }
+
+    public void SetPicked(bool picked)
+    {
+        IsPicked = picked;
+        var label = picked ? LearningWords.RemoveFromMerge : LearningWords.AddToMerge;
+        ((FontIcon)pick.Content).Glyph = picked ? "\uE73E" : "\uE710";
+        AutomationProperties.SetName(pick, $"{label}: {Profile.Label}");
+        ToolTipService.SetToolTip(pick, label);
+        menuPick.Text = picked ? LearningWords.RemoveItem : LearningWords.AddItem;
+    }
+
+    /// <summary>Whether a group can be added to or taken out of the selection now, from the session's gates.</summary>
+    public void SetCanPick(bool can) => pick.IsEnabled = menuPick.IsEnabled = can;
+
+    internal IReadOnlyList<MenuFlyoutItem> MenuItems => ((MenuFlyout)ContextFlyout).Items.OfType<MenuFlyoutItem>().ToList();
 
     internal void OnTapped(DependencyObject? source)
     {
@@ -177,3 +218,6 @@ internal sealed class LearningRowPeer(LearningRowView owner) : FrameworkElementA
 
     protected override int GetSizeOfSetCore() => AutomationProperties.GetSizeOfSet(Owner);
 }
+
+/// <summary>What a row asks the page for: to open its group, to add it to or take it out of the merge selection, and to merge the selection into it.</summary>
+internal sealed record LearningRowCommands(Action<string> Open, Action<LearningProfile> Toggle, Action<LearningProfile> MergeInto, Func<LearningProfile, bool> OthersSelected);
