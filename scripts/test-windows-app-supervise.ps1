@@ -266,7 +266,8 @@ function Invoke-SetupScenario([string]$Name, [bool]$Unsound) {
       $answer = (& $installedHeavy setup next --json | Out-String).Trim()
       Assert-That ($answer -eq '{"schemaVersion":1,"action":"none"}') "setup next answers '$answer' once the program is back."
     }
-    Assert-That (-not (Test-Path $crashLog)) "the app wrote a crash log: $(Get-Content -Raw $crashLog)"
+    # The message is built when the assertion is called, so a log that is not there is read only when it is.
+    if (Test-Path $crashLog) { Assert-That $false "the app wrote a crash log: $(Get-Content -Raw $crashLog)" }
   } finally {
     Save-Diagnostics $Name
     if ($app) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
