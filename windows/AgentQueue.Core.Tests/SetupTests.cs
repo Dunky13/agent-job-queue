@@ -184,7 +184,7 @@ public sealed class SetupTests
         private readonly SemaphoreSlim throttle = new(0);
         public Launcher Launcher { get; } = new();
         public ScriptedRunner Runner { get; }
-        public List<TimeSpan> Delays { get; } = [];
+        public System.Collections.Concurrent.ConcurrentQueue<TimeSpan> Delays { get; } = new();
         public HelperSupervisor Supervisor { get; }
 
         public Rig(params (int, string?)[] answers) : this(null, answers) { }
@@ -198,7 +198,7 @@ public sealed class SetupTests
             Supervisor = new HelperSupervisor("C:\\Agent Queue", 7, Launcher, Runner,
                 delay: (span, token) =>
                 {
-                    Delays.Add(span);
+                    Delays.Enqueue(span);
                     return span == HelperSupervisor.SetupPoll ? Task.CompletedTask : throttle.WaitAsync(token);
                 },
                 setup: check.AskAsync, launchGate: launchGate, launchWait: launchWait ?? TimeSpan.FromSeconds(30));
@@ -508,6 +508,16 @@ public sealed class SetupTests
         supervisor.Changed += () => { if (supervisor.Setup is { } now) told.Add(now); };
         await supervisor.StartAsync();
         var page = supervisor.Setup;
+        if (ending is Ending.GateNotFree or Ending.LaunchFailed)
+        {
+            // The helpers' failure, not setup's: the startup line says it and no page is published for it.
+            Assert.Null(page);
+            Assert.Equal(Startup.Failed, supervisor.Startup);
+            Assert.Equal("Agent Queue could not prepare to start its helpers.", supervisor.Message);
+            Assert.Empty(launcher.Launched);
+            await supervisor.StopAsync();
+            return;
+        }
         Assert.NotNull(page);
         Assert.NotEqual(SetupKind.Checking, page!.Kind);
         var expected = ending switch
@@ -568,6 +578,101 @@ public sealed class SetupTests
         Assert.True(Volatile.Read(ref changes) > before, "the result was not published for the person who asked");
         Assert.Equal(1, runner.Asked); // the one question of that attempt answered both
         await supervisor.StopAsync();
+    }
+
+    // The helpers' failure is the helpers', not setup's: as on main, the startup line over a window that still works. A person who asked for the page is told once, in the
+    // helpers' own words, with nothing to download.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFailedLaunchIsTheHelpersFailureNotSetups(bool gateNotFree)
+    {
+        using var rig = new Rig(gateNotFree ? new SemaphoreSlim(0, 1) : null, TimeSpan.FromMilliseconds(1), (0, None));
+        rig.Launcher.Fail = !gateNotFree;
+        var published = new System.Collections.Concurrent.ConcurrentQueue<SetupState>();
+        rig.Supervisor.Changed += () => { if (rig.Supervisor.Setup is { } now) published.Enqueue(now); };
+        await rig.Supervisor.StartAsync();
+        Assert.Equal(Startup.Failed, rig.Supervisor.Startup);
+        Assert.Equal("Agent Queue could not prepare to start its helpers.", rig.Supervisor.Message);
+        Assert.All(published, state => Assert.False(state.ShowsPage(asked: false, visible: false), $"a page nobody asked for: {state.Kind}"));
+        // The next try, at the restart pace, publishes nothing: no flip, nothing told again.
+        var count = published.Count;
+        await Eventually(() => rig.Delays.Any(d => d != HelperSupervisor.SetupPoll), "the wait for the next try");
+        rig.Retry();
+        await Eventually(() => rig.Delays.Count(d => d != HelperSupervisor.SetupPoll) >= 2, "the second wait for the next try");
+        Assert.Equal(count, published.Count);
+        // A person who asked for the page is told, in the helpers' words.
+        await rig.Supervisor.CheckAgainAsync();
+        Assert.Equal(SetupKind.NotStarted, rig.Supervisor.Setup!.Kind);
+        Assert.Equal("Agent Queue could not prepare to start its helpers.", rig.Supervisor.Setup.Message);
+        Assert.DoesNotContain(published, state => state.Kind == SetupKind.Unavailable);
+    }
+
+    // A press of Check again on the page for a build that is missing or differs is shown and answered, though the result is the one already there.
+    [Theory]
+    [InlineData("not a number", SetupKind.Unavailable)]
+    [InlineData("8\n", SetupKind.Mismatch)]
+    public async Task CheckAgainOnTheBuildPageShowsTheQuestionAndTellsTheResult(string build, SetupKind kind)
+    {
+        var runner = new ScriptedRunner((0, None));
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, new Launcher(), new BuildOf(runner, build), delay: (_, token) => Task.Delay(Timeout.Infinite, token),
+            setup: new SetupCheck(runner, "agent-heavy.exe").AskAsync);
+        await supervisor.StartAsync();
+        var first = supervisor.Setup!;
+        Assert.Equal(kind, first.Kind);
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<SetupState>();
+        supervisor.Changed += () => { if (supervisor.Setup is { } now) seen.Enqueue(now); };
+        await supervisor.CheckAgainAsync();
+        // The question, then the result (the startup line changes in between, which says the same state again).
+        var kinds = new List<SetupKind>();
+        foreach (var state in seen)
+        {
+            if (kinds.Count == 0 || kinds[^1] != state.Kind) kinds.Add(state.Kind);
+        }
+        Assert.Equal([SetupKind.Checking, kind], kinds);
+        Assert.Same(first, supervisor.Setup);
+        await supervisor.StopAsync();
+    }
+
+    [Fact]
+    public async Task AProcessThatCannotBeEndedIsACheckThatCouldNotAnswer()
+    {
+        // Check again with the helpers running asks outside an attempt: an error from ending a stuck question must not escape to the window's thread and end the app.
+        var calls = 0;
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, new Launcher(), new ScriptedRunner((0, None)), setup: _ =>
+            Interlocked.Increment(ref calls) == 1 ? Task.FromResult(SetupState.Ready) : throw new System.ComponentModel.Win32Exception("Access is denied"));
+        await supervisor.StartAsync();
+        await supervisor.CheckAgainAsync();
+        Assert.Equal(SetupKind.Unavailable, supervisor.Setup!.Kind);
+        await supervisor.StopAsync();
+    }
+
+    [Fact]
+    public async Task AHelperCrashChangesTheStartupLineAndNothingElse()
+    {
+        using var rig = new Rig((0, None));
+        await rig.Supervisor.StartAsync();
+        var ready = rig.Supervisor.Setup!;
+        var published = new System.Collections.Concurrent.ConcurrentQueue<SetupState>();
+        rig.Supervisor.Changed += () => { if (rig.Supervisor.Setup is { } now && !ReferenceEquals(now, ready)) published.Enqueue(now); };
+        rig.Launcher.Launched[0].Kill(); // supervise ends, as when it crashes
+        await Eventually(() => rig.Supervisor.Message.Contains("Restarting", StringComparison.Ordinal), "the line that says the helpers are restarting");
+        rig.Retry();
+        await Eventually(() => rig.Launcher.Launched.Count == 2, "the second start");
+        Assert.Empty(published); // no page state of its own, now or when the helpers start again
+        Assert.Same(ready, rig.Supervisor.Setup);
+    }
+
+    [Fact]
+    public async Task OnceTheRefusalClearsTheStartupLineSaysWhatIsUnderWay()
+    {
+        using var rig = new Rig((0, Ask), (0, None));
+        await rig.Supervisor.StartAsync();
+        Assert.StartsWith("Setup needs attention", rig.Supervisor.Message, StringComparison.Ordinal);
+        rig.Retry();
+        await rig.Launcher.FirstLaunch.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Eventually(() => rig.Supervisor.Setup!.Kind == SetupKind.Ready, "the all-clear");
+        Assert.Equal((Startup.Starting, "Starting…"), (rig.Supervisor.Startup, rig.Supervisor.Message));
     }
 
     [Fact]
@@ -674,14 +779,16 @@ public sealed class SetupTests
     }
 
     [Fact]
-    public void ARequirementPutDownWithDoneIsBackWhenTheHelpersStop()
+    public void ARequirementPutDownWithDoneStaysDownWhenTheHelpersCrash()
     {
+        // A crash of the helpers is not a setup outcome: it changes the startup line and nothing else, so it does not open a page that was put down, with the old answer.
         var page = new SetupPageState();
         var needs = Needs();
-        Assert.True(page.Update(needs, canDismiss: true));
+        Assert.True(page.Update(needs));
         page.Dismiss(needs);
-        Assert.False(page.Update(needs, canDismiss: true)); // helpers running: nothing is blocked, so it stays down
-        Assert.True(page.Update(needs, canDismiss: false)); // supervise died: it blocks now, and the page says why
+        Assert.False(page.Update(needs));
+        // What brings it back is an attempt that setup refuses for it, which publishes it as blocking.
+        Assert.True(page.Update(needs with { Blocking = true }));
     }
 
     [Theory]

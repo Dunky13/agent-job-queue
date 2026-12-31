@@ -106,7 +106,7 @@ public sealed partial class MainWindow : Window
         if (state is null) return;
         lastSetup = state;
         var arriving = !setupPage.Visible;
-        if (!setupPage.Update(state, canDismiss))
+        if (!setupPage.Update(state))
         {
             HideSetup();
             return;

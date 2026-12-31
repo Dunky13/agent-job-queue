@@ -107,6 +107,7 @@ internal sealed partial class SetupView : UserControl
     /// <summary>FocusPrimary, unless the keyboard is already on the page (where the person put it).</summary>
     public bool FocusPrimaryIfLost()
     {
+        if (XamlRoot is null) return false; // not in a window yet (a sign-in start has none to show)
         for (DependencyObject? at = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject; at is not null; at = VisualTreeHelper.GetParent(at))
         {
             if (ReferenceEquals(at, this)) return true;
@@ -141,6 +142,7 @@ internal sealed partial class SetupView : UserControl
             SetupKind.Stalled => (SetupWords.Stalled, state.Message),
             SetupKind.Unavailable => (SetupWords.Unavailable, state.Message),
             SetupKind.Mismatch => (SetupWords.Mismatch, state.Message),
+            SetupKind.NotStarted => (SetupWords.NotStarted, ""),
             // A requirement with no issues to list (Go gave only its reason) is still said.
             _ => (SetupWords.Review, state.Issues.Count == 0 ? state.Message : ""),
         };

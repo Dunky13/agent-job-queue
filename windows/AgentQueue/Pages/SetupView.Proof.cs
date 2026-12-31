@@ -126,6 +126,11 @@ internal sealed partial class SetupView
         Show(new SetupState(SetupKind.Unavailable, SetupWords.CouldNotCheck("agent-heavy.exe is gone"), []), canDismiss: false);
         var download = Named(SetupWords.DownloadRelease);
         Check("an unavailable check says why and offers Download current release", download is not null && AllText(this).Contains(SetupWords.Unavailable) && AllText(this).Any(t => t.Contains("agent-heavy.exe is gone", StringComparison.Ordinal)));
+        // A build that differs, and the helpers that could not be started, have their own headline and offer no reinstall.
+        Show(new SetupState(SetupKind.Mismatch, "The helpers on disk are build 8 but this app is build 7.", []), canDismiss: false);
+        Check("a build that differs says so, in the update's words, and offers no download", AllText(this).Contains(SetupWords.Mismatch) && Named(SetupWords.DownloadRelease) is null && Named(SetupWords.CheckAgain) is not null);
+        Show(new SetupState(SetupKind.NotStarted, SetupWords.NotStarted, []), canDismiss: false);
+        Check("helpers that could not be started say so and offer no download", AllText(this).Contains(SetupWords.NotStarted) && Named(SetupWords.DownloadRelease) is null);
         Show(attention, canDismiss: false);
         cards = issues.Children.ToArray(); // the cards of the requirement, drawn again after the other state
 

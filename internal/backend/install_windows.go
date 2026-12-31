@@ -135,38 +135,44 @@ func installLocation(home string) (string, error) {
 // installReachedThrough checks the folders that hold a junction on the way to the installer's folder, as they are spelled (the known folder's spelling and the app's own):
 // the walk checks the real chain, so what holds the link to it gets the rule for a folder above the install, that nobody else may be able to replace what is in it. A path
 // with no junction on it has nothing to check here.
-func installReachedThrough(paths ...string) error {
+func installReachedThrough(paths ...string) (writeOnly bool, err error) {
 	for _, path := range paths {
-		volume, parts, err := integrationPathParts(path)
-		if err != nil {
+		volume, parts, partsErr := integrationPathParts(path)
+		if partsErr != nil {
 			continue
 		}
 		current := volume + `\`
 		for _, part := range parts {
 			parent := current
 			current = filepath.Join(current, part)
-			name, err := windows.UTF16PtrFromString(current)
-			if err != nil {
-				return err
+			name, nameErr := windows.UTF16PtrFromString(current)
+			if nameErr != nil {
+				return false, nameErr
 			}
-			attributes, err := windows.GetFileAttributes(name)
-			if err != nil {
+			attributes, attributesErr := windows.GetFileAttributes(name)
+			if attributesErr != nil {
 				break // not there (yet): nothing below it can be a junction
 			}
 			if attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 {
 				continue
 			}
-			holder, identity, err := integrationOpenDirectory(parent, 0, integrationShareAll)
+			// The folder that holds it may itself be reached through another junction (Programs, and Agent Queue inside its target): it is opened as what it really is.
+			holding := parent
+			if real, err := installRealPath(parent); err == nil {
+				holding = real
+			}
+			holder, identity, err := integrationOpenDirectory(holding, 0, integrationShareAll)
 			if err != nil {
-				return fmt.Errorf("Cannot inspect the folder that holds %s: %w", part, err)
+				return false, fmt.Errorf("Cannot inspect the folder that holds %s: %w", part, err)
 			}
 			_ = holder.Close()
 			if err := installDirectorySafe(identity, false, false); err != nil {
-				return fmt.Errorf("Agent Queue is reached through %s, in a folder others can change: %w", part, err)
+				// Write access on it is all the start passes over; an owner who may not own it is not.
+				return identity.directory && identity.trustedOwner, fmt.Errorf("Agent Queue is reached through %s, in a folder others can change: %w", part, err)
 			}
 		}
 	}
-	return nil
+	return false, nil
 }
 
 // installUnder says child is a name inside parent, compared the way the file system does.
@@ -456,8 +462,8 @@ func installPreflightNoting(app string, forStart bool) (installPreflightReport, 
 	report := installReportNoting(app, err, noted)
 	if err == nil {
 		if local, localErr := installLocal(home); localErr == nil {
-			if through := installReachedThrough(app, filepath.Join(local, installApp)); through != nil {
-				if forStart {
+			if writeOnly, through := installReachedThrough(app, filepath.Join(local, installApp)); through != nil {
+				if forStart && writeOnly {
 					notes = append(notes, through.Error())
 				} else {
 					report.add("app-location", "Agent Queue is reached through a folder others can change", through.Error(), app, "download-release")

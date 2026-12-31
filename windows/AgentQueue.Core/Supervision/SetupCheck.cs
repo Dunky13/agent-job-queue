@@ -8,12 +8,13 @@ namespace AgentQueue.Core.Supervision;
 /// Where <c>setup next</c> leaves the app. <see cref="Waiting"/> is Go asking for time (an installer inside, or the previous version's daemon still
 /// exiting) and is waited out quietly; <see cref="Stalled"/> is the wait that ran out; <see cref="Attention"/> is a requirement for the operator;
 /// <see cref="Unavailable"/> is a check that could not answer, which is never read as "nothing to do", and <see cref="Mismatch"/> is a build on disk that is not this app's, which
-/// the page says, so that no way an attempt can end leaves it on the question.
+/// the page says, so that no way an attempt can end leaves it on the question. <see cref="NotStarted"/> is the helpers' own failure (the launch gate was not free, or <c>supervise</c>
+/// could not be launched), which setup did not cause: only a person who asked for the page is shown it, with no way out to offer.
 /// </summary>
-public enum SetupKind { Checking, Ready, Waiting, Stalled, Attention, Unavailable, Mismatch }
+public enum SetupKind { Checking, Ready, Waiting, Stalled, Attention, Unavailable, Mismatch, NotStarted }
 
 /// <summary>A check's outcome: Go's reason (or this app's words for a check that failed), the requirements, and what an operator may do.</summary>
-public sealed record SetupState(SetupKind Kind, string Message, IReadOnlyList<SetupIssue> Issues)
+public sealed record SetupState(SetupKind Kind, string Message, IReadOnlyList<SetupIssue> Issues, bool Blocking = false)
 {
     public static readonly SetupState Checking = new(SetupKind.Checking, SetupWords.Checking, []);
 
@@ -31,11 +32,11 @@ public sealed record SetupState(SetupKind Kind, string Message, IReadOnlyList<Se
     /// start with a sound install, whose states are only those two, shows nothing, and a page that came up by itself leaves by itself once Go says there is nothing to do.
     /// </summary>
     public bool ShowsPage(bool asked, bool visible) =>
-        Kind is SetupKind.Attention or SetupKind.Stalled or SetupKind.Unavailable or SetupKind.Mismatch || (Kind == SetupKind.Checking && (asked || visible)) || (Kind == SetupKind.Ready && asked);
+        Kind is SetupKind.Attention or SetupKind.Stalled or SetupKind.Unavailable or SetupKind.Mismatch || (Kind is SetupKind.Checking or SetupKind.NotStarted && (asked || visible)) || (Kind == SetupKind.Ready && asked);
 
-    /// <summary>Whether this says what <paramref name="other"/> says: the same kind, words and requirements (with their recoveries), however they were asked for.</summary>
+    /// <summary>Whether this says what <paramref name="other"/> says (Blocking: an attempt was refused for it, which a requirement put down with Done is not): the same kind, words and requirements (with their recoveries), however they were asked for.</summary>
     public bool Same(SetupState? other) =>
-        other is not null && Kind == other.Kind && Message == other.Message && Issues.Count == other.Issues.Count
+        other is not null && Kind == other.Kind && Message == other.Message && Blocking == other.Blocking && Issues.Count == other.Issues.Count
         && Issues.Zip(other.Issues).All(pair => pair.First.Id == pair.Second.Id && pair.First.Title == pair.Second.Title && pair.First.Detail == pair.Second.Detail
             && pair.First.Path == pair.Second.Path && pair.First.Actions.Select(a => a.Id).SequenceEqual(pair.Second.Actions.Select(a => a.Id)));
 }

@@ -248,6 +248,21 @@ func TestWindowsInstallFollowsEveryJunctionLayout(t *testing.T) {
 			windowsInstallLink(t, filepath.Join(local, "Programs"), filepath.Join(root, "elsewhere", "Programs"))
 			return filepath.Join(root, "h"), app, filepath.Join(local, "Programs", "Agent Queue")
 		},
+		"Programs and Agent Queue inside it": func(root string) (string, string, string) {
+			app := filepath.Join(root, "elsewhere", "AQ")
+			windowsInstallPrograms(t, app)
+			target := filepath.Join(root, "elsewhere", "Programs")
+			if err := os.MkdirAll(target, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			windowsInstallLink(t, filepath.Join(target, "Agent Queue"), app)
+			local := filepath.Join(root, "h", "AppData", "Local")
+			if err := os.MkdirAll(local, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			windowsInstallLink(t, filepath.Join(local, "Programs"), target)
+			return filepath.Join(root, "h"), app, filepath.Join(local, "Programs", "Agent Queue")
+		},
 		"Agent Queue itself": func(root string) (string, string, string) {
 			app := filepath.Join(root, "elsewhere", "AQ")
 			windowsInstallPrograms(t, app)
@@ -346,16 +361,18 @@ func TestWindowsSetupStartsBehindAFolderOthersMayReplace(t *testing.T) {
 			t.Errorf("%s: setup answers %+v", how, answer)
 		}
 	}
-	// What is wrong with the install folder or its files is refused all the same.
-	windowsInstallAllowOthers(t, app)
-	if answer := windowsSetupAnswer(app, state); answer.Action != setupAsk || len(answer.Issues) != 3 {
-		t.Errorf("an install folder others may write: setup answers %+v", answer)
-	}
+	// What is wrong with the install folder or its files is refused all the same, and for its own reason: first a program others may write, under the folder that is passed
+	// over, which is that program alone; then the install folder itself.
 	if err := wintest.SetMode(filepath.Join(app, "agent-heavy.exe"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if answer := windowsSetupAnswer(app, state); answer.Action != setupAsk {
+	answer := windowsSetupAnswer(app, state)
+	if answer.Action != setupAsk || len(answer.Issues) != 1 || !strings.HasPrefix(answer.Issues[0].Detail, "agent-heavy.exe:") {
 		t.Errorf("a program others may write: setup answers %+v", answer)
+	}
+	windowsInstallAllowOthers(t, app)
+	if answer := windowsSetupAnswer(app, state); answer.Action != setupAsk || len(answer.Issues) != 3 {
+		t.Errorf("an install folder others may write: setup answers %+v", answer)
 	}
 }
 
