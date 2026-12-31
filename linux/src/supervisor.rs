@@ -728,7 +728,6 @@ impl Manager {
     fn attempt(&mut self) {
         self.due = None;
         self.recheck = None;
-        self.last_start = Some(Instant::now());
         let (outcome, again) = ask(&self.settings, &self.quitting);
         // The check can take seconds, and Quit can arrive meanwhile: nothing launches after it.
         if self.quitting.load(Ordering::SeqCst) {
@@ -747,19 +746,23 @@ impl Manager {
                     self.schedule();
                 }
             }
-            // Cleared: the outcome of the attempt is whether the helpers start.
-            Outcome::Clear => match self.launch() {
-                Ok(()) => {
-                    self.settle(Outcome::Clear);
+            // Cleared: the outcome of the attempt is whether the helpers start. The throttle runs from the start, not from the checks
+            // before it, which a loaded host can make slow.
+            Outcome::Clear => {
+                self.last_start = Some(Instant::now());
+                match self.launch() {
+                    Ok(()) => {
+                        self.settle(Outcome::Clear);
+                    }
+                    Err(error) => {
+                        self.settle(Outcome::Needs(Report::unavailable(
+                            could_not_start(&error),
+                            Reinstall::No,
+                        )));
+                        self.schedule();
+                    }
                 }
-                Err(error) => {
-                    self.settle(Outcome::Needs(Report::unavailable(
-                        could_not_start(&error),
-                        Reinstall::No,
-                    )));
-                    self.schedule();
-                }
-            },
+            }
         }
         self.publish();
     }
