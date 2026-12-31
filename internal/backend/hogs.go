@@ -142,7 +142,9 @@ type hogPlatform struct {
 	categories []hogCategory
 	programs   map[string][]hogProgram
 	extra      map[string][]string
-	foldCase   bool
+	// suggestions replace a category's wording where the macOS table names a tool this platform lacks.
+	suggestions map[string]string
+	foldCase    bool
 }
 
 // hogPlatformFor is the matching of a platform: Linux has its own table, Windows the Mac's table with its image paths added
@@ -152,13 +154,14 @@ func hogPlatformFor(goos string) hogPlatform {
 	case "linux":
 		return hogPlatform{categories: linuxHogCategories, programs: map[string][]hogProgram{"browsers": linuxBrowsers, "ides": linuxEditors}}
 	case "windows":
-		return hogPlatform{extra: windowsHogPatterns, foldCase: true}
+		// The Mac's simulator patterns still match an Android emulator's path, folded to any case, so it needs adb-only words.
+		return hogPlatform{extra: windowsHogPatterns, suggestions: map[string]string{"simulators": "Shut down unused emulators (adb emu kill)."}, foldCase: true}
 	}
 	return hogPlatform{}
 }
 
 // windowsHogPatterns add to the categories' patterns on Windows, where readApps gives Command as the image path with
-// forward slashes and without ".exe", and a match ignores case. Simulators has none: its suggestion names Apple tools.
+// forward slashes and without ".exe", and a match ignores case. Simulators has none: the Mac's patterns already match an emulator, and `suggestions` words it without Apple tools.
 // Windows names some processes by file name alone (vmmem, an image the process cannot read), hence the bare patterns.
 var windowsHogPatterns = map[string][]string{
 	"containers": {"*/Docker/*", "*/com.docker.*", "*vmmem*", "*/vmwp", "*/VirtualBoxVM", "*/vmware-vmx"},
@@ -441,6 +444,9 @@ func groupHogs(processes []census.AppProcess, agentPatterns []string, queueGroup
 		for _, category := range categories {
 			if category.id == id.category {
 				group.Suggestion = category.suggestion
+				if own, ok := probe.platform.suggestions[id.category]; ok {
+					group.Suggestion = own
+				}
 			}
 		}
 		if count := sessionCounts[id]; count > 0 {
