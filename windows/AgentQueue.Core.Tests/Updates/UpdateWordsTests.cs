@@ -50,7 +50,7 @@ public sealed class UpdateWordsTests
         {
             Assert.DoesNotContain("macOS", field, StringComparison.Ordinal);
             Assert.DoesNotContain("package manager", field, StringComparison.Ordinal);
-            Assert.DoesNotContain("—", field, StringComparison.Ordinal);
+            Assert.DoesNotContain("\u2014", field, StringComparison.Ordinal);
         }
     }
 
