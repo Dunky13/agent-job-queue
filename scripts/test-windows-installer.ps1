@@ -7,7 +7,8 @@
     standard user    install, update and uninstall in a process without administrator rights (internal/wintest)
     running job      an update over a running `agent-heavy run` leaves it running and the new file at the same path;
                      the real app removes the renamed images at its next launch; uninstall leaves none
-    scanner          a program holding an executable without FILE_SHARE_DELETE aborts the install, names restored
+    scanner          a program holding an executable without FILE_SHARE_DELETE for good aborts the install, names restored;
+                     one that lets go after the installer met it is waited out and the update succeeds
     aborted update   a failure after the renames leaves a working agent-heavy.exe
     waits            an update waits for the app's process id, and gives up without changes when it does not exit
     killed installer an install after one that died between its renames and its copy restores the helpers first
@@ -303,11 +304,32 @@ try {
   foreach ($name in 'agent-heavy.exe', 'agent-remote.exe') { Assert-That (Test-Path (Join-Path $installDir $name)) "$name is missing after the aborted install." }
   Assert-That ((Old-Images $installDir).Count -eq 0) "The aborted install left renamed images: $((Old-Images $installDir).Name -join ', ')"
   Assert-That ((Build-Of $installDir) -eq '1') 'The aborted install changed agent-heavy.exe.'
+  # The installer retried before it gave up, and said which error it met (32 is ERROR_SHARING_VIOLATION, 5 ERROR_ACCESS_DENIED).
+  $scanLog = Get-Content -Raw (Join-Path $logs 'scan-2.log')
+  Assert-That ($scanLog -match 'agent-remote\.exe was refused with error (32|5); retrying') 'The installer did not retry a rename a scanner refused.'
+  Assert-That ($scanLog -match 'agent-remote\.exe was still refused with error (32|5) after 40 retries') 'The installer did not say it gave up after its retries.'
 } finally {
   $scanner.Dispose()
 }
-Assert-That ((Invoke-Setup $installers[2] @() (Join-Path $logs 'scan-3.log')) -eq 0) 'The install after the scanner let go failed.'
+# A scanner that lets go: the installer starts while it holds agent-remote.exe, and the holder is released only once the
+# installer's log shows its rename was refused, so the retry is what makes this update succeed (no guessed delay).
+$scanner = [System.IO.File]::Open((Join-Path $installDir 'agent-remote.exe'), 'Open', 'Read', 'Read')
+$transientLog = Join-Path $logs 'scan-3.log'
+$setup = $null
+try {
+  $setup = Start-Process -FilePath $installers[2] -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NoLaunch', "/LOG=$transientLog") -PassThru -WindowStyle Hidden -WorkingDirectory $Output
+  Wait-Until {
+    Assert-That (-not $setup.HasExited) "The installer ended with $($setup.ExitCode) before it met the scanner."
+    try { (Get-Content -Raw $transientLog -ErrorAction Stop) -match 'agent-remote\.exe was refused with error (32|5); retrying' } catch { $false }
+  } 120 'the installer to meet the scanner'
+} finally {
+  $scanner.Dispose()
+  if ($setup -and -not $setup.WaitForExit(120 * 1000)) { Stop-Process -Id $setup.Id -Force }
+}
+Show-Log $transientLog
+Assert-That ($setup.ExitCode -eq 0) "The install failed with $($setup.ExitCode) although the scanner let go within the retry window."
 Assert-That ((Build-Of $installDir) -eq '2') 'The retried install did not update.'
+Assert-That ((Get-Content -Raw $transientLog) -match 'Renamed .*agent-remote\.exe to ') 'The log does not show agent-remote.exe renamed after the retry.'
 # A value of our name that starts something outside this installation is somebody else's: uninstall leaves it alone.
 $elsewhere = '"C:\aq-elsewhere\AgentQueue.exe" --background'
 try {
@@ -317,7 +339,7 @@ try {
 } finally {
   Restore-RunValues
 }
-Write-Host 'A scanner aborted the install and every original name was restored.'
+Write-Host 'A scanner that stayed aborted the install and every original name was restored; one that let go was waited out.'
 
 # --- 4. An update that fails after the renames leaves a working agent-heavy.exe. ----------------------------------------
 Write-Host '=== aborted update'
