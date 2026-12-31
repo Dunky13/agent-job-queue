@@ -560,20 +560,35 @@ Uninstall $installDir (Join-Path $logs 'refuse-uninstall.log')
 Write-Host 'An app that did not quit stopped the uninstall and the update with nothing changed.'
 
 # 8d. A running job still uses the helper programs: the app quits, the job goes on, and the uninstall stops with nothing removed.
+# The job has a queue of its own, so what the earlier cases left in the shared one cannot decide whether it starts.
 Assert-That ((Invoke-Setup $installers[3] @() (Join-Path $logs 'job-uninstall-1.log')) -eq 0) 'The install of the real app failed.'
-$jobDaemon = Start-Process -FilePath $heavy -ArgumentList 'daemon' -PassThru -WindowStyle Hidden
-Wait-Until { & $heavy status --json 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 60 'the daemon to answer'
-$jobClient = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden
-Wait-Until { $status = & $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue; $status -and @($status.jobs | Where-Object { $_.list -eq 'running' -and $_.kind -eq 'command' }).Count -ge 1 } 90 'the queue job to start'
-$log = Join-Path $logs 'job-uninstall-2.log'
-$code = Invoke-Setup (Join-Path $installDir 'unins000.exe') @('/WaitSeconds=3') $log -Silent
-Show-Log $log
-Assert-That ($code -ne 0) 'The uninstall exited with 0 although a queue job still uses the helper programs.'
-Assert-Installed $true 'After an uninstall a running job did not allow'
-Assert-That ((Get-Content -Raw $log) -match 'agent-heavy\.exe is in use') 'The log does not name the program that is in use.'
-Assert-That (-not $jobClient.HasExited) 'The refused uninstall ended the job.'
-foreach ($process in @(Get-Process ping -ErrorAction SilentlyContinue) + @($jobClient, $jobDaemon)) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
-Wait-Until { -not (Installed-Processes | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $_ }) } 60 'the job and the helpers to end'
+$sharedQueue = @{ State = $env:AGENT_HEAVY_STATE; Config = $env:AGENT_HEAVY_CONFIG; Slot = $env:AGENT_HEAVY_LEGACY_SLOT }
+$jobQueue = Join-Path $state 'job-uninstall'
+$env:AGENT_HEAVY_STATE = Join-Path $jobQueue 'queue'
+$env:AGENT_HEAVY_CONFIG = Join-Path $jobQueue 'config.yml'
+$env:AGENT_HEAVY_LEGACY_SLOT = Join-Path $jobQueue 'slot'
+try {
+  $jobDaemon = Start-Process -FilePath $heavy -ArgumentList 'daemon' -PassThru -WindowStyle Hidden
+  Wait-Until { & $heavy status --json 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 60 'the daemon to answer'
+  $jobClient = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden
+  try {
+    Wait-Until { $status = & $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue; $status -and @($status.jobs | Where-Object { $_.list -eq 'running' -and $_.kind -eq 'command' }).Count -ge 1 } 90 'the queue job to start'
+  } catch {
+    Write-Host '--- the queue when the job did not start'; & $heavy status --json
+    throw
+  }
+  $log = Join-Path $logs 'job-uninstall-2.log'
+  $code = Invoke-Setup (Join-Path $installDir 'unins000.exe') @('/WaitSeconds=3') $log -Silent
+  Show-Log $log
+  Assert-That ($code -ne 0) 'The uninstall exited with 0 although a queue job still uses the helper programs.'
+  Assert-Installed $true 'After an uninstall a running job did not allow'
+  Assert-That ((Get-Content -Raw $log) -match 'agent-heavy\.exe is in use') 'The log does not name the program that is in use.'
+  Assert-That (-not $jobClient.HasExited) 'The refused uninstall ended the job.'
+} finally {
+  foreach ($process in @(Get-Process ping -ErrorAction SilentlyContinue) + @($jobClient, $jobDaemon)) { if ($process) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue } }
+  Wait-Until { -not (Installed-Processes | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $_ }) } 60 'the job and the helpers to end'
+  $env:AGENT_HEAVY_STATE = $sharedQueue.State; $env:AGENT_HEAVY_CONFIG = $sharedQueue.Config; $env:AGENT_HEAVY_LEGACY_SLOT = $sharedQueue.Slot
+}
 Uninstall $installDir (Join-Path $logs 'job-uninstall-3.log')
 Write-Host 'A running job stopped the uninstall with nothing removed, and it went through once the job ended.'
 
