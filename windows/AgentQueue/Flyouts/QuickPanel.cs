@@ -61,7 +61,7 @@ internal sealed partial class QuickPanel
                 {
                     Open(by);
                 }
-                catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException or System.ComponentModel.Win32Exception or ArgumentException)
                 {
                     // The panel is a convenience over the window: when it cannot be built the click still reaches the window.
                     _ = state.Close(PanelClosed.Action);

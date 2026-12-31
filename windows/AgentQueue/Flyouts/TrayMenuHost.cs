@@ -51,18 +51,44 @@ internal sealed partial class TrayMenuHost
             appWindow.Show();
             window.Activate();
             _ = NativeMethods.SetForegroundWindow(handle);
-            flyout!.ShowAt(anchor, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedLeft, ShowMode = FlyoutShowMode.Standard });
-#if TEST_HOOKS
-            Opens++;
-            PanelJournal.Write("menu opened");
-#endif
+            // ShowAt needs its target in the live tree, which a window shown a moment ago has only once the target has loaded.
+            var target = anchor!;
+            if (target.IsLoaded)
+            {
+                OpenMenu(x, y);
+            }
+            else
+            {
+                RoutedEventHandler? loaded = null;
+                loaded = (_, _) =>
+                {
+                    target.Loaded -= loaded;
+                    OpenMenu(x, y);
+                };
+                target.Loaded += loaded;
+            }
             return true;
         }
-        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException or System.ComponentModel.Win32Exception or ArgumentException)
         {
             Fault.Log(error);
             window?.AppWindow.Hide();
             return false;
+        }
+    }
+
+    // Opens the menu, or the native one where the flyout cannot: a right click on the icon always gets a menu.
+    private void OpenMenu(int x, int y)
+    {
+        try
+        {
+            flyout!.ShowAt(anchor, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedLeft, ShowMode = FlyoutShowMode.Standard });
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException or ArgumentException)
+        {
+            Fault.Log(error);
+            window?.AppWindow.Hide();
+            tray.ShowNativeMenu(x, y);
         }
     }
 

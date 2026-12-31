@@ -1256,6 +1256,15 @@ Invoke-DoneKeyCase
 # the process; the bounded polls only read what UI Automation says once the app has said it is there.
 function Get-FlyoutWindow($Ui, [string]$Title) { return @($Ui.windows | Where-Object { $_.window -eq $Title }) | Select-Object -First 1 }
 
+# When the app died under a case, what Windows recorded about it (the fault module and code), so a crash names itself in the log.
+function Write-CrashEvents {
+  try {
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error', '.NET Runtime'; StartTime = (Get-Date).AddMinutes(-10) } -MaxEvents 3 -ErrorAction Stop | ForEach-Object { Write-Host ($_.Message -replace '\s+', ' ') }
+  } catch { Write-Host "no crash event: $($_.Exception.Message)" }
+  $log = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'AgentQueue/app/crash.log'
+  if (Test-Path $log) { Get-Content -Tail 20 $log | ForEach-Object { Write-Host $_ } }
+}
+
 function Wait-Focus([int]$ProcessId, [string]$Name, [string]$What) {
   Wait-Until { (Read-Uia $ProcessId 'Flyout').focused.name -eq $Name } 20 "$What (the keyboard never reached '$Name')"
 }
@@ -1306,6 +1315,7 @@ function Invoke-PanelKeysCase {
     if ($null -ne $after -and -not [bool]$after.offscreen) { throw "${name}: the panel is still on screen after Escape." }
     Write-Host 'The panel took the keyboard, arrows and Tab moved through it, and Escape closed it and gave the keyboard back.'
   } catch {
+    Write-CrashEvents
     Save-Screen $name
     throw
   } finally {
@@ -1354,6 +1364,7 @@ function Invoke-MenuKeysCase([string]$How) {
       Write-Host 'The first click on Settings… chose it.'
     }
   } catch {
+    Write-CrashEvents
     Save-Screen $name
     throw
   } finally {
