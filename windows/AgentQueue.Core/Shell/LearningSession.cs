@@ -176,42 +176,37 @@ public sealed class LearningSession(ILearningBackend backend)
         return listTask;
     }
 
+    // The read is over before what the page shows is told, so the state the page draws from (what is in flight) is never the state from before the answer.
     private async Task ListLoopAsync(ListRequest first)
     {
         var request = first;
-        try
+        while (true)
         {
-            while (true)
+            Loading = true;
+            ListError = null;
+            Reads++;
+            Raise();
+            LearningCatalog? answer = null;
+            string? failure = null;
+            try
             {
-                Loading = true;
-                ListError = null;
-                Reads++;
-                Raise();
-                LearningCatalog? answer = null;
-                string? failure = null;
-                try
-                {
-                    answer = await backend.CatalogAsync(request.Offset, request.Query, request.Filter, CancellationToken.None);
-                }
-                catch (Exception error) when (error is ClientException or ContractException or IOException or UnauthorizedAccessException)
-                {
-                    failure = error.Message;
-                }
-                Loading = false;
-                if (queued is { } newer)
-                {
-                    // An answer that is not for the newest request is dropped; the newest is read next.
-                    queued = null;
-                    request = newer;
-                    continue;
-                }
-                Arrived(request, answer, failure);
-                return;
+                answer = await backend.CatalogAsync(request.Offset, request.Query, request.Filter, CancellationToken.None);
             }
-        }
-        finally
-        {
+            catch (Exception error) when (error is ClientException or ContractException or IOException or UnauthorizedAccessException)
+            {
+                failure = error.Message;
+            }
+            Loading = false;
+            if (queued is { } newer)
+            {
+                // An answer that is not for the newest request is dropped; the newest is read next.
+                queued = null;
+                request = newer;
+                continue;
+            }
             listRunning = false;
+            Arrived(request, answer, failure);
+            return;
         }
     }
 
@@ -301,34 +296,28 @@ public sealed class LearningSession(ILearningBackend backend)
     private async Task GroupLoopAsync(GroupRequest first)
     {
         var request = first;
-        try
+        while (true)
         {
-            while (true)
+            Raise();
+            LearningDetail? answer = null;
+            string? failure = null;
+            try
             {
-                Raise();
-                LearningDetail? answer = null;
-                string? failure = null;
-                try
-                {
-                    answer = await backend.DetailAsync(request.Id, null, CancellationToken.None);
-                }
-                catch (Exception error) when (error is ClientException or ContractException or IOException or UnauthorizedAccessException)
-                {
-                    failure = error.Message;
-                }
-                if (queuedGroup is { } newer)
-                {
-                    queuedGroup = null;
-                    request = newer;
-                    continue;
-                }
-                GroupArrived(request, answer, failure);
-                return;
+                answer = await backend.DetailAsync(request.Id, null, CancellationToken.None);
             }
-        }
-        finally
-        {
+            catch (Exception error) when (error is ClientException or ContractException or IOException or UnauthorizedAccessException)
+            {
+                failure = error.Message;
+            }
+            if (queuedGroup is { } newer)
+            {
+                queuedGroup = null;
+                request = newer;
+                continue;
+            }
             groupRunning = false;
+            GroupArrived(request, answer, failure);
+            return;
         }
     }
 

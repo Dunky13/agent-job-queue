@@ -468,6 +468,34 @@ public sealed class LearningSessionTests
         Assert.False(session.GroupLoading);
     }
 
+    // What the page draws from must be final when an answer is told: a button whose state follows what is in flight is never left in the state from before the answer.
+    [Fact]
+    public async Task WhatIsInFlightIsOverWhenAnAnswerIsToldToThePage()
+    {
+        var (session, stand) = Start();
+        session.SetNarrow(true);
+        var told = new List<(bool InFlight, bool Loading)>();
+        session.Changed += () => told.Add((session.InFlight, session.Loading));
+        var first = session.ArrivedAsync();
+        Assert.True(told[^1].InFlight);
+        stand.Answer(0, Page(0, 3, 3));
+        await first;
+        Assert.Equal((false, false), told[^1]);
+        var open = session.OpenAsync(Id(1));
+        Assert.True(told[^1].InFlight);
+        stand.Answer(0, Group(1));
+        await open;
+        Assert.False(told[^1].InFlight);
+        var failing = session.RefreshAsync();
+        stand.Fail(1, "no answer");
+        await failing;
+        Assert.False(told[^1].InFlight);
+        var group = session.ReloadGroupAsync();
+        stand.FailGroup(1, "no answer");
+        await group;
+        Assert.False(told[^1].InFlight);
+    }
+
     // ---- A group's workloads ----
 
     [Fact]
