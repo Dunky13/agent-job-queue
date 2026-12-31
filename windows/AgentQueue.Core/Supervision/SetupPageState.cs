@@ -34,11 +34,14 @@ public sealed class SetupPageState
         Visible = false;
     }
 
-    /// <summary>Takes a state and says whether the page is up for it.</summary>
-    public bool Update(SetupState state)
+    /// <summary>
+    /// Takes a state and says whether the page is up for it. canDismiss is whether the helpers are running: a requirement put down with Done blocks nothing then, and
+    /// once they stop it does, so it is no longer put down.
+    /// </summary>
+    public bool Update(SetupState state, bool canDismiss = true)
     {
         // A question being asked is a new beginning: what was put down is no longer the answer.
-        if (state.Kind == SetupKind.Checking) dismissed = null;
+        if (state.Kind == SetupKind.Checking || !canDismiss) dismissed = null;
         if (ReferenceEquals(state, dismissed))
         {
             Visible = false;

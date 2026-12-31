@@ -96,27 +96,76 @@ func installResolve(path string) string {
 	return path
 }
 
+// installLocal is the local application data folder as it is spelled: the known folder, never an environment variable (a test binary names a profile with
+// AGENT_HEAVY_TEST_HOME; testing.Testing is false in every release binary).
+func installLocal(home string) (string, error) {
+	if home == "" {
+		return "", installProfileError{errors.New("Your profile folder cannot be found, so the installation cannot be verified")}
+	}
+	if testing.Testing() && os.Getenv("AGENT_HEAVY_TEST_HOME") != "" {
+		return filepath.Join(home, "AppData", "Local"), nil
+	}
+	local, err := winsec.LocalAppData()
+	if err != nil {
+		return "", installProfileError{fmt.Errorf("Your local application data folder cannot be read, so the installation cannot be verified: %w", err)}
+	}
+	return local, nil
+}
+
 // installLocation is the one directory the installer's default places the app in. The local application data folder is
 // the known folder, never an environment variable. It is resolved once to the folder it really is, so a profile or a Local AppData folder that
 // was moved (to another drive, behind a junction) is the same installation Inno installs into, and the walk checks that real chain: it need not lie
 // inside the profile, which anchors the walk where the install is under it and otherwise the first folder the user owns. A test binary names a profile
 // with AGENT_HEAVY_TEST_HOME; testing.Testing is false in every release binary.
 func installLocation(home string) (string, error) {
-	if home == "" {
-		return "", installProfileError{errors.New("Your profile folder cannot be found, so the installation cannot be verified")}
-	}
-	local := filepath.Join(home, "AppData", "Local")
-	if !testing.Testing() || os.Getenv("AGENT_HEAVY_TEST_HOME") == "" {
-		var err error
-		if local, err = winsec.LocalAppData(); err != nil {
-			return "", installProfileError{fmt.Errorf("Your local application data folder cannot be read, so the installation cannot be verified: %w", err)}
-		}
+	local, err := installLocal(home)
+	if err != nil {
+		return "", err
 	}
 	real, err := installRealPath(local)
 	if err != nil {
 		return "", installProfileError{fmt.Errorf("Your local application data folder cannot be read, so the installation cannot be verified: %w", err)}
 	}
-	return filepath.Join(real, installApp), nil
+	// The installer's folder as it really is, when it is there: a junction at Programs or at Agent Queue itself leads to where the programs are, and the running image's
+	// folder is that one. A folder that is not there yet is the folder it would have.
+	return installResolve(filepath.Join(real, installApp)), nil
+}
+
+// installReachedThrough checks the folders that hold a junction on the way to the installer's folder, as they are spelled (the known folder's spelling and the app's own):
+// the walk checks the real chain, so what holds the link to it gets the rule for a folder above the install, that nobody else may be able to replace what is in it. A path
+// with no junction on it has nothing to check here.
+func installReachedThrough(paths ...string) error {
+	for _, path := range paths {
+		volume, parts, err := integrationPathParts(path)
+		if err != nil {
+			continue
+		}
+		current := volume + `\`
+		for _, part := range parts {
+			parent := current
+			current = filepath.Join(current, part)
+			name, err := windows.UTF16PtrFromString(current)
+			if err != nil {
+				return err
+			}
+			attributes, err := windows.GetFileAttributes(name)
+			if err != nil {
+				break // not there (yet): nothing below it can be a junction
+			}
+			if attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+				continue
+			}
+			holder, identity, err := integrationOpenDirectory(parent, 0, integrationShareAll)
+			if err != nil {
+				return fmt.Errorf("Cannot inspect the folder that holds %s: %w", part, err)
+			}
+			_ = holder.Close()
+			if err := installDirectorySafe(identity, false, false); err != nil {
+				return fmt.Errorf("Agent Queue is reached through %s, in a folder others can change: %w", part, err)
+			}
+		}
+	}
+	return nil
 }
 
 // installUnder says child is a name inside parent, compared the way the file system does.
@@ -221,19 +270,25 @@ func installWalk(root, filename string) (*integrationDirectory, error) {
 	if err != nil {
 		return nil, err
 	}
-	probe, homeIdentity, err := integrationOpenDirectory(home, 0, integrationShareAll)
-	if err != nil {
-		return nil, fmt.Errorf("Cannot inspect the home directory: %w", err)
+	// A profile folder that is a junction is the profile all the same: it is resolved to where it is, and the install folder is compared with that. A home that cannot be
+	// opened anchors nothing, and the first folder the user owns does (as for an install outside the profile).
+	if real, err := installRealPath(home); err == nil {
+		home = real
 	}
-	_ = probe.Close()
+	var homeIdentity integrationIdentity
+	haveHome := false
+	if probe, identity, err := integrationOpenDirectory(home, 0, integrationShareAll); err == nil {
+		_ = probe.Close()
+		homeIdentity, haveHome = identity, true
+	}
 	directory := &integrationDirectory{path: filepath.Dir(filename)}
 	fail := func(err error) (*integrationDirectory, error) {
 		_ = directory.Close()
 		return nil, installOpenFailure(err)
 	}
-	underHome, anchored := installUnder(home, directory.path), false
+	underHome, anchored := haveHome && installUnder(home, directory.path), false
 	check := func(identity integrationIdentity, inside bool) error {
-		anchored = anchored || (identity.volume == homeIdentity.volume && identity.id == homeIdentity.id) || (!underHome && identity.owned)
+		anchored = anchored || (haveHome && identity.volume == homeIdentity.volume && identity.id == homeIdentity.id) || (!underHome && identity.owned)
 		return installDirectorySafe(identity, anchored, inside)
 	}
 	top, identity, err := integrationOpenDirectory(volume+`\`, windows.FILE_LIST_DIRECTORY, integrationShareWrite)
@@ -366,7 +421,15 @@ func installPreflight(app string) installPreflightReport {
 	} else {
 		err = installValidateAppPath(home, app)
 	}
-	return installReport(app, err)
+	report := installReport(app, err)
+	if err == nil {
+		if local, localErr := installLocal(home); localErr == nil {
+			if through := installReachedThrough(app, filepath.Join(local, installApp)); through != nil {
+				report.add("app-location", "Agent Queue is reached through a folder others can change", through.Error(), app, "download-release")
+			}
+		}
+	}
+	return report
 }
 
 // installReport is the report for app, given what the location check said.

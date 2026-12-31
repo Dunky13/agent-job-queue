@@ -36,7 +36,7 @@ func TestWindowsSetupNextDecides(t *testing.T) {
 		{"a sound installation with nothing running", windowsSetupFacts{report: empty}, `{"schemaVersion":1,"action":"none"}`},
 		{"an owned holder is not listed, so it is a sound installation", windowsSetupFacts{report: empty, locks: nil}, `{"schemaVersion":1,"action":"none"}`},
 		{"an installer inside", windowsSetupFacts{installer: true, report: issue}, `{"schemaVersion":1,"action":"wait","reason":"The Agent Queue installer is still running…"}`},
-		{"a holder still exiting", windowsSetupFacts{report: empty, locks: []setupLock{{name: "queue-daemon.lock", exiting: true}}}, `{"schemaVersion":1,"action":"wait","reason":"The previous version of Agent Queue is still exiting…"}`},
+		{"a holder still exiting", windowsSetupFacts{report: empty, locks: []setupLock{{name: "queue-daemon.lock", exiting: true, who: "agent-heavy.exe (process 7)"}}}, `{"schemaVersion":1,"action":"wait","reason":"A queue process of the previous start is still exiting: agent-heavy.exe (process 7). If it does not end by itself, quit it in Task Manager."}`},
 		{"an issue with the installation", windowsSetupFacts{report: issue}, `{"schemaVersion":1,"action":"ask","reason":"Agent Queue has a file that cannot be verified","issues":[{"id":"app-file","title":"Agent Queue has a file that cannot be verified","detail":"agent-heavy.exe: gone","actions":[{"id":"download-release","title":"Download current release","destructive":false}]}]}`},
 		{"an issue and an exiting holder", windowsSetupFacts{report: issue, locks: []setupLock{{name: "queue-daemon.lock", exiting: true}}}, `{"schemaVersion":1,"action":"ask","reason":"Agent Queue has a file that cannot be verified","issues":[{"id":"app-file","title":"Agent Queue has a file that cannot be verified","detail":"agent-heavy.exe: gone","actions":[{"id":"download-release","title":"Download current release","destructive":false}]}]}`},
 		{"a holder that is refused", windowsSetupFacts{report: empty, locks: []setupLock{{name: "queue-daemon.lock", refusal: errors.New("An unowned queue process holds queue-daemon.lock; setup refused: holder 7 runs C:\\x.exe")}}},
@@ -188,6 +188,11 @@ func TestWindowsSetupLockBusy(t *testing.T) {
 }
 
 // The tests run on a machine that may have a queue of its own: no daemon answers unless a test says so.
+func windowsSetupHolderCommand(t *testing.T, command string) {
+	t.Helper()
+	windowsInstallHook(t, &readProcessArguments, func(int) ([]string, error) { return []string{"agent-heavy.exe", command}, nil })
+}
+
 func windowsSetupNoDaemon(t *testing.T) {
 	t.Helper()
 	windowsInstallHook(t, &daemonServes, func() bool { return false })
@@ -208,6 +213,9 @@ func TestWindowsSetupLocksFollowTheHolder(t *testing.T) {
 		locks := windowsSetupLocks(directory, state)
 		if len(locks) != 1 || locks[0].refusal != nil || !locks[0].exiting || locks[0].name != "queue-daemon.lock" {
 			t.Fatalf("an orphan under its own name gives %+v", locks)
+		}
+		if !strings.Contains(locks[0].who, fmt.Sprintf("(process %d)", pid)) || !strings.HasPrefix(locks[0].who, "agent-heavy.exe") {
+			t.Fatalf("the exiting holder is named %q, want agent-heavy.exe (process %d)", locks[0].who, pid)
 		}
 		if err := installAppOwnsHolder(directory, "agent-heavy", pid); err == nil {
 			t.Fatal("an orphan is owned")
@@ -275,6 +283,7 @@ func TestWindowsSetupLocksNeedProofForARefusal(t *testing.T) {
 		windowsInstallHook(t, &readProcessExecutable, func(int) (string, error) { return filepath.Join(t.TempDir(), "agent-heavy.exe"), nil })
 		windowsInstallHook(t, &readProcessStart, func(int) (string, error) { return "then", nil })
 		windowsInstallHook(t, &readProcessParent, func(int) (int, error) { return 1, nil })
+		windowsSetupHolderCommand(t, "daemon")
 		if got := locks(); len(got) != 0 || looks != 2 {
 			t.Fatalf("a lock freed on the second look gives %+v after %d looks", got, looks)
 		}
@@ -311,6 +320,7 @@ func TestWindowsSetupLocksNeedProofForARefusal(t *testing.T) {
 		windowsInstallHook(t, &lockBusy, func(string) (bool, error) { return true, nil })
 		windowsInstallHook(t, &lockHolders, func(string) ([]int, error) { return []int{4242}, nil })
 		windowsInstallHook(t, &readProcessExecutable, func(int) (string, error) { return filepath.Join(directory, "agent-heavy.exe"), nil })
+		windowsSetupHolderCommand(t, "daemon")
 		reads := 0
 		windowsInstallHook(t, &readProcessStart, func(int) (string, error) {
 			reads++
@@ -338,8 +348,28 @@ func TestWindowsSetupLocksNeedProofForARefusal(t *testing.T) {
 		windowsInstallHook(t, &readProcessExecutable, func(int) (string, error) { return filepath.Join(t.TempDir(), "agent-heavy.exe"), nil })
 		windowsInstallHook(t, &readProcessStart, func(pid int) (string, error) { return fmt.Sprint("start ", pid), nil })
 		windowsInstallHook(t, &readProcessParent, func(int) (int, error) { return 1, nil })
+		windowsSetupHolderCommand(t, "daemon")
 		if got := locks(); len(got) != 0 {
 			t.Fatalf("a different stranger on every look gives %+v", got)
+		}
+	})
+	t.Run("a queue command that merely has the file open is no holder", func(t *testing.T) {
+		windowsInstallHook(t, &lockBusy, func(string) (bool, error) { return true, nil })
+		windowsInstallHook(t, &lockHolders, func(string) ([]int, error) { return []int{4242}, nil })
+		windowsInstallHook(t, &readProcessExecutable, func(int) (string, error) { return filepath.Join(t.TempDir(), "agent-heavy.exe"), nil })
+		windowsInstallHook(t, &readProcessStart, func(int) (string, error) { return "then", nil })
+		windowsInstallHook(t, &readProcessParent, func(int) (int, error) { return 1, nil })
+		for name, arguments := range map[string]func(int) ([]string, error){
+			"status":                                func(int) ([]string, error) { return []string{"agent-heavy.exe", "status"}, nil },
+			"update-gate":                           func(int) ([]string, error) { return []string{"agent-heavy.exe", "update-gate", "run"}, nil },
+			"the scheduler under the daemon's lock": func(int) ([]string, error) { return []string{"agent-heavy.exe", "scheduler"}, nil },
+			"no arguments":                          func(int) ([]string, error) { return []string{"agent-heavy.exe"}, nil },
+			"unreadable":                            func(int) ([]string, error) { return nil, errors.New("access denied") },
+		} {
+			windowsInstallHook(t, &readProcessArguments, arguments)
+			if got := locks(); len(got) != 0 {
+				t.Errorf("%s: %+v", name, got)
+			}
 		}
 	})
 	t.Run("a stranger that stays is refused", func(t *testing.T) {
@@ -348,6 +378,7 @@ func TestWindowsSetupLocksNeedProofForARefusal(t *testing.T) {
 		windowsInstallHook(t, &readProcessExecutable, func(int) (string, error) { return filepath.Join(t.TempDir(), "agent-heavy.exe"), nil })
 		windowsInstallHook(t, &readProcessStart, func(int) (string, error) { return "then", nil })
 		windowsInstallHook(t, &readProcessParent, func(int) (int, error) { return 1, nil })
+		windowsSetupHolderCommand(t, "daemon")
 		got := locks()
 		if len(got) != 1 || got[0].refusal == nil || !strings.Contains(got[0].refusal.Error(), "queue-daemon.lock") {
 			t.Fatalf("a stranger that stays gives %+v", got)

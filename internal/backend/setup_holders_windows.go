@@ -146,6 +146,8 @@ func confirmHolders(infos []rmProcessInfo) ([]int, error) {
 type setupLock struct {
 	name    string
 	exiting bool
+	// who names the exiting holder (its program and process id), so a wait that does not end can be said and acted on.
+	who     string
 	refusal error
 }
 
@@ -153,14 +155,16 @@ type setupLock struct {
 // `agent-heavy`, the phone service `agent-remote`. adopts marks the lock whose holder `supervise` adopts when it answers (the daemon). probe says whether the
 // lock may be tried with a lock of our own: the phone service takes its lock without waiting and exits when it is taken, so that one is only read.
 type setupLockFile struct {
-	name, helper  string
-	adopts, probe bool
+	name, helper, command string
+	adopts, probe         bool
 }
 
+// command is what `supervise` starts the holder with (supervise.go): a holder runs `daemon`, `scheduler` or `serve`, and a process that has the file open for another
+// command (`status`, `update-gate`, a question of ours) is not one.
 var setupLockFiles = []setupLockFile{
-	{"queue-daemon.lock", "agent-heavy", true, true},
-	{"resource-controller.lock", "agent-heavy", false, true},
-	{filepath.Join("remote", "supervisor.lock"), "agent-remote", false, false},
+	{"queue-daemon.lock", "agent-heavy", "daemon", true, true},
+	{"resource-controller.lock", "agent-heavy", "scheduler", false, true},
+	{filepath.Join("remote", "supervisor.lock"), "agent-remote", "serve", false, false},
 }
 
 // The reads a test replaces: who has the file open, whether it is held, and whether a daemon answers.
@@ -233,13 +237,15 @@ func setupHolderState(directory, helper string, pid int) (owned, exiting bool, r
 
 type setupSighting struct {
 	owned, exiting bool
+	who            string   // the first exiting holder
 	unowned        []string // "pid start": a process that is gone and one that took its id are different holders
 	refusals       []error
 }
 
 // sight reads what the holders of one lock are right now. A process that is no queue program (a scanner, a backup, the search indexer, our own question) merely has the
 // file open and is not a holder; one that is gone by the time it is read is not one either.
-func sight(directory, helper string, holders []int) setupSighting {
+func sight(directory string, lock setupLockFile, holders []int) setupSighting {
+	helper := lock.helper
 	var seen setupSighting
 	for _, pid := range holders {
 		if pid == os.Getpid() {
@@ -247,6 +253,10 @@ func sight(directory, helper string, holders []int) setupSighting {
 		}
 		executable, err := readProcessExecutable(pid)
 		if err != nil || !queueImage.MatchString(filepath.Base(executable)) {
+			continue
+		}
+		// A holder is the program started with the command that takes this lock; a process that cannot be read that far is not shown to be one.
+		if arguments, err := readProcessArguments(pid); err != nil || len(arguments) < 2 || arguments[1] != lock.command {
 			continue
 		}
 		start, err := readProcessStart(pid)
@@ -258,6 +268,9 @@ func sight(directory, helper string, holders []int) setupSighting {
 		case owned:
 			seen.owned = true
 		case exiting:
+			if !seen.exiting {
+				seen.who = fmt.Sprintf("%s (process %d)", filepath.Base(executable), pid)
+			}
 			seen.exiting = true
 		default:
 			if _, again := readProcessStart(pid); again != nil {
@@ -292,12 +305,12 @@ func evaluateLock(directory, state string, lock setupLockFile) *setupLock {
 		if err != nil {
 			return nil // setup cannot show that anything is wrong
 		}
-		seen := sight(directory, lock.helper, holders)
+		seen := sight(directory, lock, holders)
 		switch {
 		case seen.owned:
 			return nil
 		case seen.exiting:
-			return &setupLock{name: lock.name, exiting: true}
+			return &setupLock{name: lock.name, exiting: true, who: seen.who}
 		case len(seen.unowned) == 0:
 			return nil
 		case slices.Equal(seen.unowned, previous):

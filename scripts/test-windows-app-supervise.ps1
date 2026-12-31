@@ -7,6 +7,15 @@
 # In each, a queue job is running when the app ends. supervise and every helper must be gone, and the job's command must
 # still be running. The first scenario also checks the startup report, the removal of planted old images, and that setup
 # accepts the real app, supervise, helper chain as the lock holder.
+# On a CI runner every scenario runs a copy in the installer's own folder, the one place `setup next` calls an installation, so the real question is asked before
+# every start of supervise (elsewhere the publish folder is run with --skip-setup-check, a test-hook option, because Go would call it an installation in the wrong
+# place). Setup itself is three more scenarios (CI only):
+#   setup-sound    a start with a sound installation shows no setup page, is asked once and costs only that question; `setup next` then answers none with the
+#                  real app, supervise and daemon holding the lifetime lock; supervise is killed after the throttle and the app killed and started again at
+#                  once, and the page is watched for the whole recovery;
+#   setup-unsound  a missing program stops the start: the page says so (and is shown to be in the control view), supervise and the daemon never run, and once
+#                  the program is back the app asks again by itself and the helpers come up;
+#   setup-missing  the same with agent-heavy.exe itself gone: the page says so, with Download current release.
 param(
   [Parameter(Mandatory)][string]$Publish,
   [Parameter(Mandatory)][string]$Output
@@ -229,7 +238,7 @@ function Test-SetupPage([int]$ProcessId) {
 }
 
 # Setup, with the real answer, from the installer's own folder (CI only: the copy is made at the start of this script).
-function Invoke-SetupScenario([string]$Name, [bool]$Unsound) {
+function Invoke-SetupScenario([string]$Name, [string]$Kind) {
   Write-Host "=== $Name"
   if (-not $ci) { Write-Host "$Name runs from the installer's folder, which is only for a CI runner: skipped."; return }
   Stop-Everything
@@ -240,7 +249,8 @@ function Invoke-SetupScenario([string]$Name, [bool]$Unsound) {
     $answer = (& $heavy setup next --json | Out-String).Trim()
     Assert-That ($LASTEXITCODE -eq 0) "setup next exited $LASTEXITCODE."
     Assert-That ($answer -eq '{"schemaVersion":1,"action":"none"}') "setup next answers '$answer' for a sound installation with nothing running."
-    if ($Unsound) { Remove-Item (Join-Path $directory 'agent-remote.exe') -Force }
+    if ($Kind -eq 'unsound') { Remove-Item (Join-Path $directory 'agent-remote.exe') -Force }
+    if ($Kind -eq 'missing') { Remove-Item (Join-Path $directory 'agent-heavy.exe') -Force }
     $report = Join-Path $Output "$Name.json"
     Remove-Item -ErrorAction SilentlyContinue $report, $crashLog
     $app = Start-Process -FilePath $exe -ArgumentList @('--smoke-report', $report, '--await-startup') -PassThru
@@ -249,7 +259,7 @@ function Invoke-SetupScenario([string]$Name, [bool]$Unsound) {
     Assert-That (Test-Path $report) "the app exited with code $($app.ExitCode) before it reported."
     Write-Host "report: $(Get-Content -Raw $report)"
     $result = Get-Content -Raw $report | ConvertFrom-Json
-    if (-not $Unsound) {
+    if ($Kind -eq 'sound') {
       Assert-That ($result.startup -eq 'Ready') "the helpers did not come up: $($result.startup) '$($result.startupMessage)'."
       Assert-That (-not [bool]$result.setup.everShown -and -not [bool]$result.setup.pageShown -and [bool]$result.setup.navigationShown) 'a start with a sound installation showed the setup page.'
       Assert-That ($result.setup.asked -eq 'Ready') "the check ended '$($result.setup.asked)'."
@@ -264,10 +274,14 @@ function Invoke-SetupScenario([string]$Name, [bool]$Unsound) {
       # its job, and the question must not call that a problem. No page, and the queue answers again.
       Wait-Until { ((Get-Date) - $app.StartTime).TotalSeconds -gt 12 } 60 'the app to run past the restart throttle'
       $superviseId = [int]$result.superviseProcessId
+      # The page is watched for the whole of the recovery, not looked at once at the end: one that came up by itself would leave by itself again.
+      $script:pageSeen = $false
+      $sample = { if (Test-SetupPage $app.Id) { $script:pageSeen = $true } }
       Stop-Process -Id $superviseId -Force
-      Wait-Until { @(Children $app.Id | Where-Object { $_.Id -ne $superviseId -and @(Get-Process -Id $_.Id -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'agent-heavy' }).Count -gt 0 }).Count -ge 1 } 120 'supervise to come back after it was killed'
-      Wait-Until { $null -ne (& $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue) } 120 'the queue to answer again after supervise was killed'
-      Assert-That (-not (Test-SetupPage $app.Id)) 'the setup page came up after supervise was killed and restarted.'
+      Wait-Until { & $sample; @(Children $app.Id | Where-Object { $_.Id -ne $superviseId -and @(Get-Process -Id $_.Id -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'agent-heavy' }).Count -gt 0 }).Count -ge 1 } 120 'supervise to come back after it was killed'
+      Wait-Until { & $sample; $null -ne (& $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue) } 120 'the queue to answer again after supervise was killed'
+      & $sample
+      Assert-That (-not $script:pageSeen) 'the setup page came up while supervise was killed and started again.'
 
       # The app is killed and started again at once: the old daemon may still be exiting, or still answering, and supervise adopts what answers.
       Stop-Process -Id $app.Id -Force
@@ -282,12 +296,14 @@ function Invoke-SetupScenario([string]$Name, [bool]$Unsound) {
       $restarted = Get-Content -Raw $again | ConvertFrom-Json
       Assert-That ($restarted.startup -eq 'Ready') "the helpers did not come up after the app was killed and started again: $($restarted.startup) '$($restarted.startupMessage)'."
       Assert-That (-not [bool]$restarted.setup.everShown) 'the setup page came up when the app was started again at once.'
-    } else {
+    } elseif ($Kind -eq 'unsound') {
       Assert-That ($result.startup -eq 'Failed') "the app started although a program is missing: $($result.startup) '$($result.startupMessage)'."
       Assert-That ($result.startupMessage -like 'Setup needs attention: Agent Queue has a file that cannot be verified*') "the startup line says '$($result.startupMessage)'."
       Assert-That ([bool]$result.setup.pageShown -and $result.setup.kind -eq 'Attention') "the setup page is not up for the requirement: $($result.setup | ConvertTo-Json -Compress)."
       Assert-That ((@($result.setup.buttons) -join '|') -eq 'Download current release|Show affected file|Quit|Check again') "the setup page's buttons are $(@($result.setup.buttons) -join '|')."
       Assert-That ($result.setup.focus -eq 'button Check again') "the keyboard is on '$($result.setup.focus)' when the page arrives."
+      # Its buttons are in the control view of a screen reader while it is up (the check that they are not, elsewhere, would pass for a page that never shows).
+      Assert-That (Test-SetupPage $app.Id) 'the setup page is up and its buttons are not in the control view.'
       Assert-That (-not $result.superviseProcessId) 'supervise started although setup refused.'
       Assert-That (-not (Get-Process agent-heavy -ErrorAction SilentlyContinue)) 'a queue helper is running although setup refused.'
       # The program is put back, as a person would by running the installer: with no press of anything the app asks again at its own pace and starts the helpers.
@@ -296,6 +312,17 @@ function Invoke-SetupScenario([string]$Name, [bool]$Unsound) {
       Assert-That (-not (Test-SetupPage $app.Id)) 'the setup page stayed up after the requirement was gone.'
       $answer = (& $heavy setup next --json | Out-String).Trim()
       Assert-That ($answer -eq '{"schemaVersion":1,"action":"none"}') "setup next answers '$answer' once the program is back."
+    } else {
+      # agent-heavy.exe itself is gone (quarantined, say): the build cannot be read, and an ordinary start says so on the page with the one way out, not only in a line that is
+      # hidden behind it. The program is put back and the helpers come up by themselves.
+      Assert-That ($result.startup -eq 'Failed') "the app started although agent-heavy.exe is missing: $($result.startup) '$($result.startupMessage)'."
+      Assert-That ([bool]$result.setup.pageShown -and $result.setup.kind -eq 'Unavailable') "the setup page is not up for a missing agent-heavy.exe: $($result.setup | ConvertTo-Json -Compress)."
+      Assert-That ((@($result.setup.buttons) -join '|') -eq 'Download current release|Quit|Check again') "the setup page's buttons are $(@($result.setup.buttons) -join '|')."
+      Assert-That ($result.setup.note -like 'The build of the helpers on disk cannot be read*') "the page says '$($result.setup.note)'."
+      Assert-That (-not $result.superviseProcessId) 'supervise started although agent-heavy.exe is missing.'
+      Copy-Item (Join-Path $published 'agent-heavy.exe') (Join-Path $directory 'agent-heavy.exe')
+      Wait-Until { (Get-Process agent-heavy -ErrorAction SilentlyContinue) -and ($null -ne (& $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue)) } 180 'the helpers did not come up by themselves after agent-heavy.exe was put back'
+      Wait-Until { -not (Test-SetupPage $app.Id) } 60 'the setup page to leave once agent-heavy.exe was back'
     }
     if (Test-Path $crashLog) { Assert-That $false "the app wrote a crash log: $(Get-Content -Raw $crashLog)" }
   } finally {
@@ -315,8 +342,9 @@ try {
   Invoke-Scenario 'kill' $skipSetup $false
   Invoke-Scenario 'quit' ($skipSetup + @('--quit-when-job-runs')) $true 'graceful'
   Invoke-Scenario 'forced' ($skipSetup + @('--quit-when-job-runs', '--quit-grace-ms', '1')) $true 'forced' $true
-  Invoke-SetupScenario 'setup-sound' $false
-  Invoke-SetupScenario 'setup-unsound' $true
+  Invoke-SetupScenario 'setup-sound' 'sound'
+  Invoke-SetupScenario 'setup-unsound' 'unsound'
+  Invoke-SetupScenario 'setup-missing' 'missing'
   Write-Host 'Supervisor acceptance passed.'
 } finally {
   Stop-Everything

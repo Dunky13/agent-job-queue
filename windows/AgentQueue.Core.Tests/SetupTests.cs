@@ -166,8 +166,10 @@ public sealed class SetupTests
     {
         public List<Session> Launched { get; } = [];
         public TaskCompletionSource FirstLaunch { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Fail { get; set; }
         public ISuperviseSession Launch(string executable)
         {
+            if (Fail) throw new IOException("The helpers could not be confined.");
             var session = new Session();
             Launched.Add(session);
             FirstLaunch.TrySetResult();
@@ -187,7 +189,9 @@ public sealed class SetupTests
 
         public Rig(params (int, string?)[] answers) : this(null, answers) { }
 
-        public Rig(SemaphoreSlim? launchGate, params (int, string?)[] answers)
+        public Rig(SemaphoreSlim? launchGate, params (int, string?)[] answers) : this(launchGate, null, answers) { }
+
+        public Rig(SemaphoreSlim? launchGate, TimeSpan? launchWait, params (int, string?)[] answers)
         {
             Runner = new ScriptedRunner(answers);
             var check = new SetupCheck(Runner, "C:\\Agent Queue\\agent-heavy.exe");
@@ -197,7 +201,7 @@ public sealed class SetupTests
                     Delays.Add(span);
                     return span == HelperSupervisor.SetupPoll ? Task.CompletedTask : throttle.WaitAsync(token);
                 },
-                setup: check.AskAsync, launchGate: launchGate, launchWait: TimeSpan.FromSeconds(30));
+                setup: check.AskAsync, launchGate: launchGate, launchWait: launchWait ?? TimeSpan.FromSeconds(30));
         }
 
         /// <summary>The throttle's wait ends: the next automatic try runs.</summary>
@@ -220,7 +224,7 @@ public sealed class SetupTests
     [Fact]
     public async Task ASoundInstallIsAskedOnceAfterTheBuildCheckAndShowsNothing()
     {
-        var rig = new Rig((0, None));
+        using var rig = new Rig((0, None));
         var seen = new List<SetupKind>();
         rig.Supervisor.Changed += () => { if (rig.Supervisor.Setup is { } setup) seen.Add(setup.Kind); };
         await rig.Supervisor.StartAsync();
@@ -248,7 +252,7 @@ public sealed class SetupTests
         Assert.Contains("build 6 but this app is build 7", supervisor.Message, StringComparison.Ordinal);
         Assert.Equal(0, runner.Asked);
         Assert.Empty(launcher.Launched);
-        Assert.Null(supervisor.Setup);
+        Assert.Equal(SetupKind.Mismatch, supervisor.Setup!.Kind); // said on the page too, in the same words
     }
 
     // The build probe answers its own build; every other question goes to the scripted setup.
@@ -261,7 +265,7 @@ public sealed class SetupTests
     [Fact]
     public async Task ARequirementStopsTheStartAndIsAskedAgainUntilItClears()
     {
-        var rig = new Rig((0, Ask), (0, None));
+        using var rig = new Rig((0, Ask), (0, None));
         await rig.Supervisor.StartAsync();
         Assert.Empty(rig.Launcher.Launched);
         Assert.Equal(Startup.Failed, rig.Supervisor.Startup);
@@ -277,26 +281,29 @@ public sealed class SetupTests
     [Fact]
     public async Task AnUnchangedAnswerChangesNothingAndIsTheSameObject()
     {
-        var rig = new Rig((0, Ask));
+        using var rig = new Rig((0, Ask));
         var changes = 0;
         await rig.Supervisor.StartAsync();
         var first = rig.Supervisor.Setup!;
+        await Eventually(() => rig.Delays.Any(d => d != HelperSupervisor.SetupPoll), "the first wait for the next try");
         rig.Supervisor.Changed += () => Interlocked.Increment(ref changes);
         rig.Retry();
-        await Eventually(() => rig.Runner.Asked == 2 && rig.Supervisor.Startup == Startup.Failed, "the second question");
-        await Eventually(() => rig.Runner.Calls.Count(c => c == "version --build") == 2, "the second attempt");
-        // The same answer is not published again, so a page showing it is not rebuilt, and the startup line is not flipped to Starting in between.
+        // The second try is over once it has waited for a third: it asked, found the same answer, and published nothing.
+        await Eventually(() => rig.Delays.Count(d => d != HelperSupervisor.SetupPoll) >= 2, "the second wait for the next try");
+        Assert.Equal(2, rig.Runner.Asked);
         Assert.Equal(0, changes);
         Assert.Same(first, rig.Supervisor.Setup);
-        // A person's Check again does publish the question, and what comes back is the very same answer.
+        Assert.Equal(Startup.Failed, rig.Supervisor.Startup);
+        // A person's Check again does publish the question, and what comes back is the very same answer, published again.
         await rig.Supervisor.CheckAgainAsync();
         Assert.Same(first, rig.Supervisor.Setup);
+        Assert.True(changes >= 2);
     }
 
     [Fact]
     public async Task CheckAgainStartsTheHelpersOnceTheRequirementIsGone()
     {
-        var rig = new Rig((0, Ask), (0, None));
+        using var rig = new Rig((0, Ask), (0, None));
         await rig.Supervisor.StartAsync();
         Assert.Empty(rig.Launcher.Launched);
         await rig.Supervisor.CheckAgainAsync();
@@ -308,7 +315,7 @@ public sealed class SetupTests
     [Fact]
     public async Task CheckAgainWithSuperviseRunningOnlyAsks()
     {
-        var rig = new Rig((0, None));
+        using var rig = new Rig((0, None));
         await rig.Supervisor.StartAsync();
         await rig.Supervisor.CheckAgainAsync();
         Assert.Single(rig.Launcher.Launched);
@@ -340,7 +347,7 @@ public sealed class SetupTests
     [Fact]
     public async Task AWaitIsAskedAgainQuietlyAndTheHelpersStartWhenItClears()
     {
-        var rig = new Rig((0, Wait), (0, Wait), (0, None));
+        using var rig = new Rig((0, Wait), (0, Wait), (0, None));
         await rig.Supervisor.StartAsync();
         Assert.Equal(3, rig.Runner.Asked);
         Assert.Equal([HelperSupervisor.SetupPoll, HelperSupervisor.SetupPoll], rig.Delays);
@@ -349,17 +356,28 @@ public sealed class SetupTests
     }
 
     [Fact]
-    public async Task AWaitThatRunsOutBecomesAStalledRequirementAndEndsByItself()
+    public async Task AWaitThatRunsOutBecomesAStalledRequirementAskedOncePerTryAndEndsByItself()
     {
-        var rig = new Rig([.. Enumerable.Repeat((0, (string?)Wait), HelperSupervisor.SetupPolls + 1), (0, None)]);
+        using var rig = new Rig([.. Enumerable.Repeat((0, (string?)Wait), HelperSupervisor.SetupPolls + 2), (0, None)]);
         await rig.Supervisor.StartAsync();
         Assert.Equal(HelperSupervisor.SetupPolls + 1, rig.Runner.Asked);
         Assert.Equal(HelperSupervisor.SetupPolls, rig.Delays.Count(d => d == HelperSupervisor.SetupPoll));
         Assert.Equal(TimeSpan.FromSeconds(30), HelperSupervisor.SetupPoll * HelperSupervisor.SetupPolls);
         Assert.Empty(rig.Launcher.Launched);
-        Assert.Equal(SetupKind.Stalled, rig.Supervisor.Setup!.Kind);
+        var stalled = rig.Supervisor.Setup!;
+        Assert.Equal(SetupKind.Stalled, stalled.Kind);
         Assert.Equal(Startup.Failed, rig.Supervisor.Startup);
         Assert.StartsWith("Setup is waiting: ", rig.Supervisor.Message, StringComparison.Ordinal);
+        // The next try, at the restart pace, asks once and stays Stalled: no new series of questions, no flip to "Checking…", no flip to "Starting…".
+        var published = new List<SetupKind>();
+        rig.Supervisor.Changed += () => published.Add(rig.Supervisor.Setup!.Kind);
+        rig.Retry();
+        await Eventually(() => rig.Delays.Count(d => d != HelperSupervisor.SetupPoll) >= 2, "the second wait for the next try");
+        Assert.Equal(HelperSupervisor.SetupPolls + 2, rig.Runner.Asked);
+        Assert.Equal(HelperSupervisor.SetupPolls, rig.Delays.Count(d => d == HelperSupervisor.SetupPoll));
+        Assert.Same(stalled, rig.Supervisor.Setup);
+        Assert.Empty(published);
+        Assert.Equal(Startup.Failed, rig.Supervisor.Startup);
         // Whatever held it up is gone: the next automatic question says none and the helpers start, with no button pressed.
         rig.Retry();
         await rig.Launcher.FirstLaunch.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -369,7 +387,7 @@ public sealed class SetupTests
     [Fact]
     public async Task ACheckThatCannotAnswerIsNotAnAllClearAndIsAskedAgainLater()
     {
-        var rig = new Rig((125, "agent-heavy: nope"), (0, None));
+        using var rig = new Rig((125, "agent-heavy: nope"), (0, None));
         await rig.Supervisor.StartAsync();
         Assert.Empty(rig.Launcher.Launched);
         Assert.Equal(SetupKind.Unavailable, rig.Supervisor.Setup!.Kind);
@@ -415,7 +433,7 @@ public sealed class SetupTests
     {
         // Another launch holds the app's gate: the question is not behind it (it runs before, holding nothing), and the supervise launch is.
         var held = new SemaphoreSlim(0, 1);
-        var rig = new Rig(held, (0, None));
+        using var rig = new Rig(held, (0, None));
         var starting = rig.Supervisor.StartAsync();
         await Eventually(() => rig.Runner.Asked == 1, "the question, with the gate held");
         Assert.Empty(rig.Launcher.Launched);
@@ -424,12 +442,153 @@ public sealed class SetupTests
         await starting;
 
         var blocked = new SemaphoreSlim(0, 1);
-        var second = new Rig(blocked, (0, None));
+        using var second = new Rig(blocked, (0, None));
         var waiting = second.Supervisor.StartAsync();
         await Eventually(() => second.Runner.Asked == 1, "the question, with the gate held");
         _ = await second.Supervisor.StopAsync();
         await waiting.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Empty(second.Launcher.Launched);
+    }
+
+    // Every way an attempt can end leaves one outcome that the page and the startup line both read: never the question, whether or not a person asked for the page.
+    public enum Ending { BuildMissing, BuildUnreadable, BuildDiffers, SetupRequirement, SetupWaitRanOut, SetupCannotAnswer, SetupCannotStartAProcess, GateNotFree, LaunchFailed, Started }
+
+    private static (HelperSupervisor Supervisor, Launcher Launcher) AttemptEndingIn(Ending ending)
+    {
+        var launcher = new Launcher { Fail = ending == Ending.LaunchFailed };
+        var script = ending switch
+        {
+            Ending.SetupRequirement => new ScriptedRunner((0, Ask)),
+            Ending.SetupWaitRanOut => new ScriptedRunner((0, Wait)),
+            Ending.SetupCannotAnswer => new ScriptedRunner((125, "agent-heavy: nope")),
+            _ => new ScriptedRunner((0, None)),
+        };
+        IProcessRunner runner = ending switch
+        {
+            Ending.BuildMissing => new ThrowsFor(script, build: new ClientException("Could not start agent-heavy.exe: gone")),
+            Ending.BuildUnreadable => new BuildOf(script, "not a number"),
+            Ending.BuildDiffers => new BuildOf(script, "8\n"),
+            Ending.SetupCannotStartAProcess => new ThrowsFor(script, setup: new System.ComponentModel.Win32Exception("Access is denied")),
+            _ => script,
+        };
+        var check = new SetupCheck(runner, "agent-heavy.exe");
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, runner,
+            delay: (span, token) => span == HelperSupervisor.SetupPoll ? Task.CompletedTask : Task.Delay(Timeout.Infinite, token),
+            setup: check.AskAsync,
+            launchGate: ending == Ending.GateNotFree ? new SemaphoreSlim(0, 1) : null, launchWait: TimeSpan.FromMilliseconds(1));
+        return (supervisor, launcher);
+    }
+
+    // Answers the build probe or the setup question with an exception, as a process that cannot be started or ended does.
+    private sealed class ThrowsFor(ScriptedRunner others, Exception? build = null, Exception? setup = null) : IProcessRunner
+    {
+        public Task<ProcessResult> RunAsync(string executable, IReadOnlyList<string> arguments, string? input, TimeSpan timeout, CancellationToken cancellation)
+        {
+            if (arguments is ["version", "--build"]) return build is null ? Task.FromResult(new ProcessResult(0, "7\n")) : Task.FromException<ProcessResult>(build);
+            return setup is null ? others.RunAsync(executable, arguments, input, timeout, cancellation) : Task.FromException<ProcessResult>(setup);
+        }
+    }
+
+    [Theory]
+    [InlineData(Ending.BuildMissing)]
+    [InlineData(Ending.BuildUnreadable)]
+    [InlineData(Ending.BuildDiffers)]
+    [InlineData(Ending.SetupRequirement)]
+    [InlineData(Ending.SetupWaitRanOut)]
+    [InlineData(Ending.SetupCannotAnswer)]
+    [InlineData(Ending.SetupCannotStartAProcess)]
+    [InlineData(Ending.GateNotFree)]
+    [InlineData(Ending.LaunchFailed)]
+    [InlineData(Ending.Started)]
+    public async Task EveryEndingLeavesAnOutcomeNotTheQuestion(Ending ending)
+    {
+        var (supervisor, launcher) = AttemptEndingIn(ending);
+        // With --setup the window shows the question first; the supervisor's part is that its attempt ends in a state that replaces it, and a person who pressed during it is told.
+        var told = new List<SetupState>();
+        supervisor.Changed += () => { if (supervisor.Setup is { } now) told.Add(now); };
+        await supervisor.StartAsync();
+        var page = supervisor.Setup;
+        Assert.NotNull(page);
+        Assert.NotEqual(SetupKind.Checking, page!.Kind);
+        var expected = ending switch
+        {
+            Ending.BuildMissing or Ending.BuildUnreadable => SetupKind.Unavailable,
+            Ending.BuildDiffers => SetupKind.Mismatch,
+            Ending.SetupRequirement => SetupKind.Attention,
+            Ending.SetupWaitRanOut => SetupKind.Stalled,
+            Ending.Started => SetupKind.Ready,
+            _ => SetupKind.Unavailable,
+        };
+        Assert.Equal(expected, page.Kind);
+        if (ending == Ending.Started)
+        {
+            Assert.Single(launcher.Launched);
+            Assert.Equal(Startup.Starting, supervisor.Startup);
+        }
+        else
+        {
+            Assert.Empty(launcher.Launched);
+            Assert.Equal(Startup.Failed, supervisor.Startup);
+            Assert.NotEmpty(supervisor.Message);
+        }
+        // The page's words for a build that is missing or differs are the startup line's, so the reason is never hidden behind a spinner.
+        if (ending is Ending.BuildMissing or Ending.BuildUnreadable or Ending.BuildDiffers) Assert.Equal(supervisor.Message, page.Message);
+        Assert.DoesNotContain(told, state => state.Kind == SetupKind.Checking && state.Message == SetupWords.Checking); // the wait's reason is the one Checking a page may carry
+        Assert.True(new SetupState(page.Kind, page.Message, page.Issues).ShowsPage(asked: false, visible: false) == (ending != Ending.Started));
+        await supervisor.StopAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APersonsRequestDuringAnAttemptIsAnsweredByItsResult(bool answerIsNone)
+    {
+        // The attempt's question is held open; a press of Check again (or --setup's) arrives meanwhile and is remembered, not dropped, and the result is published for the
+        // person who asked.
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new ScriptedRunner((0, answerIsNone ? None : Ask));
+        var check = new SetupCheck(runner, "agent-heavy.exe");
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, new Launcher(), runner, delay: (_, token) => Task.Delay(Timeout.Infinite, token), setup: async token =>
+        {
+            asked.TrySetResult();
+            await hold.Task;
+            return await check.AskAsync(token);
+        });
+        var changes = 0;
+        supervisor.Changed += () => Interlocked.Increment(ref changes);
+        var starting = supervisor.StartAsync();
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await supervisor.CheckAgainAsync(); // remembered by the attempt that is running, and the question is shown at once
+        Assert.Equal(SetupKind.Checking, supervisor.Setup!.Kind);
+        var before = Volatile.Read(ref changes);
+        hold.SetResult();
+        await starting;
+        Assert.Equal(answerIsNone ? SetupKind.Ready : SetupKind.Attention, supervisor.Setup!.Kind);
+        Assert.True(Volatile.Read(ref changes) > before, "the result was not published for the person who asked");
+        Assert.Equal(1, runner.Asked); // the one question of that attempt answered both
+        await supervisor.StopAsync();
+    }
+
+    [Fact]
+    public async Task CheckAgainWhileTheHelpersRunEndsOnQuit()
+    {
+        var launcher = new Launcher();
+        var asking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new ScriptedRunner((0, None));
+        var question = 0;
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, runner, setup: async token =>
+        {
+            if (Interlocked.Increment(ref question) == 1) return SetupState.Ready; // the start
+            asking.SetResult();
+            await Task.Delay(Timeout.Infinite, token); // a question that never answers
+            return SetupState.Ready;
+        });
+        await supervisor.StartAsync();
+        var checking = supervisor.CheckAgainAsync();
+        await asking.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        _ = await supervisor.StopAsync();
+        await checking.WaitAsync(TimeSpan.FromSeconds(10)); // ends with Quit, not with its own 20 seconds
     }
 
     [Fact]
@@ -448,6 +607,7 @@ public sealed class SetupTests
     [InlineData(SetupKind.Attention, false, false, true)]
     [InlineData(SetupKind.Stalled, false, false, true)]
     [InlineData(SetupKind.Unavailable, false, false, true)]
+    [InlineData(SetupKind.Mismatch, false, false, true)]
     [InlineData(SetupKind.Checking, false, false, false)]
     [InlineData(SetupKind.Ready, false, false, false)]
     [InlineData(SetupKind.Checking, true, false, true)]  // --setup, or a press of Check again: the page shows while it checks
@@ -514,6 +674,36 @@ public sealed class SetupTests
     }
 
     [Fact]
+    public void ARequirementPutDownWithDoneIsBackWhenTheHelpersStop()
+    {
+        var page = new SetupPageState();
+        var needs = Needs();
+        Assert.True(page.Update(needs, canDismiss: true));
+        page.Dismiss(needs);
+        Assert.False(page.Update(needs, canDismiss: true)); // helpers running: nothing is blocked, so it stays down
+        Assert.True(page.Update(needs, canDismiss: false)); // supervise died: it blocks now, and the page says why
+    }
+
+    [Theory]
+    [InlineData(SetupKind.Ready, false, false)]
+    [InlineData(SetupKind.Ready, true, true)]
+    [InlineData(SetupKind.Attention, false, true)]
+    [InlineData(SetupKind.Attention, true, true)]
+    [InlineData(SetupKind.Stalled, false, true)]
+    [InlineData(SetupKind.Unavailable, false, true)]
+    [InlineData(SetupKind.Unavailable, true, true)]
+    [InlineData(SetupKind.Mismatch, false, true)]
+    [InlineData(SetupKind.Mismatch, true, true)]
+    public void EveryOutcomeReplacesTheQuestionOnThePage(SetupKind outcome, bool setupAsked, bool shown)
+    {
+        // With --setup the page begins on the question; whatever the attempt ends in is what the page then shows, and without it nothing but a refusal is ever shown.
+        var page = new SetupPageState();
+        if (setupAsked) page.Request();
+        Assert.Equal(setupAsked, page.Update(SetupState.Checking));
+        Assert.Equal(shown, page.Update(new SetupState(outcome, "m", [])));
+    }
+
+    [Fact]
     public void ASoundStartNeverShowsThePage()
     {
         var page = new SetupPageState();
@@ -561,14 +751,15 @@ public sealed class SetupTests
             Assert.Equal(Path.Combine(directory, name), InstalledProgram.Expected(Path.Combine(directory, name), directory));
             // What is shown is the path this app computed: a different case, a trailing separator on the folder, a `.` segment all name the same file.
             Assert.Equal(Path.Combine(directory, name), InstalledProgram.Expected(Path.Combine(directory, ".", name.ToUpperInvariant()), directory + Path.DirectorySeparatorChar));
+            // Go names a file by where it really is; the app's folder may be spelled through a junction. The name decides, and the app's own folder is what is shown.
+            Assert.Equal(Path.Combine(directory, name), InstalledProgram.Expected(Path.Combine(Path.GetTempPath(), "Real place", "Programs", "Agent Queue", name), directory));
         }
-        string?[] refused =
+        string[] refused =
         [
             "", "agent-heavy.exe", @"\\host\share\agent-heavy.exe", "//host/share/agent-heavy.exe",
             Path.Combine(directory, "notes.txt"), Path.Combine(directory, "agent-heavy.exe.old"), Path.Combine(directory, "agent-heavy.old-7f3a.exe"),
-            Path.Combine(directory, "sub", "agent-heavy.exe"), Path.Combine(Path.GetTempPath(), "Agent Queue 2", "agent-heavy.exe"),
-            Path.Combine(directory, "..", "agent-heavy.exe"), directory, Path.Combine(directory, "agent-heavy.exe\"") + "\"",
+            directory, Path.Combine(directory, "agent-heavy.exe\"") + "\"",
         ];
-        foreach (var path in refused) Assert.Null(InstalledProgram.Expected(path!, directory));
+        foreach (var path in refused) Assert.Null(InstalledProgram.Expected(path, directory));
     }
 }

@@ -7,9 +7,10 @@ namespace AgentQueue.Core.Supervision;
 /// <summary>
 /// Where <c>setup next</c> leaves the app. <see cref="Waiting"/> is Go asking for time (an installer inside, or the previous version's daemon still
 /// exiting) and is waited out quietly; <see cref="Stalled"/> is the wait that ran out; <see cref="Attention"/> is a requirement for the operator;
-/// <see cref="Unavailable"/> is a check that could not answer, which is never read as "nothing to do".
+/// <see cref="Unavailable"/> is a check that could not answer, which is never read as "nothing to do", and <see cref="Mismatch"/> is a build on disk that is not this app's, which
+/// the page says, so that no way an attempt can end leaves it on the question.
 /// </summary>
-public enum SetupKind { Checking, Ready, Waiting, Stalled, Attention, Unavailable }
+public enum SetupKind { Checking, Ready, Waiting, Stalled, Attention, Unavailable, Mismatch }
 
 /// <summary>A check's outcome: Go's reason (or this app's words for a check that failed), the requirements, and what an operator may do.</summary>
 public sealed record SetupState(SetupKind Kind, string Message, IReadOnlyList<SetupIssue> Issues)
@@ -30,7 +31,7 @@ public sealed record SetupState(SetupKind Kind, string Message, IReadOnlyList<Se
     /// start with a sound install, whose states are only those two, shows nothing, and a page that came up by itself leaves by itself once Go says there is nothing to do.
     /// </summary>
     public bool ShowsPage(bool asked, bool visible) =>
-        Kind is SetupKind.Attention or SetupKind.Stalled or SetupKind.Unavailable || (Kind == SetupKind.Checking && (asked || visible)) || (Kind == SetupKind.Ready && asked);
+        Kind is SetupKind.Attention or SetupKind.Stalled or SetupKind.Unavailable or SetupKind.Mismatch || (Kind == SetupKind.Checking && (asked || visible)) || (Kind == SetupKind.Ready && asked);
 
     /// <summary>Whether this says what <paramref name="other"/> says: the same kind, words and requirements (with their recoveries), however they were asked for.</summary>
     public bool Same(SetupState? other) =>

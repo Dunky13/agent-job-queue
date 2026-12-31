@@ -106,7 +106,7 @@ public sealed partial class MainWindow : Window
         if (state is null) return;
         lastSetup = state;
         var arriving = !setupPage.Visible;
-        if (!setupPage.Update(state))
+        if (!setupPage.Update(state, canDismiss))
         {
             HideSetup();
             return;
@@ -219,6 +219,8 @@ public sealed partial class MainWindow : Window
         AppWindow.Show();
         Activate();
         _ = Tray.NativeMethods.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        // A sign-in start shows the window later than the page arrived, when its first try at the keyboard had nothing to land on: try again, if it is not on the page already.
+        if (setupPage.Visible && setupView is { } page) _ = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { if (setupPage.Visible) page.FocusPrimaryIfLost(); });
     }
 
     /// <summary>Shows the first-run hint about the overflow area, once per user.</summary>

@@ -206,6 +206,96 @@ func TestWindowsInstallFollowsAMovedLocalAppData(t *testing.T) {
 	}
 }
 
+// windowsInstallEveryoneMay gives everyone full control of a directory: others may replace what is in it.
+func windowsInstallEveryoneMay(t *testing.T, directory string) {
+	t.Helper()
+	me, err := winsec.CurrentSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + me.String() + ")(A;OICI;FA;;;WD)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := descriptor.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(directory, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The installer puts the app where the known folders say, and the folders are the person's to arrange: the profile can be a junction (C:\Users\me to another drive), so
+// can Programs or Agent Queue itself. Each is the installer's folder all the same, reached either way, and the walk checks the real chain. What holds the junction is
+// checked too: a folder that others can replace is no safe place for a link that says where the programs are.
+func TestWindowsInstallFollowsEveryJunctionLayout(t *testing.T) {
+	layouts := map[string]func(root string) (home, app, through string){
+		"the profile folder": func(root string) (string, string, string) {
+			real := filepath.Join(root, "real")
+			app := filepath.Join(real, "AppData", "Local", "Programs", "Agent Queue")
+			windowsInstallPrograms(t, app)
+			windowsInstallLink(t, filepath.Join(root, "h"), real)
+			return filepath.Join(root, "h"), app, filepath.Join(root, "h", "AppData", "Local", "Programs", "Agent Queue")
+		},
+		"Local Programs": func(root string) (string, string, string) {
+			app := filepath.Join(root, "elsewhere", "Programs", "Agent Queue")
+			windowsInstallPrograms(t, app)
+			local := filepath.Join(root, "h", "AppData", "Local")
+			if err := os.MkdirAll(local, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			windowsInstallLink(t, filepath.Join(local, "Programs"), filepath.Join(root, "elsewhere", "Programs"))
+			return filepath.Join(root, "h"), app, filepath.Join(local, "Programs", "Agent Queue")
+		},
+		"Agent Queue itself": func(root string) (string, string, string) {
+			app := filepath.Join(root, "elsewhere", "AQ")
+			windowsInstallPrograms(t, app)
+			programs := filepath.Join(root, "h", "AppData", "Local", "Programs")
+			if err := os.MkdirAll(programs, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			windowsInstallLink(t, filepath.Join(programs, "Agent Queue"), app)
+			return filepath.Join(root, "h"), app, filepath.Join(programs, "Agent Queue")
+		},
+	}
+	for name, build := range layouts {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			home, app, through := build(root)
+			t.Setenv("AGENT_HEAVY_TEST_HOME", home)
+			state := t.TempDir()
+			for how, spelling := range map[string]string{"as it really is": app, "through the junction": through} {
+				if report := installPreflight(spelling); len(report.Issues) != 0 {
+					t.Errorf("%s: a sound installation behind a junction reports %+v", how, report.Issues)
+				}
+				if got := windowsSetupJSON(t, windowsSetupAnswer(spelling, state)); got != `{"schemaVersion":1,"action":"none"}` {
+					t.Errorf("%s: setup answers %s", how, got)
+				}
+			}
+			// The real chain keeps its rules.
+			if err := wintest.SetMode(filepath.Join(app, "agent-heavy.exe"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			if report := installPreflight(through); len(report.Issues) != 1 || report.Issues[0].ID != "app-file" {
+				t.Errorf("a writable program reports %+v", report.Issues)
+			}
+		})
+	}
+	t.Run("a folder that holds the junction and others can replace", func(t *testing.T) {
+		root := t.TempDir()
+		home, app, through := layouts["Local Programs"](root)
+		t.Setenv("AGENT_HEAVY_TEST_HOME", home)
+		windowsInstallEveryoneMay(t, filepath.Join(home, "AppData", "Local"))
+		for how, spelling := range map[string]string{"as it really is": app, "through the junction": through} {
+			report := installPreflight(spelling)
+			if len(report.Issues) != 1 || report.Issues[0].ID != "app-location" || !strings.Contains(report.Issues[0].Detail, "Programs") {
+				t.Errorf("%s: a junction held by a folder others can change reports %+v", how, report.Issues)
+			}
+		}
+	})
+}
+
 func TestWindowsInstallValidInstallation(t *testing.T) {
 	f := windowsInstallSetup(t)
 	windowsInstallPrograms(t, f.app)

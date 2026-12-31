@@ -10,16 +10,15 @@ public static class InstalledProgram
     public static readonly IReadOnlyList<string> Names = ["AgentQueue.exe", "agent-heavy.exe", "agent-remote.exe"];
 
     /// <summary>
-    /// The path to show: <paramref name="path"/> after normalisation when it is one of the three programs in <paramref name="installDirectory"/> (the folder this app
-    /// runs from), compared without regard to case, else null. A network path (UNC, in either slash) and a path with a quote are refused outright.
+    /// The path to show: the program <paramref name="path"/> names, in <paramref name="installDirectory"/>, the folder this app runs from, when its name is one of the three,
+    /// compared without regard to case; else null. Only the name is taken from the path: Go names a file by where it really is, and the app's own folder may be spelled through a
+    /// junction, so the folder is never compared, and what is shown is always the app's own. A relative path, a network path (UNC, in either slash) and a path with a quote are
+    /// refused outright.
     /// </summary>
     public static string? Expected(string path, string installDirectory)
     {
         if (path.Length == 0 || path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal) || path.Contains('"') || !Path.IsPathFullyQualified(path)) return null;
-        var full = Path.GetFullPath(path);
-        var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory));
-        var name = Names.FirstOrDefault(n => string.Equals(n, Path.GetFileName(full), StringComparison.OrdinalIgnoreCase));
-        if (name is null || !string.Equals(Path.GetDirectoryName(full), directory, StringComparison.OrdinalIgnoreCase)) return null;
-        return Path.Combine(directory, name);
+        var name = Names.FirstOrDefault(n => string.Equals(n, Path.GetFileName(Path.GetFullPath(path)), StringComparison.OrdinalIgnoreCase));
+        return name is null ? null : Path.Combine(Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory)), name);
     }
 }

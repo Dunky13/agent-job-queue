@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 
 namespace AgentQueue.Pages;
@@ -100,8 +101,18 @@ internal sealed partial class SetupView : UserControl
     // The launch check's proof waits for answers on the page; a release build has no such hook.
     partial void Seen(SetupState next);
 
-    /// <summary>Puts the keyboard on the button the page expects next: Done once all is well, else Check again. False when the page is not loaded, so the caller asks again later.</summary>
+    /// <summary>Puts the keyboard on the button the page expects next: Done once all is well, else Check again. False when the page is not loaded; the caller may try again when the window is shown.</summary>
     public bool FocusPrimary() => (answer?.Kind == SetupKind.Ready ? doneButton : againButton).Focus(FocusState.Programmatic);
+
+    /// <summary>FocusPrimary, unless the keyboard is already on the page (where the person put it).</summary>
+    public bool FocusPrimaryIfLost()
+    {
+        for (DependencyObject? at = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject; at is not null; at = VisualTreeHelper.GetParent(at))
+        {
+            if (ReferenceEquals(at, this)) return true;
+        }
+        return FocusPrimary();
+    }
 
     private void CheckAgain()
     {
@@ -129,6 +140,7 @@ internal sealed partial class SetupView : UserControl
             SetupKind.Ready => (SetupWords.Ready, SetupWords.ReadyDetail),
             SetupKind.Stalled => (SetupWords.Stalled, state.Message),
             SetupKind.Unavailable => (SetupWords.Unavailable, state.Message),
+            SetupKind.Mismatch => (SetupWords.Mismatch, state.Message),
             // A requirement with no issues to list (Go gave only its reason) is still said.
             _ => (SetupWords.Review, state.Issues.Count == 0 ? state.Message : ""),
         };

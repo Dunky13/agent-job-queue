@@ -48,7 +48,7 @@ func decideSetupNextWindows(facts windowsSetupFacts) setupNextResult {
 		return result
 	}
 	var refused installPreflightReport
-	exiting := false
+	exiting, who := false, ""
 	for _, lock := range facts.locks {
 		switch {
 		case lock.refusal != nil:
@@ -59,6 +59,9 @@ func decideSetupNextWindows(facts windowsSetupFacts) setupNextResult {
 			}
 			refused.add("queue-holder", title, lock.refusal.Error()+setupHolderHint, "")
 		case lock.exiting:
+			if !exiting {
+				who = lock.who
+			}
 			exiting = true
 		}
 	}
@@ -66,7 +69,9 @@ func decideSetupNextWindows(facts windowsSetupFacts) setupNextResult {
 	case len(refused.Issues) > 0:
 		result.Action, result.Reason, result.Issues = setupAsk, refused.Issues[0].Title, refused.Issues
 	case exiting:
-		result.Action, result.Reason = setupWait, "The previous version of Agent Queue is still exiting…"
+		// Named, so that a holder that never exits (one that is hung, or was started by hand and lost its app) can be found and ended by the person, as a holder that is
+		// not ours can: the app does not end another process.
+		result.Action, result.Reason = setupWait, "A queue process of the previous start is still exiting: "+who+". If it does not end by itself, quit it in Task Manager."
 	}
 	return result
 }
