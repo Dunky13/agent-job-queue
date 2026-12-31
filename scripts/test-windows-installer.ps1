@@ -55,6 +55,18 @@ function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [int]$S
   return $process.ExitCode
 }
 
+# The installation check Go makes (`agent-heavy install --preflight`) on the real installed files must find nothing wrong.
+function Assert-PreflightClean([string]$Directory) {
+  $raw = & (Join-Path $Directory 'agent-heavy.exe') install --app-dir $Directory --preflight --json
+  Assert-That ($LASTEXITCODE -eq 0) "The installation check exited with $LASTEXITCODE."
+  $report = $raw | ConvertFrom-Json
+  if (-not ($report.schemaVersion -eq 1 -and @($report.issues).Count -eq 0)) {
+    Write-Host "--- whoami /user"; whoami /user
+    foreach ($path in @((Split-Path $Directory), $Directory, (Join-Path $Directory 'agent-heavy.exe'))) { Write-Host "--- $path owner: $((Get-Acl $path).Owner)"; icacls $path }
+    throw "The installation check reported: $raw"
+  }
+}
+
 function Show-Log([string]$Log) { if (Test-Path $Log) { Write-Host "--- $Log"; Get-Content $Log | Select-Object -Last 40 | ForEach-Object { Write-Host $_ } } }
 
 function Uninstall([string]$Directory, [string]$Log) {
@@ -62,7 +74,11 @@ function Uninstall([string]$Directory, [string]$Log) {
   Assert-That (Test-Path $remover) "There is no uninstaller in $Directory."
   $code = Invoke-Setup $remover @() $Log
   Assert-That ($code -eq 0) "The uninstaller exited with $code."
+  # The uninstaller hands over to a copy of itself (`_unins.tmp`, started with this folder's unins000.exe as its /SECONDPHASE), which
+  # deletes unins000.exe before it removes the folder, so the work is done when that copy has exited and the folder is gone.
   Wait-Until { -not (Test-Path (Join-Path $Directory 'unins000.exe')) } 60 'the uninstaller to remove itself'
+  Wait-Until { -not (Get-CimInstance Win32_Process -Filter "Name = '_unins.tmp'" | Where-Object { $_.CommandLine -like "*$Directory*" }) } 60 'the uninstaller copy to exit'
+  Wait-Until { -not (Test-Path $Directory) } 60 "the uninstaller to remove $Directory"
   Assert-That ((Old-Images $Directory).Count -eq 0) "Uninstall left renamed images: $((Old-Images $Directory).Name -join ', ')"
 }
 
@@ -136,6 +152,30 @@ try {
 }
 Write-Host 'A process without administrator rights installed, updated and uninstalled.'
 
+# --- 1b. The runner's own (elevated) install passes Go's check, and a standard user can update it. ---------------
+# An elevated install leaves folders and files owned by Administrators (ADR 0015, owner decision of 2026-12-30). The check accepts
+# that owner, and what the elevated process created (access lists, integrity label) must not stop a normal user's update.
+Write-Host '=== standard user over an elevated install'
+Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'elevated-1.log')) -eq 0) 'The elevated install failed.'
+Assert-That ((Build-Of $installDir) -eq '1') 'The elevated install is not build 1.'
+Assert-PreflightClean $installDir
+$env:AGENT_QUEUE_INSTALLER_1 = $installers[1]
+$env:AGENT_QUEUE_INSTALLER_2 = $installers[2]
+$env:AGENT_QUEUE_INSTALLER_LOGS = $logs
+$env:AGENT_QUEUE_ELEVATED_INSTALL = '1'
+Push-Location (Join-Path $here '..')
+try {
+  go test -p 2 -count=1 -v -run '^TestInstallerAsAStandardUserOverAnElevatedInstall$' ./internal/wintest
+  if ($LASTEXITCODE -ne 0) { throw "The standard-user update over an elevated install failed (go test exited with $LASTEXITCODE)." }
+} finally {
+  Pop-Location
+  Remove-Item Env:AGENT_QUEUE_INSTALLER_1, Env:AGENT_QUEUE_INSTALLER_2, Env:AGENT_QUEUE_INSTALLER_LOGS, Env:AGENT_QUEUE_ELEVATED_INSTALL
+}
+# Inno records that the uninstall of an elevated install needs administrative privileges, so this process removes it.
+Assert-That ((Build-Of $installDir) -eq '2') 'The standard user did not update the elevated install.'
+Uninstall $installDir (Join-Path $logs 'elevated-uninstall.log')
+Write-Host 'The elevated install passed the check; a process without administrator rights updated it, and it passed again.'
+
 # --- 2. An update over a running `agent-heavy run`. ------------------------------------------------------------------
 Write-Host '=== running job'
 # The user's PATH has neighbours the installer must leave alone, on the way in and out.
@@ -143,6 +183,33 @@ $originalPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $neighbours = 'C:\aq-before-one;C:\aq-before-two'
 [Environment]::SetEnvironmentVariable('Path', $neighbours, 'User')
 try {
+# Another folder is refused before anything is touched, in a silent run too: Inno honours /DIR= with the folder page hidden, and
+# winget's --location is passed as /DIR=.
+$custom = Join-Path $Output 'custom folder'
+$refused = Invoke-Setup $installers[1] @("/DIR=`"$custom`"") (Join-Path $logs 'custom-dir.log')
+Assert-That ($refused -ne 0) 'An install into another folder succeeded.'
+Assert-That (-not (Test-Path $custom) -and -not (Test-Path $installDir)) 'A refused install left files behind.'
+Assert-That ((Get-Content -Raw (Join-Path $logs 'custom-dir.log')) -match 'Refused the folder') 'The refusal is not in the install log.'
+# An earlier install recorded in another folder is refused too: installing beside it would take over its uninstall entry (the old
+# folder could no longer be uninstalled) and its PATH entry would keep running the old helpers. Inno records the folder under the
+# uninstall key of the AppId; the case writes that value, as a pre-release install in another folder left it.
+$previousKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{F055AFBC-531D-4541-9AB7-5F2808CFAD59}_is1'
+Assert-That (-not (Test-Path -LiteralPath $previousKey)) 'An uninstall record exists before the first install.'
+New-Item -Path $previousKey -Force | Out-Null
+try {
+  Set-ItemProperty -LiteralPath $previousKey -Name 'Inno Setup: App Path' -Value 'C:\aq-earlier-install'
+  $beside = Invoke-Setup $installers[1] @() (Join-Path $logs 'beside-previous.log')
+  Assert-That ($beside -ne 0) 'An install beside an earlier install in another folder succeeded.'
+  Assert-That (-not (Test-Path $installDir)) 'A refused install beside an earlier one left files behind.'
+  Assert-That ((Get-Content -Raw (Join-Path $logs 'beside-previous.log')) -match 'earlier Agent Queue is recorded in another folder') 'The refusal is not in the install log.'
+  Assert-That ((Get-ItemProperty -LiteralPath $previousKey).'Inno Setup: App Path' -eq 'C:\aq-earlier-install') 'The refused install changed the earlier install''s record.'
+} finally {
+  Remove-Item -LiteralPath $previousKey -Recurse -Force
+}
+# The default folder in another spelling is the default folder.
+$capitals = $installDir.ToUpperInvariant()
+Assert-That ((Invoke-Setup $installers[1] @("/DIR=`"$capitals`"") (Join-Path $logs 'capitals-dir.log')) -eq 0) 'The default folder, spelled in capitals, was refused.'
+Uninstall $installDir (Join-Path $logs 'capitals-uninstall.log')
 Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'job-1.log')) -eq 0) 'The first install failed.'
 Assert-That ((Build-Of $installDir) -eq '1') 'The installed build is not 1.'
 Assert-That ([Environment]::GetEnvironmentVariable('Path', 'User') -eq "$neighbours;$installDir") 'The install did not append its directory to the user PATH and nothing else.'
@@ -150,6 +217,11 @@ Assert-That ([Environment]::GetEnvironmentVariable('Path', 'User') -eq "$neighbo
 # LoginItem.InstallerAppId, which a test holds equal to the script's). Start at sign-in is written only by the copy that is there.
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{F055AFBC-531D-4541-9AB7-5F2808CFAD59}_is1'
 Assert-That ((Get-ItemProperty -Path $uninstallKey).InstallLocation -eq "$installDir\") "The installer recorded InstallLocation '$((Get-ItemProperty -Path $uninstallKey).InstallLocation)', not '$installDir\'."
+# The folder is never chosen (ADR 0015): the page is not shown and no previous install's folder is reused, which the script
+# must say; /DIR= is the part only a run can show, and it is refused above. Go's installation check accepts only the default.
+$script = Get-Content -Raw -LiteralPath (Join-Path $here '..\windows\installer\AgentQueue.iss')
+Assert-That ($script -match '(?m)^DisableDirPage=yes\s*$') 'The installer script must set DisableDirPage=yes.'
+Assert-That ($script -match '(?m)^UsePreviousAppDir=no\s*$') 'The installer script must set UsePreviousAppDir=no, so a previous install''s folder is not reused.'
 $daemon = Start-Process -FilePath $heavy -ArgumentList 'daemon' -PassThru -WindowStyle Hidden
 Wait-Until { & $heavy status --json 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 60 'the daemon to answer'
 $client = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden
