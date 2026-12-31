@@ -18,6 +18,10 @@ func Run(arguments []string, output io.Writer) error {
 	if len(arguments) == 0 {
 		return errors.New(usage)
 	}
+	// The acceptance helper of the Windows update test: throwaway keys and a loopback server, nothing that signs for the project.
+	if arguments[0] == "windows-acceptance" {
+		return LocalWindowsFeed(arguments[1:], output)
+	}
 	flags := flag.NewFlagSet("queue-pages "+arguments[0], flag.ContinueOnError)
 	tag := flags.String("expected-tag", "", "Requested public release tag")
 	commit := flags.String("expected-commit", "", "Requested full source commit")

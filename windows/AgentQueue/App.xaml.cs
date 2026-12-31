@@ -4,6 +4,7 @@ using AgentQueue.Core.Supervision;
 using AgentQueue.Supervision;
 using AgentQueue.Status;
 using AgentQueue.Tray;
+using AgentQueue.Updates;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 
@@ -18,6 +19,11 @@ public partial class App : Application, IDisposable
     private HelperSupervisor? supervisor;
     private bool disposed;
     private bool monitorStarted;
+    private UpdateService? updates;
+    private bool updatesRunning;
+#if TEST_HOOKS
+    private RecordedUpdates? recordedUpdates;
+#endif
     // Before every start attempt, a helper a killed installer left renamed is put back, and the first time the old images
     // that remain are deleted, all under the installer's mutex; the supervisor says why a helper could not be put back and
     // tries again at its own pace (ADR 0015).
@@ -102,12 +108,20 @@ public partial class App : Application, IDisposable
         var registry = new WindowsLoginRegistry();
 #endif
         var login = new LoginItem(registry, Environment.ProcessPath ?? throw new InvalidOperationException("Windows did not say where this app runs from."));
-        window = new MainWindow(monitor, options, login);
+        // The updater (ADR 0015): the recorded one for a capture of the About and updates page, else the real one. It starts once the helpers are up.
+        var ui = DispatcherQueue.GetForCurrentThread();
+#if TEST_HOOKS
+        if (options.UpdatesFixture is { } recordedName) updates = (recordedUpdates = RecordedUpdates.Create(recordedName, ui)).Service;
+#endif
+        updates ??= UpdateService.Create(ui, () => supervisor?.Setup is { Kind: SetupKind.Attention or SetupKind.Stalled or SetupKind.Mismatch }, () => Fault.Run(() => QuitAsync(null)), () => window?.ShowPage("updates"));
+        window = new MainWindow(monitor, options, login, updates);
         window.QuitRequested = () => Fault.Run(() => QuitAsync(null));
         // Once Go has recorded a phone-access change the page tells the helper supervisor, which starts or stops the service. A recorded run has no helpers: it notes the
         // request, so the launch check can see that it was made.
         window.HelpersPhoneAccess = on => supervisor is { } helpers ? helpers.SetPhoneAccessAsync(on) : Task.CompletedTask;
         tray = new TrayIcon(OnTrayCommand, () => window.RefreshIcon(), Fault.Report);
+        tray.SetUpdate(updates.Lines);
+        updates.Changed += () => tray?.SetUpdate(updates.Lines);
         var queue = DispatcherQueue.GetForCurrentThread();
         // A later launch's request, and any that waited while this one started, are served on this thread; the launch ends once it was.
         SingleInstance.AcceptRequests(request => Serve(queue, request));
@@ -139,6 +153,7 @@ public partial class App : Application, IDisposable
         if (options.SetupFixture is { } recordedSetup) ShowRecordedSetup(recordedSetup);
 #endif
 #if TEST_HOOKS
+        if (recordedUpdates is not null) Fault.Run(recordedUpdates.PrepareAsync);
         if (options.SmokeReport is not null) StartSmokeReport(queue);
 #endif
     }
@@ -152,6 +167,7 @@ public partial class App : Application, IDisposable
         StopSmokeReport();
 #endif
         if (monitor is not null) monitor.Changed -= OnQueueChanged;
+        updates?.Dispose();
         tray?.Dispose();
         SingleInstance.Release();
         GC.SuppressFinalize(this);
@@ -166,6 +182,9 @@ public partial class App : Application, IDisposable
                 break;
             case TrayCommand.Settings:
                 window?.ShowSettings();
+                break;
+            case TrayCommand.InstallUpdate:
+                window?.ShowPage("updates");
                 break;
             case TrayCommand.Retry:
                 if (supervisor is { } retrying) Fault.Run(retrying.RetryAsync);
@@ -239,6 +258,12 @@ public partial class App : Application, IDisposable
         window?.ShowStartup(helpers.Startup, helpers.Message, helpers.RetryAsync);
         window?.ShowSetup(helpers.Setup, helpers.CheckAgainAsync, helpers.SuperviseProcessId != 0);
         if (helpers.Startup is Startup.Ready or Startup.Failed) StartMonitor();
+        // Once the helpers are up, an update that finished releases its drain, and a check that is due runs.
+        if (helpers.Startup == Startup.Ready && !updatesRunning)
+        {
+            updatesRunning = true;
+            updates?.Start();
+        }
         OnQueueChanged();
     }
 

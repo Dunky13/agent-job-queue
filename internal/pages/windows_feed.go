@@ -37,11 +37,19 @@ type windowsRelease struct {
 	Build     int
 	Tag       string
 	Installer string // file name of the release asset
+	// Base replaces the public releases address in an acceptance run against a local server; a delivery never sets it.
+	Base string
 }
 
-func (r windowsRelease) releaseURL() string { return releasesURL + "/tag/" + r.Tag }
+func (r windowsRelease) releases() string {
+	if r.Base != "" {
+		return r.Base
+	}
+	return releasesURL
+}
+func (r windowsRelease) releaseURL() string { return r.releases() + "/tag/" + r.Tag }
 func (r windowsRelease) downloadURL() string {
-	return releasesURL + "/download/" + r.Tag + "/" + r.Installer
+	return r.releases() + "/download/" + r.Tag + "/" + r.Installer
 }
 
 // installerNameFor is the only installer a release of this version may publish, signed or, without a certificate, named so.
@@ -69,7 +77,7 @@ func renderWindowsAppcast(r windowsRelease, length int64, signature string) stri
     </item>
   </channel>
 </rss>
-`, releasesURL, html.EscapeString(r.Version), r.Build, html.EscapeString(r.releaseURL()),
+`, r.releases(), html.EscapeString(r.Version), r.Build, html.EscapeString(r.releaseURL()),
 		html.EscapeString(fmt.Sprintf(windowsDescription, r.Version, r.Build)), html.EscapeString(r.downloadURL()), length, signature)
 }
 

@@ -3,8 +3,8 @@ using static AgentQueue.Tray.NativeMethods;
 
 namespace AgentQueue.Tray;
 
-/// <summary>What the icon's menu can ask the app to do (the Mac's status item menu, without its update lines).</summary>
-internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3, Retry = 4 }
+/// <summary>What the icon's menu can ask the app to do (the Mac's status item menu).</summary>
+internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3, Retry = 4, InstallUpdate = 5 }
 
 /// <summary>
 /// The notification-area icon, on <c>Shell_NotifyIcon</c> with version 4 callbacks. It owns a hidden top-level
@@ -29,6 +29,7 @@ internal sealed class TrayIcon : IDisposable
     private bool disposed;
     private string startupLine = "";
     private bool canRetry;
+    private AgentQueue.Core.Updates.TrayUpdateLines updateLines = AgentQueue.Core.Updates.TrayUpdateLines.None;
 
     public TrayIcon(Action<TrayCommand> onCommand, Action themeChanged, Action<Exception> onFault)
     {
@@ -75,6 +76,9 @@ internal sealed class TrayIcon : IDisposable
 
     /// <summary>The helpers' startup line the menu shows above its items ("Starting…", or a failure), with Retry for a failure.</summary>
     public void SetStartup(string line, bool retry) => (startupLine, canRetry) = (line, retry);
+
+    /// <summary>The update lines the menu shows above its other items: Install Update while one waits, and the waiting line while Go's gate holds the restart (the Mac's menu).</summary>
+    public void SetUpdate(AgentQueue.Core.Updates.TrayUpdateLines lines) => updateLines = lines;
 
     private NotifyIconData Data(uint flags)
     {
@@ -175,6 +179,9 @@ internal sealed class TrayIcon : IDisposable
         var menu = CreatePopupMenu();
         try
         {
+            if (updateLines.InstallTitle is { } install) _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.InstallUpdate, install);
+            if (updateLines.WaitingLine is { } waiting) _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, UIntPtr.Zero, waiting);
+            if (updateLines.InstallTitle is not null || updateLines.WaitingLine is not null) _ = AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
             if (startupLine.Length > 0)
             {
                 _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, UIntPtr.Zero, startupLine);

@@ -2,6 +2,7 @@ using AgentQueue.Core.Shell;
 using AgentQueue.Core.Supervision;
 using AgentQueue.Pages;
 using AgentQueue.Status;
+using AgentQueue.Updates;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -20,11 +21,14 @@ public sealed partial class MainWindow : Window
     private AgentsPage? agentsPage;
     private PhonePage? phonePage;
     private PermissionsPage? permissionsPage;
+    private UpdatesPage? updatesPage;
     private readonly LoginItem login;
     private readonly AssistSession assist;
+    private readonly UpdateService updates;
 
-    internal MainWindow(QueueMonitor monitor, StartupOptions options, LoginItem login)
+    internal MainWindow(QueueMonitor monitor, StartupOptions options, LoginItem login, UpdateService updates)
     {
+        this.updates = updates;
         this.monitor = monitor;
         this.options = options;
         this.login = login;
@@ -309,6 +313,9 @@ public sealed partial class MainWindow : Window
 
     internal bool PermissionsRead => permissionsPage?.HasRead ?? options.DebugPlaceholder;
 
+    /// <summary>Whether the About and updates page, if it is the open one, shows the recorded state it was asked for.</summary>
+    internal bool UpdatesRead => updatesPage is not null || options.DebugPlaceholder;
+
     /// <summary>Whether the Phone access page is polling the status, which it does while it and the window are on screen.</summary>
     internal bool PhoneListening => phonePage?.IsListening ?? false;
 
@@ -383,6 +390,10 @@ public sealed partial class MainWindow : Window
     internal Dictionary<string, string>? PhoneShown() => phonePage?.Shown();
 
     internal Task<PageProof>? ProvePermissionsAsync() => permissionsPage?.ProveAsync();
+
+    internal Task<PageProof>? ProveUpdatesAsync() => updatesPage?.ProveAsync();
+
+    internal Dictionary<string, string>? UpdatesShown() => updatesPage?.Shown();
 
     internal Dictionary<string, string>? PermissionsShown() => permissionsPage?.Shown();
 
@@ -523,6 +534,7 @@ public sealed partial class MainWindow : Window
             "agents" => agentsPage ??= new AgentsPage(monitor.Backend),
             "phoneAccess" => phonePage ??= new PhonePage(monitor, on => HelpersPhoneAccess(on)),
             "permissions" => permissionsPage ??= new PermissionsPage(monitor.Backend),
+            "updates" => updatesPage ??= new UpdatesPage(updates, monitor.Backend.Desktop),
             _ => PageScaffold.Placeholder(page),
         };
         sender.Content = view;

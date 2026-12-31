@@ -438,4 +438,42 @@ public sealed class UpdateSessionTests
         Assert.Equal("The update to 0.2.0 · build 7 did not finish installing. Agent Queue is still on this build.", session.LastInstall);
         Assert.Equal((1, 0), (rig.Gate.Released, rig.Store.Settings.PendingBuild));
     }
+
+    [Fact]
+    public async Task TheViewWordsEachStateForThePageToDraw()
+    {
+        var rig = new Rig();
+        rig.Gate.Waiting = true;
+        rig.Gate.Held = new TaskCompletionSource();
+        rig.Source.DownloadHeld = new TaskCompletionSource();
+        var session = rig.Session();
+        var idle = UpdateView.From(session);
+        Assert.Equal(("0.1.0 · build 6", UpdateWords.Intro, "", true, false), (idle.Version, idle.Intro, idle.Line, idle.CanCheck, idle.CanInstall));
+        await session.CheckAsync(manual: true, CancellationToken.None);
+        var available = UpdateView.From(session);
+        Assert.Equal(("Agent Queue 0.2.0 · build 7 is available.", "Notes.", Offer.ReleaseUrl, "Install Update 0.2.0 · build 7…", true), (available.Line, available.Notes, available.NotesLink, available.InstallLabel, available.CanInstall));
+        var install = session.InstallAsync();
+        await Until(() => session.State == UpdateState.Downloading && session.Progress.Received == 5);
+        var downloading = UpdateView.From(session);
+        Assert.Equal(0.5, downloading.Progress);
+        Assert.StartsWith("Downloading Agent Queue 0.2.0 · build 7… ", downloading.Line, StringComparison.Ordinal);
+        Assert.Equal((true, false, null, null), (downloading.CanCancel, downloading.CanInstall, downloading.Notes, downloading.InstallLabel));
+        rig.Source.DownloadHeld.SetResult();
+        await Until(() => session.State == UpdateState.Waiting);
+        var waiting = UpdateView.From(session);
+        Assert.Equal((UpdateWords.WaitingRefused, true, true), (waiting.Line, waiting.Indeterminate, waiting.CanCancel));
+        rig.Gate.Held.SetResult();
+        await install;
+        Assert.Equal(UpdateWords.Starting, UpdateView.From(session).Line);
+
+        var failed = new Rig();
+        failed.Source.Result = UpdateCheck.Failed("The update server could not be reached.");
+        var broken = failed.Session();
+        await broken.CheckAsync(manual: true, CancellationToken.None);
+        Assert.Equal(("Could not check for updates. The update server could not be reached.", true), (UpdateView.From(broken).Failure, UpdateView.From(broken).CanCheck));
+
+        var untracked = new Rig { Build = new UpdateBuild("0.1.0", 0, false, null, UpdateBuild.ProductionFeed, null) };
+        var view = UpdateView.From(untracked.Session());
+        Assert.Equal((UpdateWords.UntrackedReason, null, false, false, false, "0.1.0 · untracked build"), (view.Line, view.Intro, view.CanCheck, view.AutomaticUsable, view.CanInstall, view.Version));
+    }
 }

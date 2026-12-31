@@ -43,6 +43,7 @@ public static class UpdateWords
     public const string AutomaticNote = "Once a day, Agent Queue reads its signed update feed from dunky13.github.io and tells you when a newer build exists. The request shows your internet address and this build's number, and carries no identifier, profile or queue data. An update is downloaded and installed only when you choose Install Update.";
     public const string SaveFailed = "Could not save this choice. {}";
     public const string NotificationBody = "Open Agent Queue to install it, or choose Install Update in the notification-area menu.";
+    public const string OpenFailed = "Cannot open the page: {}";
     public const string Unexpected = "The update check returned an answer this app does not understand.";
 
     /// <summary>"0.1.0 · build 6", "0.1.0 · untracked build", "0.1.0 · build 6 (untracked)" for a build that was numbered but not published: the Mac's display.</summary>
