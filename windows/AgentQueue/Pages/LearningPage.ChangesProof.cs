@@ -195,7 +195,7 @@ internal sealed partial class LearningPage
         UpdateLayout();
         Check("a refresh keeps what was typed", inspector.NameBox.Text == "Kept while refreshing" && session.HasUnsavedCorrections);
         Check("a narrow window keeps the group and what was typed, and the group is the page", session.Selected == sig && inspector.NameBox.Text == "Kept while refreshing" && InspectorIsAPage);
-        Check("what a change said is above the group when the group is the page", outcomeBanner.Visibility == Visibility.Visible && outcomeBanner.ActualHeight > 0 && Said() == "Workload corrections saved.");
+        Check("what a change said is above the group when the group is the page", outcomeBanner.Visibility == Visibility.Visible && outcomeBanner.ActualHeight > 0 && Said() == "Workload ungrouped. Its measurements are preserved and it stays out of automatic grouping.");
         session.SetNarrow(false);
         UpdateLayout();
         Press(inspector.ReloadButton);
