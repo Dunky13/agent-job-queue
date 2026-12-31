@@ -13,6 +13,10 @@ internal static class AssistNative
     public const uint StartfUseStdHandles = 0x100, HandleFlagInherit = 0x1, KillOnJobClose = 0x2000;
     public const int JobObjectBasicAccounting = 1, JobObjectAssociateCompletionPort = 7, JobObjectExtendedLimit = 9;
     public const uint JobMessageActiveProcessZero = 4, WaitTimeout = 258;
+    // Deleting by handle: DELETE access, every share mode, open what is there and not what a link points to, and a disposition of delete with POSIX semantics that ignores the read-only attribute.
+    public const uint Delete = 0x10000, ShareAll = 0x7, OpenExisting = 3, OpenReparsePoint = 0x00200000;
+    public const int FileDispositionInfoEx = 21;
+    public const uint DispositionDelete = 0x1, DispositionPosixSemantics = 0x2, DispositionIgnoreReadOnly = 0x10;
     public static readonly IntPtr HandleList = (IntPtr)0x00020002; // PROC_THREAD_ATTRIBUTE_HANDLE_LIST
 
     [StructLayout(LayoutKind.Sequential)]
@@ -81,14 +85,6 @@ internal static class AssistNative
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct ByHandleFileInformation
-    {
-        public uint FileAttributes;
-        public long CreationTime, LastAccessTime, LastWriteTime;
-        public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
     public struct CompletionPort
     {
         public IntPtr Key, Port;
@@ -129,9 +125,12 @@ internal static class AssistNative
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool QueryInformationJobObject(SafeFileHandle job, int information, out BasicAccounting value, uint size, IntPtr returned);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "CreateFileW", ExactSpelling = true)]
+    public static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool GetFileInformationByHandle(SafeFileHandle file, out ByHandleFileInformation information);
+    public static extern bool SetFileInformationByHandle(SafeFileHandle file, int information, ref uint value, uint size);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "CreateDirectoryW", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

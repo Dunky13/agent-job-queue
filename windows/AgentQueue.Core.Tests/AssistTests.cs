@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AgentQueue.Core.Cli;
@@ -375,5 +376,31 @@ public sealed class AssistTests
     {
         // Messages that arrive (true) do not make a job with a process in it empty; only the count does, and the limit ends the wait, false.
         Assert.False(JobEmpty.Wait(() => 1, _ => true, TimeSpan.FromMilliseconds(30), TimeSpan.FromMilliseconds(5)));
+    }
+
+    // ---- The layouts the Win32 calls are made with --------------------------------------------------------------------------------------
+
+    // Each structure is the size and has the members at the offsets Windows documents, for 64 bits (the app's only platform). A member of a different size in the middle of one
+    // moves every member after it, which compiles and runs and reads the wrong number.
+    [Fact]
+    public void EveryStructureHasTheLayoutWindowsDocuments()
+    {
+        if (IntPtr.Size != 8) return;
+        static int Offset<T>(string member) => (int)Marshal.OffsetOf<T>(member);
+        Assert.Equal(24, Marshal.SizeOf<AssistNative.SecurityAttributes>());
+        Assert.Equal(8, Offset<AssistNative.SecurityAttributes>("SecurityDescriptor"));
+        Assert.Equal(104, Marshal.SizeOf<AssistNative.StartupInfo>());
+        Assert.Equal(60, Offset<AssistNative.StartupInfo>("Flags"));
+        Assert.Equal(80, Offset<AssistNative.StartupInfo>("StdInput"));
+        Assert.Equal(112, Marshal.SizeOf<AssistNative.StartupInfoEx>());
+        Assert.Equal(104, Offset<AssistNative.StartupInfoEx>("AttributeList"));
+        Assert.Equal(24, Marshal.SizeOf<AssistNative.ProcessInformation>());
+        Assert.Equal(16, Offset<AssistNative.ProcessInformation>("ProcessId"));
+        Assert.Equal(64, Marshal.SizeOf<AssistNative.BasicLimit>());
+        Assert.Equal(16, Offset<AssistNative.BasicLimit>("LimitFlags"));
+        Assert.Equal(144, Marshal.SizeOf<AssistNative.ExtendedLimit>());
+        Assert.Equal(48, Marshal.SizeOf<AssistNative.BasicAccounting>());
+        Assert.Equal(40, Offset<AssistNative.BasicAccounting>("ActiveProcesses"));
+        Assert.Equal(16, Marshal.SizeOf<AssistNative.CompletionPort>());
     }
 }

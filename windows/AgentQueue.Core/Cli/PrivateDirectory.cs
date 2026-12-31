@@ -75,17 +75,15 @@ public sealed class PrivateDirectory : IDisposable
             && only.IdentityReference.Equals(user);
     }
 
-    private static uint LinkCount(string file)
+    // Deletes a file, or the name of a hard link to one, by a handle opened without following a link, with a disposition that ignores the read-only attribute: nothing about
+    // the file's attributes is changed, so a harness's link to a file elsewhere cannot make this clear that file's flags.
+    private static void DeleteFile(string path)
     {
-        try
-        {
-            using var handle = File.OpenHandle(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return AssistNative.GetFileInformationByHandle(handle, out var information) ? information.NumberOfLinks : uint.MaxValue;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            return uint.MaxValue;
-        }
+        using var handle = AssistNative.CreateFile(path, AssistNative.Delete, AssistNative.ShareAll, IntPtr.Zero, AssistNative.OpenExisting, AssistNative.OpenReparsePoint, IntPtr.Zero);
+        if (handle.IsInvalid) throw new IOException(new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()).Message, Marshal.GetLastWin32Error());
+        var flags = AssistNative.DispositionDelete | AssistNative.DispositionPosixSemantics | AssistNative.DispositionIgnoreReadOnly;
+        if (!AssistNative.SetFileInformationByHandle(handle, AssistNative.FileDispositionInfoEx, ref flags, sizeof(uint)))
+            throw new IOException(new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()).Message, Marshal.GetLastWin32Error());
     }
 
     public void Dispose()
@@ -109,7 +107,7 @@ public sealed class PrivateDirectory : IDisposable
 
     /// <summary>
     /// Removes a directory and what is in it. A link in it (a symbolic link or a junction, which the harness may have made to anywhere) is removed itself, and the
-    /// directory it points to is neither entered nor touched; read-only files are made writable first.
+    /// directory it points to is neither entered nor touched; read-only files are deleted by handle without changing their attributes.
     /// </summary>
     public static void DeleteTree(string path)
     {
@@ -126,9 +124,7 @@ public sealed class PrivateDirectory : IDisposable
             else if (entry is DirectoryInfo child) DeleteTree(child.FullName);
             else
             {
-                // A read-only file is made writable to be deleted, unless the harness linked it to a file somewhere else: attributes belong to the file and not to the link.
-                if (entry.Attributes.HasFlag(FileAttributes.ReadOnly) && LinkCount(entry.FullName) == 1) entry.Attributes = FileAttributes.Normal;
-                entry.Delete();
+                DeleteFile(entry.FullName);
             }
         }
         directory.Delete();

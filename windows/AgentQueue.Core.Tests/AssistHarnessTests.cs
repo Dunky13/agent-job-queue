@@ -38,6 +38,8 @@ public sealed class AssistHarnessTests : IDisposable
     {
         // A stand-in that a failed test left running is ended here, so a failure never leaves ten minutes of sleeping processes behind it.
         foreach (var pid in started) Kill(pid);
+        // A test that failed may have left a read-only file; that must not hide the failure with another one.
+        foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
         Directory.Delete(directory, recursive: true);
     }
 
@@ -500,11 +502,11 @@ public sealed class AssistHarnessTests : IDisposable
             Assert.Equal(0, link.ExitCode);
         }
         created.Dispose();
-        // Attributes belong to the file, not to the link, so the delete does not clear them: it fails on the read-only link, which is left, and the file outside is as it was.
-        Assert.False(created.Removed);
+        // The delete is by handle and ignores the read-only attribute: the link goes, the directory goes, and the file outside is as it was (attributes belong to the file and not to the link).
+        Assert.True(created.Removed);
+        Assert.False(Directory.Exists(created.Path));
+        Assert.True(File.Exists(outside));
         Assert.True(File.GetAttributes(outside).HasFlag(FileAttributes.ReadOnly));
-        File.SetAttributes(linked, FileAttributes.Normal);
-        PrivateDirectory.DeleteTree(created.Path);
         File.SetAttributes(outside, FileAttributes.Normal);
     }
 
