@@ -455,17 +455,22 @@ fn live(app: &adw::Application) {
     let asked = scratch.asked();
     assert_eq!(asked[0], list(50, "", ""), "{asked:?}");
     assert_eq!(asked[1], list(100, "", ""), "{asked:?}");
+    // Previous counts from the page on screen, not from the one that was asked: Go answers page 50 to a request for 100 (the
+    // list shrank), and the next Previous goes to 0, not to the page already shown.
+    scratch.put("catalog", &page_of(120, 50));
+    page.controls().previous.emit_clicked();
+    settled(&shell, "back, to a page that moved");
+    assert_eq!(scratch.asked()[0], list(100, "", ""));
     scratch.put("catalog", &page_of(120, 0));
     page.controls().previous.emit_clicked();
-    settled(&shell, "back to the first");
-    scratch.asked();
+    settled(&shell, "back from the page that moved");
+    let asked = scratch.asked();
+    assert_eq!(asked[0], list(0, "", ""), "{asked:?}");
 
     // Search applies on Return, trimmed, over every page; the filters keep it.
     let controls = page.controls();
-    controls.search.set_text("  race tests ");
-    controls.search.emit_by_name::<()>("search-changed", &[]);
-    pump();
     let reads = page.reads();
+    controls.search.set_text("  race tests ");
     controls.search.emit_by_name::<()>("search-changed", &[]);
     pump();
     assert_eq!(page.reads(), reads, "typing asks for nothing until Return");

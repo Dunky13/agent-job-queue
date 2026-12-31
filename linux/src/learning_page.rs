@@ -4,8 +4,9 @@
 //! The list sits beside the group, which overlays it when the window is narrow (spec section 2, Inspector).
 //!
 //! Reads overlap on purpose: the controls stay usable while one is on its way, so keyboard focus is never taken from the person.
-//! Every request is built from what was last *asked*, not what was last answered; one read of each kind runs at a time, the
-//! newest request waits for it, and an answer that is not for the newest request is dropped.
+//! Every request is built from what was last *asked*, not what was last answered; one read of the list and one of a group
+//! run at a time, the newest request of each waits for it, and an answer that is not for the newest request is dropped. A
+//! search or a page step among a group's workloads asked while another read runs is not sent, as on the Mac.
 
 use crate::client::ClientError;
 use crate::learning::{self, Backend, Catalog, Detail, Filter, PAGE_SIZE, Profile, copy};
@@ -233,12 +234,6 @@ fn icon_button(icon: &str, name: &str) -> gtk::Button {
         .build();
     named(&button, name);
     button
-}
-
-/// Go's text goes into widgets as text: a status page's description is parsed as markup, so a `&` or a `<` in a path would
-/// blank it.
-fn plain(text: &str) -> String {
-    glib::markup_escape_text(text).to_string()
 }
 
 /// Shows a choice shortened at the end, with the whole of it as its tooltip, so a long project name cannot widen the filters.
@@ -909,6 +904,8 @@ impl LearningPage {
                         state.catalog = Some(catalog);
                         state.submitted = request.query;
                         state.filter = request.filter;
+                        // The page on screen is the page Go answered (it may be an earlier one), so steps count from it.
+                        state.asked = None;
                     }
                     Ok(Err(error)) => {
                         let words = if after_change == Some(true) {
@@ -1164,7 +1161,7 @@ impl LearningPage {
                 .list_error
                 .as_deref()
                 .and_then(|e| e.strip_prefix(copy::LOAD_FAILED.trim_end_matches("{}")))
-                .map_or(String::new(), |e| plain(e.trim()));
+                .map_or(String::new(), |e| crate::agents::escape(e.trim()));
             self.empty.set_description(Some(&raw));
         } else {
             let words = if filtered {
