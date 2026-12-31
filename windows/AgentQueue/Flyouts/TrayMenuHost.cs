@@ -139,7 +139,12 @@ internal sealed partial class TrayMenuHost
             menu.Items.Add(entry);
         }
 #if TEST_HOOKS
-        menu.Opened += (_, _) => openedSignal?.TrySetResult();
+        menu.Opened += (_, _) =>
+        {
+            Opens++;
+            PanelJournal.Write("menu opened");
+            openedSignal?.TrySetResult();
+        };
 #endif
         menu.Closed += (_, _) =>
         {
