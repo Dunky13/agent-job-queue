@@ -21,6 +21,12 @@ internal interface IDesktop
     /// </summary>
     void Reveal(string path);
 
+    /// <summary>
+    /// Shows one of the installed programs in File Explorer, the file selected, or its folder when the file is gone (the usual reason it is named): only
+    /// <c>AgentQueue.exe</c>, <c>agent-heavy.exe</c> or <c>agent-remote.exe</c> in the folder this app runs from (<see cref="AgentQueue.Core.Shell.InstalledProgram"/>); any other path is refused.
+    /// </summary>
+    void RevealProgram(string path);
+
     /// <summary>Opens the phone address in the browser. Only an <c>https</c> address: nothing else is handed to the shell.</summary>
     void OpenAddress(string url);
 
@@ -56,6 +62,17 @@ internal sealed class ShellDesktop : IDesktop
         // explorer.exe from the Windows directory, never found through the search path; /select, names the file to highlight in its folder.
         var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
         using var _ = Process.Start(new ProcessStartInfo(explorer) { UseShellExecute = false, Arguments = "/select,\"" + path + "\"" });
+    }
+
+    public void RevealProgram(string path)
+    {
+        var directory = AppContext.BaseDirectory;
+        var program = AgentQueue.Core.Shell.InstalledProgram.Expected(path, directory)
+            ?? throw new InvalidOperationException($"{Path.GetFileName(path)} is not one of the programs Agent Queue installs.");
+        // explorer.exe from the Windows directory, never found through the search path. A missing program is why the person is here, so its folder opens instead.
+        var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        var arguments = File.Exists(program) ? "/select,\"" + program + "\"" : "\"" + Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)) + "\"";
+        using var _ = Process.Start(new ProcessStartInfo(explorer) { UseShellExecute = false, Arguments = arguments });
     }
 
     public void OpenAddress(string url)
@@ -118,6 +135,12 @@ internal sealed class RecordingDesktop : IDesktop
     {
         Refuse();
         Record("reveal", path);
+    }
+
+    public void RevealProgram(string path)
+    {
+        Refuse();
+        Record("reveal-program", path);
     }
 
     public void OpenAddress(string url)

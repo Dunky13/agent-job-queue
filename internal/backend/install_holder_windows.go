@@ -165,8 +165,8 @@ var errHolderExiting = errors.New("the holder is a daemon still exiting from a r
 // `supervise` whose own parent is gone. Setup waits for an exiting holder's lock to clear and then refuses (ADR 0014).
 // A renamed image whose old app still runs is refused.
 //
-// Nothing calls this yet: Windows setup does not exist until the settings work package, which calls it where the macOS
-// and Linux paths call installAppOwnsHolder. The tests pin the contract.
+// `setup next` calls it for each holder of the queue's lifetime locks (windowsSetupLocks), where the macOS and Linux paths
+// call installAppOwnsHolder. The tests pin the contract with real processes.
 func installWindowsHolderState(directory, helper string, pid int) error {
 	refusal := installAppOwnsHolder(directory, helper, pid)
 	if refusal == nil {

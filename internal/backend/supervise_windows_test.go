@@ -305,7 +305,8 @@ func TestWindowsSuperviseNeverLaunchesAPhoneServiceWhoseBuildChanged(t *testing.
 	winUntil(t, 20*time.Second, "the phone service launching", func() bool { return launches() == 1 })
 }
 
-// With no daemon the gate does not wait for one, and setup next says it is not available instead of "none".
+// With no daemon the gate does not wait for one, and setup next, run from a copy that is not in the installer's folder, asks
+// about that instead of saying "none".
 func TestWindowsUpdateGateWithNoDaemonAndSetupNext(t *testing.T) {
 	q := newWinQueue(t, false)
 	cmd := exec.Command(q.exe, "update-gate", "run", "--json")
@@ -323,9 +324,11 @@ func TestWindowsUpdateGateWithNoDaemonAndSetupNext(t *testing.T) {
 	next.Env = q.environment
 	var nextOut, nextErr bytes.Buffer
 	next.Stdout, next.Stderr = &nextOut, &nextErr
-	err := next.Run()
-	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 125 || nextOut.Len() != 0 || !strings.Contains(nextErr.String(), "not available on Windows") {
-		t.Fatalf("setup next on Windows: %v %q %q", err, nextOut.String(), nextErr.String())
+	if err := next.Run(); err != nil || nextErr.Len() != 0 {
+		t.Fatalf("setup next on Windows: %v %q", err, nextErr.String())
+	}
+	if !strings.HasPrefix(nextOut.String(), `{"schemaVersion":1,"action":"ask","reason":"Agent Queue is not where its installer puts it","issues":[{"id":"app-location"`) {
+		t.Fatalf("setup next from a copy outside the installer's folder: %q", nextOut.String())
 	}
 }
 

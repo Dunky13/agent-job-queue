@@ -86,6 +86,68 @@ public sealed partial class MainWindow : Window
     }
 
     private Func<Task>? retryStartup;
+    private SetupView? setupView;
+    private SetupState? lastSetup;
+    private bool setupRequested, setupVisible;
+    private Func<Task>? checkSetupAgain;
+
+    /// <summary>What the setup page's Quit does: the app's own quit, set by the app.</summary>
+    internal Action QuitRequested { get; set; } = () => { };
+
+    /// <summary>
+    /// The setup page's state. It is up while Go asks the operator about a requirement, a wait ran out or the check could not answer; and, for a person who asked
+    /// for it (<c>--setup</c>, <see cref="RequestSetup"/>), also while it checks and when all is well, until Done. A start with a sound install never shows it: the
+    /// check's answer is Ready before anyone could look. It takes the navigation view's place meanwhile, so nothing behind it can take the keyboard.
+    /// </summary>
+    internal void ShowSetup(SetupState? state, Func<Task>? checkAgain = null)
+    {
+        if (checkAgain is not null) checkSetupAgain = checkAgain;
+        if (state is null) return;
+        lastSetup = state;
+        if (!state.ShowsPage(setupRequested, setupVisible))
+        {
+            HideSetup();
+            return;
+        }
+        var arriving = !setupVisible;
+        if (setupView is null)
+        {
+            setupView = new SetupView(monitor.Backend.Desktop, () => checkSetupAgain?.Invoke() ?? Task.CompletedTask, () =>
+            {
+                setupRequested = false;
+                HideSetup();
+            }, () => QuitRequested());
+            Grid.SetRow(setupView, 3);
+            Root.Children.Add(setupView);
+        }
+        setupVisible = true;
+        SetupEverShown = true;
+        Navigation.Visibility = Visibility.Collapsed;
+        StartupBar.Visibility = Visibility.Collapsed;
+        setupView.Visibility = Visibility.Visible;
+        setupView.Show(state);
+        if (arriving) _ = setupView.FocusPrimary();
+    }
+
+    /// <summary>Whether the setup page has been up at any time in this run: a start with a sound install never shows it.</summary>
+    internal bool SetupEverShown { get; private set; }
+
+    private void HideSetup()
+    {
+        if (!setupVisible || setupView is null) return;
+        setupVisible = false;
+        setupView.Visibility = Visibility.Collapsed;
+        Navigation.Visibility = Visibility.Visible;
+        StartupBar.Visibility = StartupBar.IsOpen ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Asks for the setup page (<c>--setup</c>, a second launch's too): it shows the last answer, or the check under way, even when all is well.</summary>
+    internal void RequestSetup()
+    {
+        setupRequested = true;
+        ShowSetup(lastSetup ?? SetupState.Checking);
+        Reveal();
+    }
 
     /// <summary>
     /// The helpers' startup, as <c>supervise</c> reports it: "Starting…" while they come up, and a failure with its reason
@@ -98,7 +160,7 @@ public sealed partial class MainWindow : Window
         StartupBar.Severity = state == Startup.Failed ? InfoBarSeverity.Error : InfoBarSeverity.Informational;
         StartupBar.Message = message;
         StartupRetry.Visibility = state == Startup.Failed ? Visibility.Visible : Visibility.Collapsed;
-        StartupBar.Visibility = StartupBar.IsOpen ? Visibility.Visible : Visibility.Collapsed;
+        StartupBar.Visibility = StartupBar.IsOpen && !setupVisible ? Visibility.Visible : Visibility.Collapsed;
     }
 
     internal string StartupText => StartupBar.IsOpen ? StartupBar.Message : "";
@@ -197,6 +259,26 @@ public sealed partial class MainWindow : Window
     internal bool AgentsRead => agentsPage?.HasRead ?? options.DebugPlaceholder;
 
 #if TEST_HOOKS
+    /// <summary>Points a recorded run's check at another recorded answer; the page's proof swaps between the two Go wrote.</summary>
+    internal Action<string>? SwapRecordedSetup { get; set; }
+
+    internal Task<PageProof>? ProveSetupAsync() => setupView is { } view && SwapRecordedSetup is { } swap
+        ? view.ProveAsync(options.SetupFixture!, swap, () => setupVisible, () => { setupRequested = true; ShowSetup(lastSetup); })
+        : null;
+
+    /// <summary>The setup page and the check behind it, for the report: whether it was ever up, what it says, and what the supervisor's question cost.</summary>
+    internal Dictionary<string, object?> SetupShown(HelperSupervisor? supervisor)
+    {
+        var shown = setupView?.Shown() ?? [];
+        shown["kind"] = lastSetup?.Kind.ToString();
+        shown["pageShown"] = setupVisible;
+        shown["everShown"] = SetupEverShown;
+        shown["navigationShown"] = Navigation.Visibility == Visibility.Visible;
+        shown["asked"] = supervisor?.Setup?.Kind.ToString();
+        shown["askedMilliseconds"] = supervisor is null ? null : (long)supervisor.SetupTook.TotalMilliseconds;
+        return shown;
+    }
+
     internal Task<SystemPage.SystemProof>? ProveSystemAsync() => systemPage?.ProveAsync();
 
     internal Dictionary<string, string>? SystemShown() => systemPage?.Shown();

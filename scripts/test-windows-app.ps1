@@ -639,6 +639,48 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       $byName = @{}; foreach ($control in @($uia)) { if (-not $byName.ContainsKey($control.name)) { $byName[$control.name] = $control } }
       foreach ($expected in 'Refresh', 'Open Windows Security', 'Open Notification Settings') { Assert-That ($byName.ContainsKey($expected) -and [bool]$byName[$expected].enabled) "UI Automation has no usable button named '$expected': $(@($uia | ForEach-Object { $_.name }) -join ', ')." }
     }
+    if ($Prove -like 'setup-*') {
+      # The setup page over a recorded answer of `setup next` (Go's own, native/tests/fixtures/setup-next-windows-*.json): what it shows in the process, then the controls from
+      # outside it. 'setup-sound' is a start with a sound install, which shows nothing at all.
+      $setup = $result.setup
+      Assert-That ($null -ne $setup) 'the setup page reported nothing.'
+      if ($Prove -eq 'setup-sound') {
+        Assert-That (-not [bool]$setup.everShown -and -not [bool]$setup.pageShown -and [bool]$setup.navigationShown) "a start with a sound install showed the setup page (ever shown: $($setup.everShown))."
+        Assert-That ($setup.kind -eq 'Ready' -or $null -eq $setup.kind) "the setup state is '$($setup.kind)'."
+      } else {
+        Assert-That ([bool]$setup.pageShown -and -not [bool]$setup.navigationShown) 'the setup page is not up in place of the navigation view.'
+        Assert-That (-not $result.startupBar) "the startup bar shows '$($result.startupBar)' over the setup page."
+        if ($Prove -like 'setup-issue*') {
+          Assert-That ($setup.kind -eq 'Attention' -and $setup.headline -eq 'Review these requirements before continuing.') "the setup page says '$($setup.headline)' ($($setup.kind))."
+          Assert-That (@($setup.issues).Count -eq 1 -and @($setup.issues)[0] -like 'Agent Queue has a file that cannot be verified. agent-remote.exe:*') "the requirements are named $(@($setup.issues) -join ' | ')."
+          Assert-That ((@($setup.buttons) -join '|') -eq 'Download current release|Show affected file|Quit|Check again') "the buttons are $(@($setup.buttons) -join '|'), expected the recoveries, Quit and Check again."
+          $expectedControls = @('Download current release', 'Show affected file', 'Quit', 'Check again')
+        } else {
+          Assert-That ($setup.kind -eq 'Ready' -and $setup.headline -eq 'Agent Queue is set up.' -and $setup.note -eq 'The installation is sound and nothing is waiting.') "the setup page says '$($setup.headline)' / '$($setup.note)' ($($setup.kind))."
+          Assert-That (@($setup.issues).Count -eq 0) 'the all-good page lists a requirement.'
+          Assert-That ((@($setup.buttons) -join '|') -eq 'Quit|Check again|Done') "the buttons are $(@($setup.buttons) -join '|'), expected Quit, Check again and Done."
+          $expectedControls = @('Quit', 'Check again', 'Done')
+        }
+        Assert-That (-not [bool]$setup.checking) 'the setup page is still checking.'
+        $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Controls) | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read of the setup page failed." }
+        $byName = @{}; foreach ($control in @($uia)) { if (-not $byName.ContainsKey($control.name)) { $byName[$control.name] = $control } }
+        foreach ($expected in $expectedControls) { Assert-That ($byName.ContainsKey($expected) -and [bool]$byName[$expected].enabled) "UI Automation has no usable button named '$expected': $(@($uia | ForEach-Object { $_.name }) -join ', ')." }
+        if ($Prove -like '*-proof') {
+          $proof = $result.setupProof
+          Assert-That ($null -ne $proof) 'the setup page proof did not run.'
+          $checks = if ($proof.PSObject.Properties['Checks']) { @($proof.Checks.PSObject.Properties) } else { @() }
+          if ($proof.PSObject.Properties['Error'] -and $proof.Error) {
+            $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
+            $seenText = if ($proof.PSObject.Properties['Seen']) { $proof.Seen | ConvertTo-Json -Compress } else { '' }
+            throw "${Name}: the setup page proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
+          }
+          Assert-That ($checks.Count -ge 22) "the setup page proof ran $($checks.Count) checks, expected at least 22."
+          $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
+          if ($failed.Count -gt 0) { throw "${Name}: the setup page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.setup | ConvertTo-Json -Compress)" }
+        }
+      }
+    }
     if ($Prove -eq 'permissions-live') {
       # Windows' own answer, read by the app on this machine: whatever it says, the row is not left at Checking… and claims one of the words Windows can give.
       $permissions = $result.permissions
@@ -1087,6 +1129,18 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "permissions-narrow-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $ready, '--notifications-fixture', 'available', '--window-width', '700') $false $false '' $false $false 'permissions-state' $windowsShifted $windowsNow 4 0 @{ firewallWord = 'Allowed'; notificationsWord = 'Available' }
   Invoke-Case "permissions-proof-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $ready, '--notifications-fixture', 'available', '--prove-permissions') $false $false '' $false $false 'permissions' $windowsShifted $windowsNow 4 0
   Invoke-Case "permissions-live-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $ready, '--notifications-fixture', 'live') $false $false '' $false $false 'permissions-live' $windowsShifted $windowsNow 4 0
+  # Setup: Go's answers of `setup next` (written by TestWindowsSetupNextContractGolden), through the real page. A requirement, all is well (asked for with --setup), a start with a
+  # sound install (nothing shown), each narrow, and the page's own proof, which presses Check again between the two answers and Done.
+  $setupAsk = Join-Path $phoneFixtures 'setup-next-windows-ask.json'
+  $setupNone = Join-Path $phoneFixtures 'setup-next-windows-none.json'
+  $recordedQueue = @('--status-fixture', $fixture)
+  Invoke-Case "setup-issue-$theme" (@('--theme', $theme, '--setup-fixture', $setupAsk) + $recordedQueue) $false $false '' $true $false 'setup-issue' $windowsShifted $windowsNow 4 0
+  Invoke-Case "setup-issue-narrow-$theme" (@('--theme', $theme, '--setup-fixture', $setupAsk, '--window-width', '700') + $recordedQueue) $false $false '' $true $false 'setup-issue' $windowsShifted $windowsNow 4 0
+  Invoke-Case "setup-allgood-$theme" (@('--theme', $theme, '--setup', '--setup-fixture', $setupNone) + $recordedQueue) $false $false '' $true $false 'setup-allgood' $windowsShifted $windowsNow 4 0
+  Invoke-Case "setup-allgood-narrow-$theme" (@('--theme', $theme, '--setup', '--setup-fixture', $setupNone, '--window-width', '700') + $recordedQueue) $false $false '' $true $false 'setup-allgood' $windowsShifted $windowsNow 4 0
+  Invoke-Case "setup-sound-$theme" (@('--theme', $theme, '--setup-fixture', $setupNone) + $recordedQueue) $false $false '' $true $false 'setup-sound' $windowsShifted $windowsNow 4 0
+  Invoke-Case "setup-issue-proof-$theme" (@('--theme', $theme, '--setup-fixture', $setupAsk, '--prove-setup') + $recordedQueue) $false $false '' $true $false 'setup-issue-proof' $windowsShifted $windowsNow 4 0
+  Invoke-Case "setup-allgood-proof-$theme" (@('--theme', $theme, '--setup', '--setup-fixture', $setupNone, '--prove-setup') + $recordedQueue) $false $false '' $true $false 'setup-allgood-proof' $windowsShifted $windowsNow 4 0
   # The Queue page with Go's advice hint beside the limit (the advice is about a limit of 2, so the recorded queue has that limit here).
   Invoke-Case "queue-hint-$theme" @('--theme', $theme, '--advice-fixture', $advice) $false $false '' $false $false 'hint' $windowsLimit2 $windowsNow 4 4
   # The helpers' startup, as the window shows it while they come up and when they cannot start.

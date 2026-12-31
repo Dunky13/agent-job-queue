@@ -19,7 +19,7 @@ import (
 // not copy or register anything. This reads: it says whether the installation in the one place the installer uses is
 // sound, so a shell never has to decide that itself (ADR 0014, "Shells render, Go decides"). Where the Unix installer
 // starts and stops services, Windows has none to register: the app starts `supervise` itself, and a holder that the
-// installer's rename left behind is classified by installWindowsHolderState, which setup next will call (not built yet).
+// installer's rename left behind is classified by installWindowsHolderState, which `setup next` calls (setup_next_windows.go).
 
 // installReadInfo reads the installed build identity through a handle. The Windows installer writes no build-info.json, so
 // this only serves what a test or a manual install put under the data directory.

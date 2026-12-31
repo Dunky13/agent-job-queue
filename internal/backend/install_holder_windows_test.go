@@ -16,6 +16,12 @@ import (
 // copy takes its role from the environment, so the chain is made of real processes with the real image paths.
 const chainRoleVariable = "AGENT_QUEUE_TEST_CHAIN_ROLE"
 
+// holderLockVariable names a lifetime lock file that the helper role takes before it reports its process id, so the process
+// is the lock's holder the way a daemon is. The file is kept in holderLock: a collected handle would release the lock.
+const holderLockVariable = "AGENT_QUEUE_TEST_HOLDER_LOCK"
+
+var holderLock *os.File
+
 func init() {
 	role := os.Getenv(chainRoleVariable)
 	if role == "" {
@@ -64,6 +70,16 @@ func init() {
 		}
 		waitForStop()
 	case "helper":
+		if path := os.Getenv(holderLockVariable); path != "" {
+			file, err := openPrivate(path, openLockFile)
+			if err != nil {
+				os.Exit(3)
+			}
+			if _, busy, err := tryLock(file); err != nil || busy {
+				os.Exit(3)
+			}
+			holderLock = file
+		}
 		_ = os.WriteFile(filepath.Join(directory, "helper.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 		waitForStop()
 	}

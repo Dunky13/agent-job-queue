@@ -215,10 +215,73 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
   }
 }
 
+# The installer's own folder: the one place `setup next` calls an installation. A copy of the publish folder goes there, which on a developer's
+# machine would be somebody's installed app, so this runs on a CI runner only.
+function Invoke-SetupScenario([string]$Name, [bool]$Unsound) {
+  Write-Host "=== $Name"
+  if (-not $env:GITHUB_ACTIONS) { throw "$Name copies the app into the installer's folder, which is only for a CI runner." }
+  $installed = Join-Path $env:LOCALAPPDATA 'Programs\Agent Queue'
+  Assert-That (-not (Test-Path $installed)) "$installed exists already."
+  Stop-Everything
+  if (Test-Path $state) { Remove-Item -Recurse -Force $state }
+  New-Item -ItemType Directory -Force -Path (Split-Path $installed) | Out-Null
+  Copy-Item -Recurse -Path $directory.Path -Destination $installed
+  $app = $null
+  try {
+    $installedHeavy = Join-Path $installed 'agent-heavy.exe'
+    $answer = (& $installedHeavy setup next --json | Out-String).Trim()
+    Assert-That ($LASTEXITCODE -eq 0) "setup next exited $LASTEXITCODE."
+    Assert-That ($answer -eq '{"schemaVersion":1,"action":"none"}') "setup next answers '$answer' for a sound installation with nothing running."
+    if ($Unsound) { Remove-Item (Join-Path $installed 'agent-remote.exe') -Force }
+    $report = Join-Path $Output "$Name.json"
+    Remove-Item -ErrorAction SilentlyContinue $report, $crashLog
+    $app = Start-Process -FilePath (Join-Path $installed 'AgentQueue.exe') -ArgumentList @('--smoke-report', $report, '--await-startup') -PassThru
+    $script:Current = @{ App = $app; Client = $null; ClientOut = (Join-Path $Output "$Name-client.out.txt"); ClientErr = (Join-Path $Output "$Name-client.err.txt") }
+    Wait-Until { (Test-Path $report) -or $app.HasExited } 180 'the app wrote no startup report'
+    Assert-That (Test-Path $report) "the app exited with code $($app.ExitCode) before it reported."
+    Write-Host "report: $(Get-Content -Raw $report)"
+    $result = Get-Content -Raw $report | ConvertFrom-Json
+    if (-not $Unsound) {
+      Assert-That ($result.startup -eq 'Ready') "the helpers did not come up: $($result.startup) '$($result.startupMessage)'."
+      Assert-That (-not [bool]$result.setup.everShown -and -not [bool]$result.setup.pageShown -and [bool]$result.setup.navigationShown) 'a start with a sound installation showed the setup page.'
+      Assert-That ($result.setup.asked -eq 'Ready') "the check ended '$($result.setup.asked)'."
+      # What the question cost before supervise could start; a sound installation reads three files and three locks.
+      Assert-That ($null -ne $result.setup.askedMilliseconds -and [long]$result.setup.askedMilliseconds -lt 5000) "the setup question took $($result.setup.askedMilliseconds) ms."
+      Write-Host "the setup question took $($result.setup.askedMilliseconds) ms."
+      # The real chain holds the lifetime lock now: setup still says none, which is the Restart Manager naming the real daemon and the chain accepting it.
+      $answer = (& $installedHeavy setup next --json | Out-String).Trim()
+      Assert-That ($answer -eq '{"schemaVersion":1,"action":"none"}') "setup next answers '$answer' with the app's own helpers running."
+    } else {
+      Assert-That ($result.startup -eq 'Failed') "the app started although a program is missing: $($result.startup) '$($result.startupMessage)'."
+      Assert-That ($result.startupMessage -like 'Setup needs attention: Agent Queue has a file that cannot be verified*') "the startup line says '$($result.startupMessage)'."
+      Assert-That ([bool]$result.setup.pageShown -and $result.setup.kind -eq 'Attention') "the setup page is not up for the requirement: $($result.setup | ConvertTo-Json -Compress)."
+      Assert-That ((@($result.setup.buttons) -join '|') -eq 'Download current release|Show affected file|Quit|Check again') "the setup page's buttons are $(@($result.setup.buttons) -join '|')."
+      Assert-That (-not $result.superviseProcessId) 'supervise started although setup refused.'
+      Assert-That (-not (Get-Process agent-heavy -ErrorAction SilentlyContinue)) 'a queue helper is running although setup refused.'
+      # The program is put back and the app asked again by a second launch with --setup, as a person would after running the installer.
+      Copy-Item (Join-Path $directory.Path 'agent-remote.exe') (Join-Path $installed 'agent-remote.exe')
+      $second = Start-Process -FilePath (Join-Path $installed 'AgentQueue.exe') -ArgumentList @('--setup') -PassThru -Wait
+      Assert-That ($second.ExitCode -eq 0) "the second launch with --setup ended with $($second.ExitCode)."
+      Wait-Until { (Get-Process agent-heavy -ErrorAction SilentlyContinue) -and ($null -ne (& $installedHeavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue)) } 120 'the helpers did not come up after the program was put back'
+      $answer = (& $installedHeavy setup next --json | Out-String).Trim()
+      Assert-That ($answer -eq '{"schemaVersion":1,"action":"none"}') "setup next answers '$answer' once the program is back."
+    }
+    Assert-That (-not (Test-Path $crashLog)) "the app wrote a crash log: $(Get-Content -Raw $crashLog)"
+  } finally {
+    Save-Diagnostics $Name
+    if ($app) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
+    Stop-Everything
+    Remove-Item -Recurse -Force $installed -ErrorAction SilentlyContinue
+    $script:Current = $null
+  }
+}
+
 try {
-  Invoke-Scenario 'kill' @() $false
-  Invoke-Scenario 'quit' @('--quit-when-job-runs') $true 'graceful'
-  Invoke-Scenario 'forced' @('--quit-when-job-runs', '--quit-grace-ms', '1') $true 'forced' $true
+  Invoke-Scenario 'kill' @('--skip-setup-check') $false
+  Invoke-Scenario 'quit' @('--skip-setup-check', '--quit-when-job-runs') $true 'graceful'
+  Invoke-Scenario 'forced' @('--skip-setup-check', '--quit-when-job-runs', '--quit-grace-ms', '1') $true 'forced' $true
+  Invoke-SetupScenario 'setup-sound' $false
+  Invoke-SetupScenario 'setup-unsound' $true
   Write-Host 'Supervisor acceptance passed.'
 } finally {
   Stop-Everything

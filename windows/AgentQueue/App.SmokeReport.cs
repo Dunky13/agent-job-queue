@@ -14,8 +14,8 @@ public partial class App
 {
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, revisited, elapsedStarted;
-    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof, phoneProof, permissionsProof;
-    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted, phoneStarted, permissionsStarted;
+    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof, phoneProof, permissionsProof, setupProof;
+    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted, phoneStarted, permissionsStarted, setupStarted;
 
     private void ShowRecordedStartup(string state)
     {
@@ -102,6 +102,7 @@ public partial class App
             if (options.ProvePhone && !RunPageProof(window.ProvePhoneAsync, ref phoneStarted, phoneProof, proof => phoneProof = proof)) return;
             if (options.Page == "permissions" && !window.PermissionsRead) return;
             if (options.ProvePermissions && !RunPageProof(window.ProvePermissionsAsync, ref permissionsStarted, permissionsProof, proof => permissionsProof = proof)) return;
+            if (options.ProveSetup && !RunPageProof(window.ProveSetupAsync, ref setupStarted, setupProof, proof => setupProof = proof)) return;
             if (options.AwaitStartup && supervisor is not { Startup: Startup.Ready or Startup.Failed }) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
@@ -148,6 +149,8 @@ public partial class App
                 ["phoneListening"] = window.PhoneListening,
                 ["permissions"] = window.PermissionsShown(),
                 ["permissionsProof"] = permissionsProof,
+                ["setup"] = window.SetupShown(supervisor),
+                ["setupProof"] = setupProof,
                 ["queueNotes"] = window.QueueNotes(),
                 ["queueMeters"] = window.QueueMeters(),
                 ["queueHint"] = window.QueueHint(),

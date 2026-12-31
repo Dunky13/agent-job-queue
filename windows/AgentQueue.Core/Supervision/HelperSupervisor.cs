@@ -1,5 +1,6 @@
 using AgentQueue.Core.Cli;
 using AgentQueue.Core.Contract;
+using AgentQueue.Core.Shell;
 
 namespace AgentQueue.Core.Supervision;
 
@@ -60,6 +61,13 @@ public sealed class HelperSupervisor : IAsyncDisposable
     /// </summary>
     public static readonly TimeSpan ExitDrain = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// How often a <c>wait</c> from <c>setup next</c> is asked again, and for how many asks: thirty seconds at most (ADR 0014, the Windows holder
+    /// note), after which the wait is a requirement the operator sees (<see cref="SetupKind.Stalled"/>).
+    /// </summary>
+    public static readonly TimeSpan SetupPoll = TimeSpan.FromSeconds(2);
+    public const int SetupPolls = 15;
+
     private const string Unreadable = "The build of the helpers on disk cannot be read, so they were not started. Trying again.";
     private const string CouldNotPrepare = "Agent Queue could not prepare to start its helpers."; // the Mac's sentence; the cause is in Diagnostic
     private const string Restarting = "Agent Queue's helpers stopped unexpectedly. Restarting them.";
@@ -68,6 +76,8 @@ public sealed class HelperSupervisor : IAsyncDisposable
     // Runs before every attempt: puts back a helper an installer left renamed and, once, deletes the old images that remain.
     // It returns why a helper could not be put back, or null.
     private readonly Func<string?>? prepare;
+    // Asked before every start of supervise (ADR 0014, decision 6): supervise starts only when Go says there is nothing to do. Null for a run that has no helpers.
+    private readonly Func<CancellationToken, Task<SetupState>>? setup;
     private readonly string installDirectory;
     private readonly int ownBuild;
     private readonly ISuperviseLauncher launcher;
@@ -86,9 +96,10 @@ public sealed class HelperSupervisor : IAsyncDisposable
 
     public HelperSupervisor(string installDirectory, int ownBuild, ISuperviseLauncher launcher, IProcessRunner runner,
         Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, TimeSpan? exitDrain = null,
-        Func<string?>? prepare = null)
+        Func<string?>? prepare = null, Func<CancellationToken, Task<SetupState>>? setup = null)
     {
         this.prepare = prepare;
+        this.setup = setup;
         this.exitDrain = exitDrain ?? ExitDrain;
         this.installDirectory = installDirectory;
         this.ownBuild = ownBuild;
@@ -99,6 +110,12 @@ public sealed class HelperSupervisor : IAsyncDisposable
     }
 
     public Startup Startup { get; private set; } = Startup.NotStarted;
+
+    /// <summary>The last answer of <c>setup next</c>: null until the first question, <see cref="SetupKind.Checking"/> while one is asked.</summary>
+    public SetupState? Setup { get; private set; }
+
+    /// <summary>How long the last setup question took, waits included: what a start with a sound install costs before <c>supervise</c> launches.</summary>
+    public TimeSpan SetupTook { get; private set; }
 
     /// <summary>The sentence under Starting and Failed; empty otherwise.</summary>
     public string Message { get; private set; } = "";
@@ -172,6 +189,30 @@ public sealed class HelperSupervisor : IAsyncDisposable
         try
         {
             var notRestored = Prepare();
+            if (setup is not null)
+            {
+                var state = await AskSetupAsync(starting: true, cancellation).ConfigureAwait(false);
+                if (state is null) return; // a stop began meanwhile
+                if (!state.AllowsStart)
+                {
+                    lock (gate)
+                    {
+                        lastStart = now();
+                        if (!wanted || stopping) return;
+                        Diagnostic = notRestored ?? "";
+                        // supervise does not start. A requirement waits for the operator (Check again, or Retry in the menu); a check that could not
+                        // answer is asked again at the throttle's pace, as the Linux app does.
+                        Set(Startup.Failed, state.Kind switch
+                        {
+                            SetupKind.Attention => SetupWords.TrayAttention(state.Message),
+                            SetupKind.Stalled => SetupWords.TrayWaiting(state.Message),
+                            _ => state.Message,
+                        });
+                        if (state.Kind == SetupKind.Unavailable) Schedule();
+                    }
+                    return;
+                }
+            }
             int? onDisk = null;
             try
             {
@@ -219,6 +260,61 @@ public sealed class HelperSupervisor : IAsyncDisposable
         {
             lock (gate) attempting = false;
         }
+    }
+
+    /// <summary>
+    /// Asks <c>setup next</c> and publishes the answer in <see cref="Setup"/>. A <c>wait</c> is asked again every <see cref="SetupPoll"/> up to
+    /// <see cref="SetupPolls"/> times, quietly (the startup line says why); the last one is <see cref="SetupKind.Stalled"/>. Null when a stop began.
+    /// </summary>
+    private async Task<SetupState?> AskSetupAsync(bool starting, CancellationToken cancellation)
+    {
+        if (setup is null) return SetupState.Ready;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        PublishSetup(SetupState.Checking);
+        for (var poll = 0; ; poll++)
+        {
+            // Quit can arrive before the question and while it is asked; nothing starts after it.
+            lock (gate)
+            {
+                if (stopping) return null;
+            }
+            var state = await setup(cancellation).ConfigureAwait(false);
+            lock (gate)
+            {
+                if (stopping) return null;
+            }
+            if (state.Kind == SetupKind.Waiting)
+            {
+                if (poll >= SetupPolls) state = state with { Kind = SetupKind.Stalled };
+                else
+                {
+                    if (starting) Set(Startup.Starting, state.Message);
+                    await delay(SetupPoll, cancellation).ConfigureAwait(false);
+                    continue;
+                }
+            }
+            lock (gate) SetupTook = clock.Elapsed;
+            PublishSetup(state);
+            return state;
+        }
+    }
+
+    private void PublishSetup(SetupState state)
+    {
+        lock (gate) Setup = state;
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// The setup page's Check again. With no <c>supervise</c> running it is a Retry, which asks first and starts the helpers once Go says there
+    /// is nothing to do; with one running (the page was asked for by <c>--setup</c>) it only asks.
+    /// </summary>
+    public async Task CheckAgainAsync()
+    {
+        bool running;
+        lock (gate) running = session is not null;
+        if (running) _ = await AskSetupAsync(starting: false, CancellationToken.None).ConfigureAwait(false);
+        else await RetryAsync().ConfigureAwait(false);
     }
 
     // The next attempt, ten seconds after the previous start (at once if it ran longer). Caller holds the gate.
