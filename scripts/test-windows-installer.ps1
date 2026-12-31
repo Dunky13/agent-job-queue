@@ -530,8 +530,9 @@ while ($true) { Start-Sleep -Seconds 1 }
 '@
 function Start-StandIn([string]$Mode, [string]$HoldFile = '', [string]$Asked = '') {
   $arguments = @('-NoProfile', '-File', $holderScript, '-Mode', $Mode)
-  if ($HoldFile) { $arguments += @('-HoldFile', $HoldFile) }
-  if ($Asked) { $arguments += @('-Asked', $Asked) }
+  # Start-Process joins the arguments with spaces and quotes none: a path with a space (the install folder) needs its own quotes.
+  if ($HoldFile) { $arguments += @('-HoldFile', "`"$HoldFile`"") }
+  if ($Asked) { $arguments += @('-Asked', "`"$Asked`"") }
   $process = Start-Process -FilePath 'pwsh' -ArgumentList $arguments -PassThru -WindowStyle Hidden
   Wait-Until { Test-AppLock } 60 'the stand-in app to take the lock'
   if ($HoldFile) { Wait-Until { Test-FileHeld $HoldFile } 60 'the stand-in app to hold its file' }
