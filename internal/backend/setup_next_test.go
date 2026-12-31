@@ -69,7 +69,7 @@ func TestDecideSetupNext(t *testing.T) {
 // The Linux app's contract: the answers an installed Linux account can get, written by Go and parsed by the Rust tests.
 func TestSetupNextLinuxContractGolden(t *testing.T) {
 	const record = "/srv/queue-home/.local/state/agent-heavy/paths.json"
-	holder := &setupRefusal{title: "Review the running queue process", detail: "An unowned queue process holds queue-daemon.lock; setup refused: process 7 (agent-heavy) is not the app's own. Quit that process (pgrep -a agent- lists the queue's programs), then check again."}
+	holder := errors.New("An unowned queue process holds queue-daemon.lock; setup refused: holder 7 runs /usr/bin/agent-heavy. Quit the process named above (pgrep -a agent- lists the queue's programs, but the other lines may be running jobs), then check again.")
 	for name, facts := range map[string]setupFacts{
 		"setup-next-linux-none.json":    {account: "Linux"},
 		"setup-next-linux-install.json": {account: "Linux", record: fmt.Errorf("%w: %w", paths.ErrNoRecord, os.ErrNotExist), recordPath: record},

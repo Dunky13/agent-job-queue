@@ -13,7 +13,7 @@
 //! * `SetupWindow` draws it.
 
 use crate::desktop::Request;
-use crate::setup::{self, Issue, Kind, Outcome, Packager, Report};
+use crate::setup::{self, Found, Issue, Kind, Outcome, Packager, Report};
 use crate::style;
 use crate::system::announce;
 use adw::prelude::*;
@@ -38,7 +38,6 @@ pub mod copy {
     pub const UNAVAILABLE: &str = "Setup could not check the installation.";
     pub const COPY_COMMAND: &str = "Copy command";
     pub const COPIED: &str = "Command copied";
-    pub const OPEN_FAILED: &str = "Cannot open that: {}";
 }
 
 /// What the page shows.
@@ -92,9 +91,12 @@ pub struct Presenter {
     awaiting: bool,
     /// The app was started to show a window, or a person has opened it since.
     windowed: bool,
-    /// The refusal last seen and how many times in a row.
+    /// The refusal last found, and whether the supervisor has now found it on two asks in a row.
     seen: Option<Report>,
-    looks: u32,
+    standing: bool,
+    /// The person closed the page over this refusal, or while a question was on its way: it stays down until the result
+    /// changes, whatever answer comes late.
+    dismissed: bool,
 }
 
 impl Presenter {
@@ -106,7 +108,8 @@ impl Presenter {
             awaiting: false,
             windowed,
             seen: None,
-            looks: 0,
+            standing: false,
+            dismissed: false,
         }
     }
 
@@ -139,67 +142,75 @@ impl Presenter {
         self.asked = true;
         self.awaiting = true;
         self.windowed = true;
+        self.dismissed = false;
         self.screen = Screen::Checking;
         self.show()
     }
 
-    /// A person opened the app: a refusal that is still standing is shown now.
+    /// A person opened the app: a refusal that stands is shown now.
     pub fn opened_app(&mut self) -> Vec<Effect> {
         self.windowed = true;
-        let Some(report) = self.seen.clone().filter(|_| !self.visible) else {
+        let Some(report) = self.seen.clone().filter(|_| self.standing && !self.visible) else {
             return Vec::new();
         };
         self.asked = true;
+        self.dismissed = false;
         self.screen = Screen::Needs(report);
         let mut effects = self.show();
         effects.push(Effect::Announce(announcement(&self.screen)));
         effects
     }
 
-    /// The supervisor's answer to a question.
-    pub fn result(&mut self, outcome: Outcome) -> Vec<Effect> {
+    /// What the supervisor found. It counts the asks and says when a refusal has stood for two in a row (`standing`); it does not
+    /// repeat a result that has not changed, and a result that has not changed here moves nothing on screen: no redraw, no focus, no
+    /// announcement, unless the person is waiting for it.
+    pub fn result(&mut self, found: Found) -> Vec<Effect> {
         let awaited = std::mem::take(&mut self.awaiting);
-        match outcome {
+        match found.outcome {
             Outcome::Needs(report) => {
-                let changed = self.seen.as_ref() != Some(&report);
-                self.looks = if changed { 1 } else { self.looks + 1 };
-                self.seen = Some(report.clone());
-                self.screen = Screen::Needs(report);
-                let said = Effect::Announce(announcement(&self.screen));
-                if self.visible {
-                    let mut effects = vec![Effect::Render];
-                    if changed || awaited {
-                        effects.push(said);
-                    }
-                    effects
-                } else if self.windowed && self.looks == 2 {
-                    // The same refusal twice in a row, a supervisor's pace apart: it is not a holder on its way out.
-                    self.asked = false;
-                    let mut effects = self.show();
-                    effects.push(said);
-                    effects
-                } else {
-                    Vec::new()
+                if self.seen.as_ref().is_some_and(|seen| *seen != report) {
+                    self.dismissed = false;
                 }
+                self.seen = Some(report.clone());
+                self.standing = found.standing;
+                let screen = Screen::Needs(report);
+                let moved = self.screen != screen;
+                if self.visible {
+                    if !moved && !awaited {
+                        return Vec::new();
+                    }
+                    self.screen = screen;
+                    return vec![Effect::Render, Effect::Announce(announcement(&self.screen))];
+                }
+                if self.windowed && found.standing && !self.dismissed {
+                    self.asked = false;
+                    self.screen = screen;
+                    let mut effects = self.show();
+                    effects.push(Effect::Announce(announcement(&self.screen)));
+                    return effects;
+                }
+                Vec::new()
             }
             Outcome::Clear => {
                 self.seen = None;
-                self.looks = 0;
+                self.standing = false;
+                self.dismissed = false;
                 if !self.visible {
                     return Vec::new();
                 }
-                if self.asked {
-                    let changed = self.screen != Screen::Ready;
-                    self.screen = Screen::Ready;
-                    let mut effects = vec![Effect::Render];
-                    if changed || awaited {
-                        effects.push(Effect::Announce(announcement(&Screen::Ready)));
-                    }
-                    effects
-                } else {
+                if !self.asked {
+                    // It came by itself, so it leaves by itself.
                     self.visible = false;
-                    vec![Effect::Hide]
+                    return vec![Effect::Hide];
                 }
+                if self.screen == Screen::Ready && !awaited {
+                    return Vec::new();
+                }
+                self.screen = Screen::Ready;
+                vec![
+                    Effect::Render,
+                    Effect::Announce(announcement(&Screen::Ready)),
+                ]
             }
         }
     }
@@ -210,30 +221,33 @@ impl Presenter {
         vec![Effect::Hide]
     }
 
-    /// The person closed the window: the page stays down until its result changes.
+    /// The person closed the window: the page stays down until its result changes. That covers a question still on its way, whose
+    /// late answer must not bring the page back.
     pub fn closed(&mut self) {
+        self.dismissed = self.seen.is_some() || self.awaiting;
         self.visible = false;
         self.asked = false;
         self.awaiting = false;
     }
 }
 
+/// Tells a failure in words (shown on the setup window).
+pub type Failed = Rc<dyn Fn(String)>;
+
+/// Asks the desktop to do something for a window.
+pub type DesktopHook = Rc<dyn Fn(Request, &gtk::Window, Failed)>;
+
 /// What the window asks of the rest of the app.
 pub struct Hooks {
-    /// Quit the app (the application's own `quit` action is what the Quit button runs).
-    pub desktop: Rc<dyn Fn(Request)>,
-}
-
-/// One requirement's widgets: rebuilt with every render, since the issues change as the cause clears.
-struct Built {
-    group: adw::PreferencesGroup,
+    /// Asks the desktop to do something (show a file, copy text) for this window; a failure is told in words through the last
+    /// argument, which shows it on this window and not on the main one that may be closed.
+    pub desktop: DesktopHook,
 }
 
 pub struct SetupWindow {
     pub window: adw::Window,
     presenter: RefCell<Presenter>,
     hooks: Hooks,
-    app: adw::Application,
     packager: Cell<Option<Packager>>,
     toasts: adw::ToastOverlay,
     headline: gtk::Label,
@@ -241,7 +255,7 @@ pub struct SetupWindow {
     spinner: gtk::Spinner,
     status_icon: gtk::Image,
     content: adw::PreferencesPage,
-    built: RefCell<Vec<Built>>,
+    built: RefCell<Vec<adw::PreferencesGroup>>,
     /// The rows that carry a requirement's title and reason, named and described for a screen reader.
     reasons: RefCell<Vec<adw::ActionRow>>,
     quit: gtk::Button,
@@ -253,7 +267,7 @@ pub struct SetupWindow {
     pub on_check: RefCell<Option<Box<dyn Fn()>>>,
     /// The sentences announced, and the toasts shown, for the tests.
     announced: RefCell<Vec<String>>,
-    toasted: RefCell<Vec<String>>,
+    toasted: Rc<RefCell<Vec<String>>>,
     checks: Cell<u32>,
 }
 
@@ -350,7 +364,6 @@ impl SetupWindow {
             window,
             presenter: RefCell::new(Presenter::new(windowed)),
             hooks,
-            app: app.clone(),
             packager: Cell::new(packager),
             toasts,
             headline,
@@ -366,7 +379,7 @@ impl SetupWindow {
             recording: RefCell::default(),
             on_check: RefCell::default(),
             announced: RefCell::default(),
-            toasted: RefCell::default(),
+            toasted: Rc::default(),
             checks: Cell::new(0),
         });
         let weak = Rc::downgrade(&this);
@@ -438,7 +451,10 @@ impl SetupWindow {
         } else {
             // Nothing supervises this window (a recording): the recorded answer is the one Go gave.
             let outcome = self.recording.borrow().clone().unwrap_or(Outcome::Clear);
-            self.result(outcome);
+            self.result(Found {
+                outcome,
+                standing: false,
+            });
         }
     }
 
@@ -456,8 +472,8 @@ impl SetupWindow {
     }
 
     /// The supervisor's answer.
-    pub fn result(&self, outcome: Outcome) {
-        let effects = self.presenter.borrow_mut().result(outcome);
+    pub fn result(&self, found: Found) {
+        let effects = self.presenter.borrow_mut().result(found);
         self.apply(effects);
     }
 
@@ -497,7 +513,7 @@ impl SetupWindow {
     fn render(&self) {
         let screen = self.presenter.borrow().screen().clone();
         for built in self.built.take() {
-            self.content.remove(&built.group);
+            self.content.remove(&built);
         }
         self.reasons.borrow_mut().clear();
         self.spinner.set_visible(matches!(screen, Screen::Checking));
@@ -538,12 +554,12 @@ impl SetupWindow {
             for issue in &report.issues {
                 let group = self.requirement(issue);
                 self.content.add(&group);
-                self.built.borrow_mut().push(Built { group });
+                self.built.borrow_mut().push(group);
             }
             if report.reinstall {
                 let group = self.reinstall();
                 self.content.add(&group);
-                self.built.borrow_mut().push(Built { group });
+                self.built.borrow_mut().push(group);
             }
         }
         // The primary button is the one a person needs next, and the keyboard starts on it.
@@ -597,7 +613,16 @@ impl SetupWindow {
             };
             let row = link_row(&recovery.title);
             let (desktop, path) = (self.hooks.desktop.clone(), path.clone());
-            row.connect_activated(move |_| desktop(Request::Reveal(path.clone().into())));
+            let (window, toaster) = (self.window.downgrade(), self.toaster());
+            row.connect_activated(move |_| {
+                if let Some(window) = window.upgrade() {
+                    desktop(
+                        Request::Reveal(path.clone().into()),
+                        window.upcast_ref(),
+                        toaster.clone(),
+                    );
+                }
+            });
             group.add(&row);
         }
         group
@@ -621,12 +646,20 @@ impl SetupWindow {
                 .build();
             group.add(&shown);
             let copy_row = link_row(copy::COPY_COMMAND);
-            let (desktop, weak) = (self.hooks.desktop.clone(), self.window.downgrade());
-            let (command, toasts) = (command.to_string(), self.toasts.downgrade());
+            let (desktop, window, toaster) = (
+                self.hooks.desktop.clone(),
+                self.window.downgrade(),
+                self.toaster(),
+            );
+            let command = command.to_string();
             copy_row.connect_activated(move |_| {
-                desktop(Request::Copy(command.clone()));
-                if let (Some(toasts), Some(_)) = (toasts.upgrade(), weak.upgrade()) {
-                    toasts.add_toast(adw::Toast::new(copy::COPIED));
+                if let Some(window) = window.upgrade() {
+                    desktop(
+                        Request::Copy(command.clone()),
+                        window.upcast_ref(),
+                        toaster.clone(),
+                    );
+                    toaster(copy::COPIED.to_string());
                 }
             });
             group.add(&copy_row);
@@ -634,15 +667,15 @@ impl SetupWindow {
         group
     }
 
-    /// A message under the page that is not part of the answer (a recovery Linux refused).
-    pub fn toast(&self, text: &str) {
-        self.toasts.add_toast(adw::Toast::new(text));
-        self.toasted.borrow_mut().push(text.to_string());
-    }
-
-    /// The application this page belongs to.
-    pub fn application(&self) -> &adw::Application {
-        &self.app
+    /// Tells a short message under the page (a recovery the desktop refused, the command copied).
+    fn toaster(&self) -> Failed {
+        let (toasts, said) = (self.toasts.downgrade(), self.toasted.clone());
+        Rc::new(move |text: String| {
+            if let Some(toasts) = toasts.upgrade() {
+                toasts.add_toast(adw::Toast::new(&text));
+            }
+            said.borrow_mut().push(text);
+        })
     }
 
     // ---- For the tests. ----
@@ -797,73 +830,101 @@ mod tests {
         }
     }
 
-    fn needs(reason: &str) -> Outcome {
-        Outcome::Needs(report(Kind::Attention, reason))
+    /// A refusal as the supervisor tells it: `standing` once it has been found on two asks in a row.
+    fn needs(reason: &str, standing: bool) -> Found {
+        Found {
+            outcome: Outcome::Needs(report(Kind::Attention, reason)),
+            standing,
+        }
+    }
+
+    fn clear() -> Found {
+        Found {
+            outcome: Outcome::Clear,
+            standing: false,
+        }
     }
 
     #[test]
     fn a_sound_start_shows_nothing_at_all() {
         let mut page = Presenter::new(true);
-        assert!(page.result(Outcome::Clear).is_empty());
+        assert!(page.result(clear()).is_empty());
         assert!(!page.is_visible());
     }
 
     #[test]
-    fn a_refusal_opens_the_page_on_its_second_sighting_and_clearing_closes_it() {
+    fn a_refusal_opens_the_page_when_it_stands_and_clearing_closes_it() {
         let mut page = Presenter::new(true);
         // The first sighting could be a holder on its way out: only the line shows.
-        assert!(page.result(needs("a")).is_empty());
+        assert!(page.result(needs("a", false)).is_empty());
         assert!(!page.is_visible());
-        let effects = page.result(needs("a"));
+        let effects = page.result(needs("a", true));
         assert_eq!(&effects[..2], [Effect::Show, Effect::Render]);
         assert!(
             matches!(&effects[2], Effect::Announce(text) if text.contains("Review these requirements"))
         );
         assert!(page.is_visible());
-        // The same result again changes nothing on screen and is not announced again.
-        assert_eq!(page.result(needs("a")), vec![Effect::Render]);
-        // A changed result is announced.
-        assert_eq!(page.result(needs("b")).len(), 2);
+        // The same result again moves nothing: no redraw (which would take the focus), no announcement.
+        assert!(page.result(needs("a", true)).is_empty());
+        // A changed result is drawn and announced.
+        assert_eq!(page.result(needs("b", true)).len(), 2);
         // The cause is gone: a page that came by itself leaves by itself.
-        assert_eq!(page.result(Outcome::Clear), vec![Effect::Hide]);
+        assert_eq!(page.result(clear()), vec![Effect::Hide]);
         assert!(!page.is_visible());
     }
 
     #[test]
     fn a_page_the_person_closed_stays_down_until_the_result_changes() {
         let mut page = Presenter::new(true);
-        page.result(needs("a"));
-        page.result(needs("a"));
+        page.result(needs("a", false));
+        page.result(needs("a", true));
         page.closed();
         assert!(
-            page.result(needs("a")).is_empty(),
+            page.result(needs("a", true)).is_empty(),
             "the same refusal is not news"
         );
-        assert!(page.result(needs("a")).is_empty());
         assert!(
-            page.result(needs("b")).is_empty(),
-            "the first sighting of a new result"
+            page.result(needs("b", false)).is_empty(),
+            "a changed one is a first sighting"
         );
-        assert_eq!(
-            page.result(needs("b")).first(),
-            Some(&Effect::Show),
-            "its second opens it"
-        );
+        assert_eq!(page.result(needs("b", true)).first(), Some(&Effect::Show));
+    }
+
+    #[test]
+    fn a_late_answer_does_not_bring_back_a_page_closed_while_checking() {
+        // `--setup`, closed while the question is on its way: whatever comes late, standing or not, stays down.
+        let mut page = Presenter::new(true);
+        page.ask();
+        page.closed();
+        assert!(page.result(needs("a", true)).is_empty());
+        assert!(!page.is_visible());
+        // After one sighting and a close, the late answer to Check again is covered the same way.
+        let mut page = Presenter::new(true);
+        page.result(needs("a", false));
+        page.ask();
+        page.closed();
+        assert!(page.result(needs("a", true)).is_empty());
+        // Only a change opens it again, and only once it stands.
+        assert!(page.result(needs("b", false)).is_empty());
+        assert_eq!(page.result(needs("b", true)).first(), Some(&Effect::Show));
     }
 
     #[test]
     fn a_background_start_opens_nothing_until_the_person_opens_the_app() {
         let mut page = Presenter::new(false);
-        for _ in 0..3 {
-            assert!(page.result(needs("a")).is_empty());
+        for standing in [false, true, true] {
+            assert!(page.result(needs("a", standing)).is_empty());
         }
         assert!(!page.is_visible());
         let effects = page.opened_app();
         assert_eq!(&effects[..2], [Effect::Show, Effect::Render]);
         assert!(matches!(page.screen(), Screen::Needs(r) if r.reason == "a"));
-        // With nothing in the way, opening the app shows no page.
+        // A refusal that has been found once only is not shown to someone opening the app, nor is a sound start.
+        let mut once = Presenter::new(false);
+        once.result(needs("a", false));
+        assert!(once.opened_app().is_empty());
         let mut sound = Presenter::new(false);
-        sound.result(Outcome::Clear);
+        sound.result(clear());
         assert!(sound.opened_app().is_empty());
     }
 
@@ -873,28 +934,31 @@ mod tests {
         assert_eq!(page.ask(), vec![Effect::Show, Effect::Render]);
         assert_eq!(page.screen(), &Screen::Checking);
         assert!(page.is_awaiting());
-        let effects = page.result(Outcome::Clear);
+        let effects = page.result(clear());
         assert_eq!(page.screen(), &Screen::Ready);
         assert!(
             matches!(&effects[1], Effect::Announce(text) if text.starts_with("Agent Queue is set up."))
         );
         // Another sound result changes nothing and is not announced again.
-        assert_eq!(page.result(Outcome::Clear), vec![Effect::Render]);
+        assert!(page.result(clear()).is_empty());
         // Check again over the same all-good answer is announced again: the person asked.
         page.ask();
-        assert_eq!(page.result(Outcome::Clear).len(), 2);
+        assert_eq!(page.result(clear()).len(), 2);
         assert!(page.is_visible(), "it stays until Done");
         assert_eq!(page.done(), vec![Effect::Hide]);
         assert!(!page.is_visible());
+        // Done is not a dismissal of what comes next.
+        page.result(needs("a", false));
+        assert_eq!(page.result(needs("a", true)).first(), Some(&Effect::Show));
     }
 
     #[test]
     fn a_refusal_that_clears_under_a_page_the_person_opened_ends_in_all_good() {
         let mut page = Presenter::new(true);
         page.ask();
-        page.result(needs("a"));
+        page.result(needs("a", false));
         assert!(page.is_visible());
-        page.result(Outcome::Clear);
+        page.result(clear());
         assert_eq!(page.screen(), &Screen::Ready);
         assert!(page.is_visible());
     }

@@ -3,7 +3,7 @@
 //! (The real Go `supervise` is exercised in tests/supervise.rs.)
 
 use agent_queue::client::Client;
-use agent_queue::setup::{Kind, Outcome};
+use agent_queue::setup::{Found, Kind, Outcome};
 use agent_queue::supervisor::{
     self, Handle, STOPPED_UNEXPECTEDLY, Settings, UNREADABLE_BUILD, Update, View, changed_build,
 };
@@ -141,6 +141,24 @@ case "$1" in
 esac
 "#;
 
+/// Setup refuses while the test has created `refuse`, and is sound otherwise; `supervise` stays up.
+const SETUP_FLIPS: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup)
+    if [ -e "$dir/refuse" ]; then
+      echo '{"schemaVersion":1,"action":"ask","reason":"Review it","issues":[{"id":"queue-holder","title":"Review the running queue process","detail":"Quit that process.","actions":[]}]}'
+    else echo '{"schemaVersion":1,"action":"none"}'; fi ;;
+  version) cat "$dir/build" ;;
+  supervise)
+    echo launched >> "$dir/launches"
+    echo '{"type":"startup","state":"starting"}'
+    echo '{"type":"startup","state":"ready"}'
+    cat > /dev/null
+    ;;
+esac
+"#;
+
 /// Setup is sound, and the first question waits on two FIFOs the test owns: the manager is busy while the test asks again.
 const SETUP_BUSY: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
@@ -173,6 +191,9 @@ const SCENARIOS: &[(&str, &str)] = &[
     ("setup-wait", SETUP_WAITS),
     ("setup-slow", BLOCKED_SETUP),
     ("setup-asks", SETUP_ASKS),
+    ("setup-flips", SETUP_FLIPS),
+    ("unreadable", EXIT_THEN_STAY),
+    ("changed", ALWAYS_EXITS),
     ("setup-pace", SETUP_ASKS),
     ("setup-busy", SETUP_BUSY),
 ];
@@ -265,13 +286,16 @@ impl Run {
     }
 
     /// The next answer for the setup page, whatever it says.
-    fn next_setup(&self) -> Outcome {
+    fn next_setup(&self) -> Found {
         let found = std::cell::RefCell::new(None);
         self.until("an answer for the setup page", |update| {
-            let outcome = setup_update(update).cloned();
-            let is_one = outcome.is_some();
+            let told = match update {
+                Update::Setup(found) => Some(found.clone()),
+                _ => None,
+            };
+            let is_one = told.is_some();
             if is_one {
-                *found.borrow_mut() = outcome;
+                *found.borrow_mut() = told;
             }
             is_one
         });
@@ -510,55 +534,74 @@ fn fifo(dir: &Path, names: &[&str]) {
     }
 }
 
+/// Runs a blocking step and fails loudly when it does not return within a minute: a stand-in that never arrives is a failure, not a
+/// hang.
+fn within_a_minute<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(work());
+    });
+    result
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap_or_else(|_| panic!("gave up waiting for {what}"))
+}
+
 /// Lets a stand-in that waits on this FIFO go on.
 fn release(dir: &Path, name: &str) {
-    std::io::Write::write_all(
-        &mut std::fs::OpenOptions::new()
-            .write(true)
-            .open(dir.join(name))
-            .unwrap(),
-        b"go\n",
-    )
-    .unwrap();
+    let path = dir.join(name);
+    within_a_minute(name, move || {
+        std::io::Write::write_all(
+            &mut std::fs::OpenOptions::new().write(true).open(path).unwrap(),
+            b"go\n",
+        )
+        .unwrap();
+    });
 }
 
 /// Waits for the stand-in to say something on a FIFO, which the stand-in does only when it reaches that point.
 fn rendezvous(dir: &Path, name: &str) {
-    let mut line = String::new();
-    std::io::BufRead::read_line(
-        &mut std::io::BufReader::new(std::fs::File::open(dir.join(name)).unwrap()),
-        &mut line,
-    )
-    .unwrap();
+    let path = dir.join(name);
+    let line = within_a_minute(name, move || {
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(std::fs::File::open(path).unwrap()),
+            &mut line,
+        )
+        .unwrap();
+        line
+    });
     assert!(!line.trim().is_empty(), "{name} said nothing");
 }
 
 fn setup_update(update: &Update) -> Option<&Outcome> {
     match update {
-        Update::Setup(outcome) => Some(outcome),
+        Update::Setup(found) => Some(&found.outcome),
         _ => None,
     }
 }
 
-/// A refusal is news once: the supervisor asks again and gets the same answer, which is not told again, and the person's own Check
-/// again is answered even then.
+/// The supervisor counts the asks: a refusal is told when it is first found and again when it is found a second time in a row
+/// (`standing`, which opens the page), and not after that; a person's own Check again is answered even then.
 #[test]
-fn a_refusal_is_told_once_and_the_persons_ask_is_answered_even_then() {
+fn a_refusal_is_told_twice_then_only_when_asked() {
     let dir = scenario("setup-asks");
     fifo(&dir, &["at-3", "release-3", "at-4", "release-4"]);
     let run = manager("setup-asks", 7, "7\n", Duration::from_secs(600));
     let first = run.next_setup();
-    let Outcome::Needs(report) = &first else {
+    let Outcome::Needs(report) = &first.outcome else {
         panic!("a requirement: {first:?}")
     };
     assert_eq!(report.kind, Kind::Attention);
     assert_eq!(report.issues[0].id, "queue-holder");
+    assert!(!first.standing, "found once");
     assert_eq!(launches(&dir), 0, "nothing starts while it stands");
-    // The person asks: the same answer, told again.
-    run.handle.check_setup();
-    assert_eq!(run.next_setup(), first);
-    // Asked again by the supervisor (Retry stands in for its throttle) with the same answer: nothing is told. The manager is held inside
-    // each question, so what is in the channel by then is everything that question published.
+    // Retry stands in for the supervisor's throttle: asked again, the same refusal is now standing.
+    run.handle.retry();
+    let second = run.next_setup();
+    assert_eq!(second.outcome, first.outcome);
+    assert!(second.standing);
+    // A third ask with the same answer tells nothing. The manager is held inside it while the person asks too, and again inside
+    // that ask, so everything the third one published is in the channel by then.
     run.handle.retry();
     rendezvous(&dir, "at-3");
     run.handle.check_setup();
@@ -567,29 +610,119 @@ fn a_refusal_is_told_once_and_the_persons_ask_is_answered_even_then() {
     while let Ok(update) = run.updates.try_recv() {
         assert!(
             setup_update(&update).is_none(),
-            "the repeated refusal was told again: {update:?}"
+            "the third sighting was told: {update:?}"
         );
     }
     release(&dir, "release-4");
-    assert_eq!(
-        run.next_setup(),
-        first,
-        "the ask during the question is answered"
-    );
+    let asked = run.next_setup();
+    assert_eq!(asked.outcome, first.outcome, "the person's ask is answered");
+    assert!(asked.standing);
     run.finish();
 }
 
-/// Asked again at the supervisor's own pace, a refusal clears by itself once its cause is gone, and `supervise` then starts.
+/// Asked again at the supervisor's own pace, a refusal stands on its second sighting and clears by itself once its cause is gone,
+/// and `supervise` then starts.
 #[test]
-fn a_refusal_clears_by_itself_at_the_supervisors_pace() {
+fn a_refusal_stands_and_clears_by_itself_at_the_supervisors_pace() {
     let dir = scenario("setup-pace");
     let run = manager("setup-pace", 7, "7\n", Duration::from_millis(20));
-    assert!(matches!(run.next_setup(), Outcome::Needs(_)));
+    let first = run.next_setup();
+    assert!(matches!(first.outcome, Outcome::Needs(_)) && !first.standing);
+    let second = run.next_setup();
+    assert!(matches!(second.outcome, Outcome::Needs(_)) && second.standing);
     assert_eq!(launches(&dir), 0);
     std::fs::write(dir.join("cleared"), "").unwrap();
-    assert_eq!(run.next_setup(), Outcome::Clear);
+    assert_eq!(run.next_setup().outcome, Outcome::Clear);
     run.ready("the launch once it cleared");
     assert_eq!(run.finish(), 1);
+}
+
+/// A refusal found while the helpers run is asked again at the pace until it clears, with no press of Check again.
+#[test]
+fn a_refusal_found_with_helpers_running_clears_by_itself() {
+    let dir = scenario("setup-flips");
+    let run = manager("setup-flips", 7, "7\n", Duration::from_millis(20));
+    assert_eq!(run.next_setup().outcome, Outcome::Clear);
+    run.ready("the launch");
+    std::fs::write(dir.join("refuse"), "").unwrap();
+    run.handle.check_setup();
+    let found = run.next_setup();
+    assert!(matches!(found.outcome, Outcome::Needs(_)) && !found.standing);
+    // Nobody pressed anything: the second sighting comes by itself, and so does the end of it.
+    let again = run.next_setup();
+    assert!(matches!(again.outcome, Outcome::Needs(_)) && again.standing);
+    std::fs::remove_file(dir.join("refuse")).unwrap();
+    assert_eq!(run.next_setup().outcome, Outcome::Clear);
+    assert_eq!(run.finish(), 1, "the helpers were never launched again");
+}
+
+/// A program whose build cannot be read is a refusal that stands and clears like the others, and says to reinstall: a missing file
+/// and one that prints no number both.
+#[test]
+fn a_program_that_cannot_be_read_is_a_refusal_that_names_the_reinstall() {
+    let run = manager("unreadable", 7, "not a number\n", Duration::from_millis(20));
+    let first = run.next_setup();
+    let Outcome::Needs(report) = &first.outcome else {
+        panic!("{first:?}")
+    };
+    assert_eq!(report.kind, Kind::Unavailable);
+    assert!(report.reinstall);
+    assert!(
+        report.reason.starts_with(UNREADABLE_BUILD),
+        "{}",
+        report.reason
+    );
+    assert!(run.next_setup().standing);
+    std::fs::write(run.dir.join("build"), "7\n").unwrap();
+    assert_eq!(run.next_setup().outcome, Outcome::Clear);
+    run.finish();
+
+    let dir = scenario("unreadable").join("absent");
+    let (sender, updates) = async_channel::unbounded();
+    let (handle, thread) = supervisor::start(
+        Settings {
+            client: Client::new(dir.join("agent-heavy")),
+            env: Vec::new(),
+            throttle: Duration::from_millis(20),
+            own_build: 7,
+        },
+        sender,
+    );
+    let told = futures_lite::future::block_on(async {
+        loop {
+            if let Update::Setup(found) = updates.recv().await.unwrap() {
+                break found;
+            }
+        }
+    });
+    let Outcome::Needs(report) = told.outcome else {
+        panic!("a missing program is a refusal")
+    };
+    assert!(report.reinstall && report.kind == Kind::Unavailable);
+    assert!(handle.quit());
+    thread.join().unwrap();
+}
+
+/// A build that is not the app's says so first, and names the reinstall, only to a person who asked: after every upgrade it is the
+/// update flow, which the startup line and a restart already carry.
+#[test]
+fn a_mismatched_build_is_told_first_and_only_when_asked() {
+    let run = manager("changed", 7, "8\n", Duration::from_secs(600));
+    // Anything the attempt told the setup page came before its startup line, and is seen on the way to it.
+    let told = std::cell::Cell::new(false);
+    run.until("the line", |update| {
+        told.set(told.get() || setup_update(update).is_some());
+        status(&changed_build(8, 7))(update)
+    });
+    assert!(!told.get(), "an unasked mismatch is not a setup refusal");
+    run.handle.check_setup();
+    let found = run.next_setup();
+    let Outcome::Needs(report) = found.outcome else {
+        panic!("a refusal")
+    };
+    assert_eq!(report.reason, changed_build(8, 7));
+    assert!(report.reinstall);
+    run.finish();
 }
 
 /// With the helpers up, Check again only asks: the answer is published even though it is the one shown, and nothing is relaunched.

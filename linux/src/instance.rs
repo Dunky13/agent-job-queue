@@ -170,6 +170,12 @@ impl Options {
         self.open_window || !(self.background && self.request() == Request::Present)
     }
 
+    /// Whether the launch will show the main window. `--setup` shows the setup window only, so the main one is not expected, and
+    /// background mode (notifications, the notice that the app runs) must not wait for it.
+    pub fn shows_main_window(&self) -> bool {
+        self.shows_window() && self.request() != Request::Setup
+    }
+
     /// Whether the launch carries an option that only configures a new process (a fixture, a capture, a test hook).
     pub fn has_test_options(&self) -> bool {
         self.fixture.is_some()
@@ -208,9 +214,14 @@ impl Options {
                 self.advice.as_deref().map(read).transpose()?,
                 self.settings.as_deref().map(read).transpose()?,
             )),
-            None => crate::client::Client::locate()
-                .map(Source::Live)
-                .map_err(|error| error.to_string()),
+            // Without `agent-heavy` beside the app the window still opens, and the setup page says to reinstall (the build check
+            // finds the file unreadable and asks again until it reads): a silent exit tells a person nothing.
+            None => Ok(Source::Live(
+                crate::client::Client::locate().unwrap_or_else(|error| {
+                    eprintln!("agent-queue: {error}");
+                    crate::client::Client::expected()
+                }),
+            )),
         }
     }
 }
@@ -391,6 +402,16 @@ mod tests {
             activation_of(Some(&data(&[("activation-token", "")]))),
             None
         );
+    }
+
+    #[test]
+    fn a_setup_launch_expects_no_main_window() {
+        assert!(parse(&[]).unwrap().shows_main_window());
+        assert!(parse(&["--page", "Queue"]).unwrap().shows_main_window());
+        assert!(!parse(&["--setup"]).unwrap().shows_main_window());
+        assert!(!parse(&["--background"]).unwrap().shows_main_window());
+        // Both still ask for a window to show.
+        assert!(parse(&["--setup"]).unwrap().shows_window());
     }
 
     #[test]

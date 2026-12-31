@@ -298,6 +298,17 @@ impl Client {
             .ok_or_else(|| ClientError::Unavailable("agent-heavy is not installed next to Agent Queue. Install Agent Queue again with your package manager.".into()))
     }
 
+    /// Where `locate` looks, found or not: the file beside the app. An app started without it still runs, so that it can show
+    /// the window and the setup page that says what to do (`supervisor`'s build check reports it unreadable); it never runs it.
+    pub fn expected() -> Self {
+        Self::new(
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|dir| dir.join("agent-heavy")))
+                .unwrap_or_else(|| PathBuf::from("/usr/bin/agent-heavy")),
+        )
+    }
+
     pub fn executable(&self) -> &Path {
         &self.executable
     }

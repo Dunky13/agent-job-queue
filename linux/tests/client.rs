@@ -273,12 +273,20 @@ fn quit_ends_a_question_that_is_in_flight() {
             client.run_cancellable(&command, &[], &cancel)
         })
     };
-    let mut line = String::new();
-    std::io::BufRead::read_line(
-        &mut std::io::BufReader::new(std::fs::File::open(dir.join("at")).unwrap()),
-        &mut line,
-    )
-    .unwrap();
+    // The stand-in writes when it is inside; a stand-in that never arrives fails after a minute instead of hanging.
+    let (arrived, line) = std::sync::mpsc::channel();
+    let at = dir.join("at");
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(std::fs::File::open(at).unwrap()),
+            &mut line,
+        );
+        let _ = arrived.send(line);
+    });
+    let line = line
+        .recv_timeout(Duration::from_secs(60))
+        .expect("gave up waiting for the stand-in to be inside the question");
     assert_eq!(line.trim(), "inside");
     cancel.store(true, std::sync::atomic::Ordering::SeqCst);
     match asked.join().unwrap() {

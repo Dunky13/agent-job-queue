@@ -12,10 +12,9 @@ use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// The bound on one question: it reads a record and the lock holders, so a quiet process is a stuck one.
-pub const QUESTION_DEADLINE: Duration = Duration::from_secs(20);
-/// Setup is quick on Linux (a record write and a lock check), but it can wait on the file system.
-const INSTALL_DEADLINE: Duration = Duration::from_secs(60);
+/// The bound on a question and on `setup`, as before: setup is quick on Linux (a record write and a lock check), but a loaded host
+/// or a slow file system can take a while, and a host that starts today must still start. Quit ends a question sooner.
+pub const DEADLINE: Duration = Duration::from_secs(60);
 /// `install` is answered with a fresh question after each run, so a loop is a bug and ends.
 const STEPS: usize = 4;
 
@@ -100,7 +99,7 @@ pub struct Report {
 }
 
 impl Report {
-    fn unavailable(reason: impl Into<String>, reinstall: bool) -> Self {
+    pub fn unavailable(reason: impl Into<String>, reinstall: bool) -> Self {
         Self {
             kind: Kind::Unavailable,
             reason: reason.into(),
@@ -124,6 +123,14 @@ impl Report {
 pub enum Outcome {
     Clear,
     Needs(Report),
+}
+
+/// What the supervisor tells the page about a check. It counts the asks, so the page does not have to be told each one:
+/// `standing` is a refusal that has now been found on two asks in a row (a holder that was only exiting is gone by then).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub outcome: Outcome,
+    pub standing: bool,
 }
 
 fn command(arguments: &[&str], timeout: Duration) -> Command {
@@ -194,7 +201,7 @@ pub fn check(client: &Client, env: &[(String, String)], cancel: &AtomicBool) -> 
             break;
         }
         let out = match client.run_cancellable(
-            &command(&["setup", "next", "--json"], QUESTION_DEADLINE),
+            &command(&["setup", "next", "--json"], DEADLINE),
             env,
             cancel,
         ) {
@@ -208,9 +215,8 @@ pub fn check(client: &Client, env: &[(String, String)], cancel: &AtomicBool) -> 
         match judge(next) {
             Some(outcome) => return outcome,
             None => {
-                if let Err(error) =
-                    client.run_cancellable(&command(&["setup"], INSTALL_DEADLINE), env, cancel)
-                {
+                // Not cancellable: ending `setup` half way is not what Quit is for, and main let it finish.
+                if let Err(error) = client.run_with(&command(&["setup"], DEADLINE), env) {
                     return failed(error, "Setup failed: ");
                 }
             }
@@ -261,10 +267,19 @@ impl Packager {
 
     /// This system's, from `/etc/os-release` (or `/usr/lib/os-release`, where the first is missing).
     pub fn this_system() -> Option<Self> {
-        ["/etc/os-release", "/usr/lib/os-release"]
+        let text = ["/etc/os-release", "/usr/lib/os-release"]
             .into_iter()
-            .find_map(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| Self::from_os_release(&text))
+            .find_map(|path| std::fs::read_to_string(path).ok())?;
+        Self::for_system(std::path::Path::new("/run/ostree-booted").exists(), &text)
+    }
+
+    /// An image-based system (Silverblue, Kinoite: `/run/ostree-booted`) has a read-only `/usr`, where these commands do not
+    /// apply, whatever its `ID` says: none, so the page gives the sentence alone.
+    pub fn for_system(ostree_booted: bool, os_release: &str) -> Option<Self> {
+        if ostree_booted {
+            return None;
+        }
+        Self::from_os_release(os_release)
     }
 }
 
@@ -272,11 +287,11 @@ impl Packager {
 pub fn reinstall(packager: Option<Packager>) -> (&'static str, Option<&'static str>) {
     match packager {
         Some(Packager::Apt) => (
-            "Reinstall Agent Queue with apt.",
+            "Reinstall Agent Queue with apt. A package you installed from a file is installed from that file again instead.",
             Some("sudo apt install --reinstall agent-queue"),
         ),
         Some(Packager::Dnf) => (
-            "Reinstall Agent Queue with dnf.",
+            "Reinstall Agent Queue with dnf. A package you installed from a file is installed from that file again instead.",
             Some("sudo dnf reinstall agent-queue"),
         ),
         Some(Packager::Pacman) => (
@@ -413,7 +428,7 @@ mod tests {
             !refused.reinstall,
             "Go's own refusal is not a damaged install"
         );
-        let Outcome::Needs(slow) = failed(ClientError::Deadline(QUESTION_DEADLINE), "") else {
+        let Outcome::Needs(slow) = failed(ClientError::Deadline(DEADLINE), "") else {
             panic!()
         };
         assert!(!slow.reinstall);
@@ -436,6 +451,15 @@ mod tests {
         assert_eq!(os("ID=arch\n"), Some(Packager::Pacman));
         assert_eq!(os("ID=endeavouros\nID_LIKE=arch\n"), Some(Packager::Pacman));
         assert_eq!(os("ID=nixos\n"), None);
+        // Silverblue says `ID=fedora` and cannot reinstall with dnf.
+        assert_eq!(
+            Packager::for_system(false, "ID=fedora\n"),
+            Some(Packager::Dnf)
+        );
+        assert_eq!(
+            Packager::for_system(true, "ID=fedora\nVARIANT_ID=silverblue\n"),
+            None
+        );
         assert_eq!(
             os("PRETTY_NAME=\"Debian GNU/Linux\"\n"),
             None,

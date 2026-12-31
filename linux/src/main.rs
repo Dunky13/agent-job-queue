@@ -69,6 +69,7 @@ impl App {
                 assist.stop_for_quit();
             }
             shell.window.set_visible(false);
+            shell.setup_window().window.set_visible(false);
         }
         // Without a supervisor, or with one whose thread is gone, no `Stopped` will come: end the app now.
         if !self
@@ -241,7 +242,7 @@ fn main() -> ExitCode {
             *ctx.shell.borrow_mut() = Some(window.clone());
             let background = notify::Background::new(
                 window.window.upcast_ref(),
-                options.shows_window(),
+                options.shows_main_window(),
                 AppSink {
                     app: app.clone(),
                     log: options.log_requests,
@@ -388,7 +389,7 @@ fn main() -> ExitCode {
         // with notifications.
         let (ctx, app_handle, options) = (ctx.clone(), app.clone(), options.clone());
         glib::spawn_future_local(async move {
-            let mut notice = notify::BackgroundNotice::new(!options.shows_window());
+            let mut notice = notify::BackgroundNotice::new(!options.shows_main_window());
             while let Ok(up) = tray_ready_inbox.recv().await {
                 ctx.tray_state
                     .set(if up { TrayState::Up } else { TrayState::Absent });
@@ -447,9 +448,9 @@ fn main() -> ExitCode {
                             shell.toast(&text);
                         }
                     }
-                    Update::Setup(outcome) => {
+                    Update::Setup(found) => {
                         if let Some(shell) = ctx.shell.borrow().as_ref() {
-                            shell.setup_window().result(outcome);
+                            shell.setup_window().result(found);
                         }
                     }
                     Update::Stopped => app_handle.quit(),

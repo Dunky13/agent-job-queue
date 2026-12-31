@@ -5,9 +5,11 @@
 
 use super::{fixture, pump, recorder};
 use adw::prelude::*;
+use agent_queue::client::Client;
 use agent_queue::desktop::Request;
-use agent_queue::setup::{self, Issue, Kind, Outcome, Packager, Recovery, Report};
+use agent_queue::setup::{self, Found, Issue, Kind, Outcome, Packager, Recovery, Report};
 use agent_queue::setup_page::{Screen, SetupWindow, copy};
+use agent_queue::supervisor::{self, Settings, Update};
 use agent_queue::ui::{Shell, Source};
 use gtk::{gio, glib};
 use std::cell::Cell;
@@ -22,6 +24,14 @@ fn golden(name: &str) -> Outcome {
     )
     .unwrap_or_else(|e| panic!("{name}: {e}"));
     setup::recorded(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// A result the supervisor has found on two asks in a row.
+fn standing(outcome: Outcome) -> Found {
+    Found {
+        outcome,
+        standing: true,
+    }
 }
 
 /// Lets the window draw `count` frames, within a bound that fails loudly: a window that never draws is a failure, not a wait.
@@ -121,12 +131,15 @@ pub fn setup_page(app: &adw::Application) {
         panic!("a bad record is a requirement")
     };
     let issue = record.issues[0].clone();
-    page.result(Outcome::Needs(record.clone()));
+    page.result(Found {
+        outcome: Outcome::Needs(record.clone()),
+        standing: false,
+    });
     assert!(
         !page.is_shown(),
         "the first sight of a refusal shows only the line"
     );
-    page.result(Outcome::Needs(record.clone()));
+    page.result(standing(Outcome::Needs(record.clone())));
     assert!(page.is_shown(), "the same refusal twice stands");
     frames(&page.window, 3);
     assert_eq!(page.window.title().as_deref(), Some(copy::TITLE));
@@ -218,12 +231,12 @@ pub fn setup_page(app: &adw::Application) {
         has_focus(&page, &check),
         "the keyboard stays on the button pressed"
     );
-    page.result(Outcome::Needs(record.clone()));
+    page.result(standing(Outcome::Needs(record.clone())));
     assert!(!page.is_spinning());
     assert_eq!(page.announced().len(), 2, "asked, so told again");
     // The cause goes away under a page the person asked for: it says all is well and stays until Done.
     press(&check);
-    page.result(Outcome::Clear);
+    page.result(standing(Outcome::Clear));
     assert_eq!(page.screen(), Screen::Ready);
     assert!(page.is_shown());
     let texts = page.shown_text();
@@ -261,32 +274,32 @@ pub fn setup_page(app: &adw::Application) {
     // A page that came by itself leaves by itself, and one the person closed stays down for the same refusal.
     let (_shell, page) = window(app);
     for _ in 0..2 {
-        page.result(Outcome::Needs(record.clone()));
+        page.result(standing(Outcome::Needs(record.clone())));
     }
     assert!(page.is_shown());
-    page.result(Outcome::Clear);
+    page.result(standing(Outcome::Clear));
     assert!(!page.is_shown(), "cleared: it leaves by itself");
     for _ in 0..2 {
-        page.result(Outcome::Needs(record.clone()));
+        page.result(standing(Outcome::Needs(record.clone())));
     }
     assert!(page.is_shown());
     page.window.close();
     pump();
     assert!(!page.is_shown());
-    page.result(Outcome::Needs(record.clone()));
+    page.result(standing(Outcome::Needs(record.clone())));
     assert!(!page.is_shown(), "the same refusal does not bring it back");
     let Outcome::Needs(holder) = golden("setup-next-linux-holder.json") else {
         panic!("a holder is a requirement")
     };
-    page.result(Outcome::Needs(holder.clone()));
-    page.result(Outcome::Needs(holder.clone()));
+    page.result(standing(Outcome::Needs(holder.clone())));
+    page.result(standing(Outcome::Needs(holder.clone())));
     assert!(page.is_shown(), "a changed result does");
 
     // A login launch shows nothing by itself; opening the app shows the page.
     let (_shell, background) = window(app);
     background.set_windowed(false);
     for _ in 0..3 {
-        background.result(Outcome::Needs(holder.clone()));
+        background.result(standing(Outcome::Needs(holder.clone())));
     }
     assert!(!background.is_shown(), "no window thrown at the person");
     background.opened_app();
@@ -401,7 +414,7 @@ pub fn setup_page(app: &adw::Application) {
     let (_shell, narrow) = window(app);
     let long = "/srv/an/unusually/long/path/to/the/directory/that/holds/the/paths/record/of/this/account/paths.json";
     narrow.window.set_default_size(360, 640);
-    narrow.result(Outcome::Needs(Report {
+    narrow.result(standing(Outcome::Needs(Report {
         kind: Kind::Attention,
         reason: "Review it".into(),
         issues: vec![Issue {
@@ -417,11 +430,7 @@ pub fn setup_page(app: &adw::Application) {
             jobs: None,
         }],
         reinstall: false,
-    }));
-    narrow.result(Outcome::Needs(match narrow.screen() {
-        Screen::Needs(report) => report,
-        other => panic!("{other:?}"),
-    }));
+    })));
     frames(&narrow.window, 5);
     assert!(
         narrow.window.width() <= 360 + 24,
@@ -438,9 +447,101 @@ pub fn setup_page(app: &adw::Application) {
             narrow.window.width()
         );
     }
+    through_the_supervisor(app);
     assert_eq!(
         super::gtk_warning_count(),
         criticals,
         "GTK or libadwaita warned while the setup page was built and shown"
     );
+}
+
+/// Runs the main loop until `done`, which fails loudly after a minute: a page that never comes is a failure, not a wait.
+fn until(what: &str, done: impl Fn() -> bool) {
+    let late = Rc::new(Cell::new(false));
+    let flag = late.clone();
+    let timer = glib::timeout_add_seconds_local_once(60, move || flag.set(true));
+    let context = glib::MainContext::default();
+    while !done() {
+        assert!(!late.get(), "gave up waiting for {what}");
+        context.iteration(true);
+    }
+    timer.remove();
+}
+
+/// End to end: the real supervisor asks a stand-in `agent-heavy` whose `setup next` refuses, at a short throttle, and what it
+/// tells the page is all the page has. The page opens by itself once the refusal is found twice in a row, says it once, and
+/// leaves by itself when the stand-in's answer becomes `none`, after which `supervise` starts.
+fn through_the_supervisor(app: &adw::Application) {
+    let dir = std::env::temp_dir().join(format!("agent-queue-gtk-setup-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("agent-heavy");
+    std::fs::write(
+        &program,
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup)
+    if [ -e "$dir/cleared" ]; then echo '{"schemaVersion":1,"action":"none"}'
+    else echo '{"schemaVersion":1,"action":"ask","reason":"Review it","issues":[{"id":"queue-holder","title":"Review the running queue process","detail":"Quit that process.","actions":[]}]}'; fi ;;
+  version) echo 0 ;;
+  supervise)
+    echo launched >> "$dir/launches"
+    echo '{"type":"startup","state":"ready"}'
+    cat > /dev/null ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let (_shell, page) = window(app);
+    let (sender, updates) = async_channel::unbounded();
+    let (handle, thread) = supervisor::start(
+        Settings {
+            client: Client::new(&program),
+            env: Vec::new(),
+            throttle: std::time::Duration::from_millis(20),
+            own_build: 0,
+        },
+        sender,
+    );
+    let stopped = Rc::new(Cell::new(false));
+    {
+        let (page, stopped) = (page.clone(), stopped.clone());
+        glib::spawn_future_local(async move {
+            while let Ok(update) = updates.recv().await {
+                match update {
+                    Update::Setup(found) => page.result(found),
+                    Update::Stopped => stopped.set(true),
+                    _ => {}
+                }
+            }
+        });
+    }
+    until("the page to open by itself", || page.is_shown());
+    assert!(
+        matches!(page.screen(), Screen::Needs(report) if report.issues[0].id == "queue-holder")
+    );
+    assert!(
+        has_focus(&page, &page.buttons().1),
+        "the keyboard is on Check again"
+    );
+    std::fs::write(dir.join("cleared"), "").unwrap();
+    until("the page to leave by itself", || !page.is_shown());
+    assert_eq!(
+        page.announced().len(),
+        1,
+        "the refusal was said once, however many times it was asked: {:?}",
+        page.announced()
+    );
+    until("supervise to start once it cleared", || {
+        dir.join("launches").exists()
+    });
+    assert!(handle.quit());
+    until("the supervisor to stop", || stopped.get());
+    thread.join().expect("the supervisor thread ends cleanly");
+    let _ = std::fs::remove_dir_all(&dir);
 }

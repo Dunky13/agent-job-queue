@@ -4,7 +4,6 @@ package backend
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -36,10 +35,9 @@ func TestSetupGuardRefusesAnUnownedHolder(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "queue-daemon.lock") {
 		t.Fatalf("an unowned holder must refuse setup naming the lock, got %v", err)
 	}
-	// The page shows the refusal as a requirement with its own title, and says how to find the process.
-	var refusal *setupRefusal
-	if !errors.As(err, &refusal) || refusal.title != "Review the running queue process" || !strings.Contains(refusal.detail, "pgrep -a agent-") {
-		t.Fatalf("the refusal must carry its title and the way out, got %#v", err)
+	// The page shows the refusal as a requirement: the sentence names the process and says how to find the programs.
+	if !strings.Contains(err.Error(), "pgrep -a agent-") || !strings.Contains(err.Error(), "may be running jobs") {
+		t.Fatalf("the refusal must say the way out, got %v", err)
 	}
 }
 

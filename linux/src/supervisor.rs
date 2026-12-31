@@ -14,7 +14,7 @@
 
 use crate::buildinfo::{self, Pinned};
 use crate::client::{Client, ClientError};
-use crate::setup::{self, Outcome, Report};
+use crate::setup::{self, Found, Outcome, Report};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -211,8 +211,12 @@ fn could_not_start(error: &std::io::Error) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Gate {
     Launch,
-    /// The build on disk could not be read right now: try again at the throttle's pace.
-    Unreadable,
+    /// The build on disk could not be read right now: try again at the throttle's pace. `reinstall` says the program itself is
+    /// what is wrong (missing, or not answering), which only the package manager repairs.
+    Unreadable {
+        cause: String,
+        reinstall: bool,
+    },
     /// An update replaced the files: never launch; Quit and reopen, or Retry, tries again.
     Changed {
         on_disk: u32,
@@ -223,7 +227,10 @@ pub enum Gate {
 impl Gate {
     pub fn of(own: u32, on_disk: Result<u32, ClientError>) -> Self {
         match on_disk {
-            Err(_) => Gate::Unreadable,
+            Err(error) => Gate::Unreadable {
+                reinstall: !matches!(error, ClientError::Deadline(_) | ClientError::Overflow),
+                cause: error.to_string(),
+            },
             Ok(on_disk) if buildinfo::compare(own, on_disk) == Pinned::Changed => {
                 Gate::Changed { on_disk, own }
             }
@@ -439,7 +446,7 @@ pub enum Update {
     /// An `error` line: a command `supervise` refused.
     Error(String),
     /// What the last question to Go found, when it is news or the person asked: the setup page renders it.
-    Setup(Outcome),
+    Setup(Found),
     /// Quit finished: helpers are stopped and nothing will launch again.
     Stopped,
 }
@@ -508,7 +515,11 @@ struct Manager {
     last_view: Option<View>,
     /// What the setup page was last told, and whether the person asked for an answer that is still to come.
     last_setup: Option<Outcome>,
+    /// How many asks in a row found `last_setup`.
+    sightings: u32,
     asked: bool,
+    /// While helpers run, a refusal is asked again at the throttle until it clears: when.
+    recheck: Option<Instant>,
     check_queued: Arc<AtomicBool>,
 }
 
@@ -541,7 +552,9 @@ pub fn start(
         state: State::default(),
         last_view: None,
         last_setup: None,
+        sightings: 0,
         asked: false,
+        recheck: None,
         check_queued,
     };
     let thread = thread::spawn(move || manager.run());
@@ -551,11 +564,17 @@ pub fn start(
 impl Manager {
     fn run(&mut self) {
         loop {
-            // The manager holds a sender itself (`outbox`), so its inbox never disconnects.
-            let message = match self.due.filter(|_| self.running.is_none() && self.wanted) {
-                Some(due) => self
+            // The manager holds a sender itself (`outbox`), so its inbox never disconnects. It wakes for the next launch while no
+            // `supervise` runs, and for the next question about a refusal while one does.
+            let wake = if self.running.is_none() {
+                self.due.filter(|_| self.wanted)
+            } else {
+                self.recheck
+            };
+            let message = match wake {
+                Some(at) => self
                     .inbox
-                    .recv_timeout(due.saturating_duration_since(Instant::now()))
+                    .recv_timeout(at.saturating_duration_since(Instant::now()))
                     .ok(),
                 None => Some(
                     self.inbox
@@ -564,7 +583,8 @@ impl Manager {
                 ),
             };
             match message {
-                None => self.attempt(),
+                None if self.running.is_none() => self.attempt(),
+                None => self.recheck_setup(),
                 Some(Msg::Quit) => {
                     self.wanted = false;
                     self.due = None;
@@ -637,6 +657,7 @@ impl Manager {
 
     fn attempt(&mut self) {
         self.due = None;
+        self.recheck = None;
         // The pin runs before every attempt, the first start and every relaunch.
         let gate = Gate::of(
             self.settings.own_build,
@@ -647,17 +668,28 @@ impl Manager {
             return;
         }
         match gate {
-            Gate::Unreadable => {
+            Gate::Unreadable { cause, reinstall } => {
                 self.last_start = Some(Instant::now());
                 self.failure = Some(UNREADABLE_BUILD.to_string());
-                self.answer_the_person();
+                // A program that cannot be read is a refusal like any other: told, asked again at the pace, and gone when it reads.
+                self.publish_setup(Outcome::Needs(Report::unavailable(
+                    format!("{UNREADABLE_BUILD} {cause}"),
+                    reinstall,
+                )));
                 self.schedule();
             }
             Gate::Changed { on_disk, own } => {
                 // A real mismatch waits for the update to finish: Retry, or the next launch, tries again.
                 self.wanted = false;
                 self.failure = Some(changed_build(on_disk, own));
-                self.answer_the_person();
+                // Only for a person who asked: after every upgrade this is the update flow, which the line and Restart carry. The
+                // mismatch is said first; reinstalling is what a mismatch that stays needs.
+                if self.asked {
+                    self.publish_setup(Outcome::Needs(Report::unavailable(
+                        changed_build(on_disk, own),
+                        true,
+                    )));
+                }
             }
             Gate::Launch => self.launch(),
         }
@@ -704,42 +736,46 @@ impl Manager {
         }
     }
 
-    /// The setup page's question while helpers run: nothing is launched, only asked, and the answer published.
+    /// The setup page's question. With the helpers down the launch attempt is the question, made now and not at the throttle.
+    /// With them up only the question is asked (and `agent-heavy setup` run if Go says `install`, on this thread, so the status
+    /// lines wait for it), and a refusal is asked again at the throttle until it clears.
     fn check_setup(&mut self) {
         self.check_queued.store(false, Ordering::SeqCst);
         self.asked = true;
         if self.running.is_none() && !self.quitting.load(Ordering::SeqCst) {
-            // The launch attempt is the question: it is made now, not at the throttle.
             self.wanted = true;
             self.due = Some(Instant::now());
             return;
         }
-        let outcome = setup::check(&self.settings.client, &self.settings.env, &self.quitting);
-        if !self.quitting.load(Ordering::SeqCst) {
-            self.publish_setup(outcome);
-        }
+        self.recheck_setup();
     }
 
-    /// Tells the setup page what was found, when it is news or when the person is waiting for it.
+    fn recheck_setup(&mut self) {
+        self.recheck = None;
+        let outcome = setup::check(&self.settings.client, &self.settings.env, &self.quitting);
+        if self.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        if matches!(outcome, Outcome::Needs(_)) {
+            self.recheck = Some(Instant::now() + self.settings.throttle);
+        }
+        self.publish_setup(outcome);
+    }
+
+    /// Tells the setup page what was found. The asks are counted here: a result is news when it changes, when a refusal is found
+    /// a second time in a row (`standing`, which opens the page), or when the person is waiting for it; the third and later
+    /// sightings of the same result are not told.
     fn publish_setup(&mut self, outcome: Outcome) {
         let asked = std::mem::take(&mut self.asked);
-        if asked || self.last_setup.as_ref() != Some(&outcome) {
-            self.last_setup = Some(outcome.clone());
-            let _ = self.updates.send_blocking(Update::Setup(outcome));
-        }
-    }
-
-    /// A launch attempt that stopped before the question (the build gate) still answers a person who is waiting, with its words.
-    fn answer_the_person(&mut self) {
-        if self.asked
-            && let Some(text) = self.failure.clone()
-        {
-            self.publish_setup(Outcome::Needs(Report {
-                kind: setup::Kind::Unavailable,
-                reason: text,
-                issues: Vec::new(),
-                reinstall: false,
-            }));
+        let same = self.last_setup.as_ref() == Some(&outcome);
+        self.sightings = if same { self.sightings + 1 } else { 1 };
+        let standing = matches!(outcome, Outcome::Needs(_)) && self.sightings >= 2;
+        let news = !same || (standing && self.sightings == 2);
+        self.last_setup = Some(outcome.clone());
+        if asked || news {
+            let _ = self
+                .updates
+                .send_blocking(Update::Setup(Found { outcome, standing }));
         }
     }
 
@@ -869,7 +905,21 @@ mod tests {
             "an untracked app never compares"
         );
         assert_eq!(Gate::of(7, Ok(8)), Gate::Changed { on_disk: 8, own: 7 });
-        assert_eq!(Gate::of(7, unreadable()), Gate::Unreadable);
+        assert_eq!(
+            Gate::of(7, unreadable()),
+            Gate::Unreadable {
+                cause: ClientError::Contract("x".into()).to_string(),
+                reinstall: true
+            }
+        );
+        // A program that was slow is not a damaged one.
+        assert_eq!(
+            Gate::of(7, Err(ClientError::Deadline(Duration::from_secs(8)))),
+            Gate::Unreadable {
+                cause: ClientError::Deadline(Duration::from_secs(8)).to_string(),
+                reinstall: false
+            }
+        );
     }
 
     #[test]

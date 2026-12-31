@@ -665,9 +665,9 @@ impl Shell {
             setup_page::Hooks {
                 desktop: Rc::new({
                     let me = me.clone();
-                    move |request| {
+                    move |request, parent, failed| {
                         if let Some(shell) = me.borrow().upgrade() {
-                            shell.desktop(request);
+                            shell.desktop_from(parent, request, move |text| failed(text));
                         }
                     }
                 }),
@@ -2173,16 +2173,26 @@ impl Shell {
 
     /// Asks the desktop: open a file, show it in the file manager, copy text.
     pub fn desktop(self: &Rc<Self>, request: Request) {
-        if let Some(handler) = self.desktop_hook.borrow().as_ref() {
-            handler(request);
-            return;
-        }
         let shell = Rc::downgrade(self);
-        desktop::perform(self.window.upcast_ref(), request, move |text| {
+        self.desktop_from(self.window.upcast_ref(), request, move |text| {
             if let Some(shell) = shell.upgrade() {
                 shell.toast(&text);
             }
         });
+    }
+
+    /// The same for another window of the app (the setup window), which is told of a failure in its own words.
+    pub fn desktop_from(
+        &self,
+        parent: &gtk::Window,
+        request: Request,
+        failed: impl Fn(String) + 'static,
+    ) {
+        if let Some(handler) = self.desktop_hook.borrow().as_ref() {
+            handler(request);
+            return;
+        }
+        desktop::perform(parent, request, failed);
     }
 
     #[doc(hidden)]
