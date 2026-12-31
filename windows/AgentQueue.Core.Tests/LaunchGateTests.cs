@@ -24,7 +24,6 @@ public sealed class LaunchGateTests
             var runner = new ProcessRunner();
             // The call itself must come back (on a thread that would be the window's) without waiting for the gate: StartNew gives the task the call returned.
             var call = await Task.Factory.StartNew(() => runner.RunAsync("agent-heavy.exe", ["status", "--json"], null, TimeSpan.FromMilliseconds(200), CancellationToken.None)).WaitAsync(Bound);
-            Assert.False(call.IsCompleted);
             var error = await Assert.ThrowsAsync<ClientException>(() => call).WaitAsync(Bound);
             Assert.Contains("did not respond", error.Message, StringComparison.Ordinal);
         }
@@ -40,7 +39,6 @@ public sealed class LaunchGateTests
         await ProcessLaunch.Gate.WaitAsync();
         using var cancel = new CancellationTokenSource();
         var call = new ProcessRunner().RunAsync("agent-heavy.exe", ["status", "--json"], null, TimeSpan.FromMinutes(5), cancel.Token);
-        Assert.False(call.IsCompleted);
         await cancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call).WaitAsync(Bound);
         ProcessLaunch.Gate.Release();

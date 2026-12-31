@@ -8,7 +8,7 @@ namespace AgentQueue.Core.Cli;
 /// <list type="bullet">
 /// <item>It is held only from the making of the inheritable handles to the closing of this app's copies of the child's ends.</item>
 /// <item>A caller that may be on the window's thread never waits for it there: <c>ProcessRunner</c> waits for it asynchronously under its own deadline and starts on the thread pool.</item>
-/// <item>The supervisor's launch (off the window's thread) waits for a bounded time; a harness's start waits under Stop.</item>
+/// <item>The supervisor waits for it before it takes its own lock and never inside it, bounded, and ended by a stop, so the window's thread (which takes that lock for the supervisor's properties, Retry and Quit) never waits for another launch; a harness's start waits under Stop.</item>
 /// <item>Explorer's "show in folder" starts through the shell, which never inherits a handle, and takes no part in it.</item>
 /// </list>
 /// </summary>
