@@ -29,7 +29,7 @@ $Output = Resolve-Path $Output
 $manifestName = 'agent-queue-files.txt'
 Remove-Item -LiteralPath (Join-Path $Payload $manifestName) -ErrorAction SilentlyContinue
 $listed = @(Get-ChildItem -LiteralPath $Payload -Recurse -File | Where-Object { $_.Extension -ne '.pdb' } |
-  ForEach-Object { $_.FullName.Substring($Payload.Path.Length).TrimStart('\') } | Sort-Object) + $manifestName
+  ForEach-Object { $_.FullName.Substring($Payload.TrimEnd('\').Length).TrimStart('\') } | Sort-Object) + $manifestName
 foreach ($name in $listed) { if ($name -notmatch '^[\x21-\x7E]([\x20-\x7E]*[\x21-\x7E])?$' -or $name -match '[*?:/]') { throw "The payload file '$name' has a name the list of installed files cannot hold." } }
 Set-Content -LiteralPath (Join-Path $Payload $manifestName) -Value $listed -Encoding ascii
 $arguments = @("/DVersion=$Version", "/DPublish=$Payload", "/DOutputDir=$Output", "/DSuffix=$Suffix")
