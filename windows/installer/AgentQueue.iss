@@ -97,6 +97,9 @@ const
   // for a scanner to look at, and it is refused only for what would refuse the deletion: a running image or a handle that does not
   // share delete.
   ACCESS_PROBE = $00010080; // DELETE and FILE_READ_ATTRIBUTES
+  // Opening a program or a library for writing is what Windows refuses while a process runs or has loaded it. Opening it for DELETE is not
+  // refused (CI showed the delete fail afterwards, error 5), so a program is probed both ways.
+  ACCESS_WRITE_DATA = $00000002; // FILE_WRITE_DATA
   SHARE_ALL = 7;
   OPEN_EXISTING = 3;
   ATTRIBUTE_READONLY = 1;
@@ -491,20 +494,31 @@ begin
 end;
 
 // FileInUse says Windows will not let this file be deleted or replaced because a process runs it or holds it open: opening it for
-// deletion is refused (a running image, a loaded DLL, a handle that does not share delete). A read-only file is refused for another
-// reason, which the uninstaller removes anyway, so it is not counted.
+// deletion is refused (a handle that does not share delete), and so is opening a program or a library for writing (a running image, a
+// loaded DLL). Neither probe writes anything. A read-only file is refused for another reason, which the uninstaller removes anyway, so
+// it is not counted.
 function FileInUse(Name: String; Attributes: Integer): Boolean;
 var
   Handle: Integer;
+  Extension: String;
 begin
   Result := False;
   if Attributes and ATTRIBUTE_READONLY <> 0 then
     exit;
   Handle := CreateFileW(Name, ACCESS_PROBE, SHARE_ALL, 0, OPEN_EXISTING, 0, 0);
-  if Handle = -1 then
-    Result := Retryable(DLLGetLastError)
-  else
-    CloseHandle(Cardinal(Handle));
+  if Handle = -1 then begin
+    Result := Retryable(DLLGetLastError);
+    exit;
+  end;
+  CloseHandle(Cardinal(Handle));
+  Extension := Lowercase(ExtractFileExt(Name));
+  if (Extension = '.exe') or (Extension = '.dll') then begin
+    Handle := CreateFileW(Name, ACCESS_WRITE_DATA, SHARE_ALL, 0, OPEN_EXISTING, 0, 0);
+    if Handle = -1 then
+      Result := Retryable(DLLGetLastError)
+    else
+      CloseHandle(Cardinal(Handle));
+  end;
 end;
 
 // IsHelperImage says a file in the install folder is a helper program or one of its renamed images; an update renames those away
