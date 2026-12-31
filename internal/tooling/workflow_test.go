@@ -1,6 +1,7 @@
 package tooling
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -1214,5 +1215,70 @@ func TestSourceChecksRunOnLinuxAndTheMacOSRemainderStaysOnAMac(t *testing.T) {
 	}
 	if job := tokens.Jobs["tokens"]; job.RunsOn != "${{ matrix.os }}" || !slices.Equal(job.Strategy.Matrix.OS, []string{"ubuntu-24.04", "ubuntu-24.04-arm"}) || job.Strategy.FailFast == nil || *job.Strategy.FailFast {
 		t.Errorf("tokens must run on x64 and arm64 Linux, every entry: %+v", job)
+	}
+}
+
+// queue-build-info numbers a build from GITHUB_RUN_NUMBER only on a push to main. The distribution workflow runs on
+// workflow_run or workflow_dispatch, so its Windows build must be handed the original CI run's number and commit, never this
+// workflow's own run number (runs 52918377685 and 52911036216 failed with "tracked build number, got 0").
+func TestWindowsDistributionBuildsWithTheOriginalRunsNumber(t *testing.T) {
+	var flow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Name string
+				Env  map[string]string
+				Run  string
+			}
+		}
+	}
+	readWorkflow(t, "distribution.yml", &flow)
+	found := false
+	for _, step := range flow.Jobs["windows"].Steps {
+		if !strings.Contains(step.Run, "queue-build-info") {
+			continue
+		}
+		found = true
+		if step.Env["BUILD_NUMBER"] != "${{ needs.source.outputs.run_number }}" || step.Env["SOURCE_COMMIT"] != "${{ needs.source.outputs.sha }}" {
+			t.Errorf("%q must number the build from the original run, got %v", step.Name, step.Env)
+		}
+	}
+	if !found {
+		t.Error("the Windows distribution job no longer numbers its build with queue-build-info")
+	}
+}
+
+// The windows-installer job's installer is the only way to install a CI build on Windows, so it is kept (with its hash) as an
+// artifact named unsigned, from a passing acceptance step only.
+func TestWindowsInstallerJobRetainsTheUnsignedRealAppInstaller(t *testing.T) {
+	var flow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Name, Run, Uses, If string
+				With                map[string]any
+			}
+		}
+	}
+	readWorkflow(t, "ci.yml", &flow)
+	script, err := os.ReadFile("../../scripts/test-windows-installer.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The one installer the script builds with the real app, and the file name the workflow stages.
+	real := regexp.MustCompile(`Version = '([0-9.]+)'; Build = \d+; Stub = \$false`).FindAllStringSubmatch(string(script), -1)
+	if len(real) != 1 {
+		t.Fatalf("test-windows-installer.ps1 must build exactly one installer with the real app, found %d", len(real))
+	}
+	accepted, staged, uploaded := false, false, false
+	for _, step := range flow.Jobs["windows-installer"].Steps {
+		accepted = accepted || strings.TrimSpace(step.Run) == `./scripts/test-windows-installer.ps1 -Output "$env:RUNNER_TEMP/windows-installer"`
+		if strings.Contains(step.Run, "Agent-Queue-Setup-"+real[0][1]+"-x64.exe") && strings.Contains(step.Run, "Get-FileHash -Algorithm SHA256") && strings.Contains(step.Run, ".sha256") {
+			staged = accepted && step.If == ""
+		}
+		if strings.HasPrefix(step.Uses, "actions/upload-artifact@") && strings.Contains(fmt.Sprint(step.With["name"]), "unsigned") {
+			uploaded = staged && step.If == "" && step.With["if-no-files-found"] == "error" && step.With["retention-days"] == 14
+		}
+	}
+	if !staged || !uploaded {
+		t.Errorf("windows-installer must stage the real-app installer %s and its SHA-256 after the acceptance step, then upload them in an artifact named unsigned (14 days, error if empty), both unconditional so only success() reaches them", real[0][1])
 	}
 }

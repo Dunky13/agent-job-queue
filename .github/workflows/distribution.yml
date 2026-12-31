@@ -263,9 +263,15 @@ jobs:
       # Repository code runs in every step below (the build scripts, ISCC). Only the sign and installer steps get the signing
       # configuration in their environment, and what they run with it is scripts/sign-windows.ps1 and signtool; a certificate authority's client, once added (docs/windows-signing.md),
       # registers the certificate for the whole machine, so the environment's required reviewers are the gate.
+      # This workflow runs on workflow_run or workflow_dispatch, so queue-build-info does not number the build from this run
+      # (it trusts GITHUB_RUN_NUMBER only on a push to main). It takes the original CI run's number and commit, the same pair
+      # the macOS build and the tag use, which the source job verified.
       - name: Build the app and the helpers
         id: payload
         shell: pwsh
+        env:
+          BUILD_NUMBER: ${{ needs.source.outputs.run_number }}
+          SOURCE_COMMIT: ${{ needs.source.outputs.sha }}
         run: |
           $build = [int](go run -p 2 ./cmd/queue-build-info --version $env:BUILD_VERSION --field build)
           if ($build -lt 1) { throw "A release needs a tracked build number, got $build." }
