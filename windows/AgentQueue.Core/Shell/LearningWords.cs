@@ -56,14 +56,13 @@ public static class LearningWords
     public const string ResetBody = "Remove this group's measured runs and return it to cautious first-run estimates. Its name, grouping and minimums stay, and active jobs continue.";
     public const string Back = "Back to {}", PinWord = "Pin", Ignore = "Ignore", Unpin = "Unpin", StopIgnoring = "Stop Ignoring";
     public const string PinHelp = "Always estimate jobs with this parameter separately", IgnoreHelp = "Never estimate jobs with this parameter separately", UnpinHelp = "Let the measured runs decide again";
-    public const string ShowGroupItem = "Show Group", AddItem = "Add to Merge Selection", RemoveItem = "Remove from Merge Selection", MergeIntoItem = "Merge Selection into This Group…", SplitItem = "Split into Its Own Group…";
+    public const string ShowGroupItem = "Show Group", AddItem = "Add to Merge Selection", RemoveItem = "Remove from Merge Selection", MergeIntoItem = "Merge Selection into This Group…";
     public const string RamUnit = "RAM unit", MergeChoose = "Choose the group to keep and merge the rest of the selection into it";
     public const string ConfirmFailed = "Could not confirm the correction. {} Reload to check whether it was applied before retrying. Your edits are preserved.";
     public const string RefreshFailed = "The correction was saved, but the list could not refresh. {}";
 
     // ---- Windows only: names and sentences the Mac does not have (pinned by the words test, kept out of ui-copy.json) ----
-    public const string ListName = "Learned workload groups", Loading = "Loading learned workloads…", Dismiss = "Dismiss", TryAgain = "Use Refresh to read the learned workloads again.";
-    public const string DetailName = "Learned workload group";
+    public const string ListName = "Learned workload groups", Loading = "Loading learned workloads…", TryAgain = "Use Refresh to read the learned workloads again.";
 
     /// <summary>Windows: the Mac's sentence names Command-click, which has no meaning here.</summary>
     public const string MergeNeedsTarget = "Add the group to keep to the selection first: use its add button.";
@@ -79,6 +78,11 @@ public static class LearningWords
 
     /// <summary>What is shown instead of a group while a change is being made and a group is asked for (a click, a job's link): it is not opened, and says so.</summary>
     public const string OpenWhenDone = "A change is being made. Open the group again when it has finished.";
+
+    /// <summary>Windows: what a failed Reload Group says under Go's sentence, because the group on screen is the one that was not read again.</summary>
+    public const string NotRefreshed = "The group below is as it was before; it was not refreshed.";
+    public const string DetailName = "Learned workload group";
+    public const string Dismiss = "Dismiss";
 
     /// <summary>What Go's tools and operations are called in a tag: "Go", "JavaScript", "GNU make" (the Mac's <c>learningToolName</c>).</summary>
     public static string ToolName(string tool) => tool switch
@@ -225,8 +229,30 @@ public static class LearningWords
     public static string WorkloadsCount(LearningDetail detail, CultureInfo culture) => Plural(Math.Max(0, detail.MemberPage.Total), "workload", culture);
 
     /// <summary>A search as Go reads it: Go normalises to NFC and echoes that, so the page asks for it and compares like with like (the Mac's string comparison is canonical).</summary>
-    public static string SearchText(string text) => text.Trim().Normalize(NormalizationForm.FormC);
+    public static string SearchText(string text)
+    {
+        try
+        {
+            return text.Trim().Normalize(NormalizationForm.FormC);
+        }
+        catch (ArgumentException)
+        {
+            // Text that is not valid Unicode (a lone surrogate a paste can leave) cannot be normalised: it is kept as it is, and Go's limit refuses it below.
+            return text.Trim();
+        }
+    }
 
     /// <summary>Whether a search the person typed is one Go would take: its bound and no control characters (the Mac checks the member search this way with Go's own limit and sentence).</summary>
-    public static bool SearchIsValid(string query, LearningRules rules) => new StringInfo(query).LengthInTextElements <= rules.MaxSearchLength && !query.Any(char.IsControl);
+    public static bool SearchIsValid(string query, LearningRules rules) => WellFormed(query) && query.EnumerateRunes().Count() <= rules.MaxSearchLength && !query.Any(char.IsControl);
+
+    // Text with a surrogate that has no partner (a paste can leave one) is not Unicode: Go would refuse it, and it cannot be normalised.
+    private static bool WellFormed(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1])) i++;
+            else if (char.IsSurrogate(text[i])) return false;
+        }
+        return true;
+    }
 }

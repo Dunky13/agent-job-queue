@@ -50,7 +50,7 @@ internal sealed partial class LearningPage : UserControl
     private readonly Grid layout, pane;
     private string projectsKey = "";
     private bool syncing, listening, wasOpen, pendingFocus;
-    private int toldListError;
+    private int toldListError, toldAnswered;
     private string? lastOpener;
     private readonly Grid outcomeBanner;
 
@@ -85,6 +85,8 @@ internal sealed partial class LearningPage : UserControl
         {
             AutomationProperties.SetName(box, name);
             box.MinWidth = 150;
+            // A project name can be 120 characters: the menu keeps to a width, and the whole name is its tip.
+            box.MaxWidth = 260;
             box.SelectionChanged += (_, _) => FilterChosen();
         }
         Fill(tool, LearningWords.AnyTool, LearningFilter.Tools.Select(t => (LearningWords.ToolName(t), t)));
@@ -154,6 +156,14 @@ internal sealed partial class LearningPage : UserControl
         Grid.SetRow(pager, 2);
         pane.Children.Add(pager);
 
+        // F5 and Ctrl+R refresh the list while the group covers it, where Refresh itself is collapsed with the list; beside the list the button has them.
+        Commands.Bind(inspector, AppCommands.Refresh, () =>
+        {
+            if (pane.Visibility == Visibility.Visible) return false;
+            Fault.Run(session.RefreshAsync);
+            Commands.Record(AppCommands.Refresh);
+            return true;
+        });
         inspectorHost = new Border { Child = inspector, Width = InspectorWidth, Visibility = Visibility.Collapsed, Style = Ui.Style("AqInspectorStyle") };
         layout = new Grid();
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -171,7 +181,8 @@ internal sealed partial class LearningPage : UserControl
         dismiss.Click += (_, _) =>
         {
             session.DismissOutcome();
-            _ = refresh.Focus(FocusState.Programmatic);
+            // The banner goes with its button: the keyboard goes to what is on screen at this width.
+            if (!(session.Selected is not null && session.Narrow && inspector.FocusClose())) _ = refresh.Focus(FocusState.Programmatic);
         };
         outcomeBanner = banner;
         var root = new Grid();
@@ -229,27 +240,29 @@ internal sealed partial class LearningPage : UserControl
 
     // ---- What the person does ----
 
-    // A group chosen by the person: the keyboard goes into it (to Close), and back to the row when it is closed.
-    private void OpenRow(string id)
+    // A group chosen: with a click or a key the keyboard goes into it (to Close) and back to the row when it is closed; UI Automation's Select shows it and leaves the
+    // keyboard where the screen reader's cursor is.
+    private void OpenRow(string id, bool moveFocus)
     {
         lastOpener = id;
-        pendingFocus = true;
+        // The keyboard goes into the group only when the session takes the request (a group asked for during a change is refused, and the open one keeps the keyboard).
+        pendingFocus = moveFocus && !session.Changing;
         Fault.Run(() => session.OpenAsync(id));
     }
 
-    // The group takes the keyboard (on Close) from the row that opened it, or from outside the page; never from what the person has moved to inside the page meanwhile.
+    // The group takes the keyboard, on Close, as soon as it is on screen: the person asked for it with the click that is being answered.
     private void MoveIntoGroup()
     {
         if (!pendingFocus) return;
         pendingFocus = false;
-        var held = HeldBy();
-        if (IsInside(held, this) && !(lastOpener is not null && rows.TryGetValue(lastOpener, out var opener) && ReferenceEquals(held, opener))) return;
         inspectorHost.UpdateLayout();
         _ = inspector.FocusClose();
     }
 
     private void CloseGroup()
     {
+        // While a change is on its way Close closes nothing, so it moves nothing either.
+        if (session.Changing) return;
         var inside = IsInside(HeldBy(), inspectorHost);
         var opener = session.Selected is { } id ? id : null;
         session.Close();
@@ -258,9 +271,16 @@ internal sealed partial class LearningPage : UserControl
         if (inside) GiveBackTheKeyboard(opener);
     }
 
+    // Where the keyboard goes when what held it is going away: the group when it covers the list, else the open group's row, else the first row, else Refresh.
+    private Control? Fallback() =>
+        session.Selected is not null && session.Narrow ? inspector.CloseButton
+        : (session.Selected is { } id && rows.TryGetValue(id, out var row) ? row : rows.Values.FirstOrDefault(r => r.Visibility == Visibility.Visible)) ?? (Control)refresh;
+
     // The keyboard returns to the row that opened the group, else to the first row, else to Refresh.
     private void GiveBackTheKeyboard(string? id)
     {
+        // The list is under the group at this width: the keyboard goes to the group, which is what is on screen.
+        if (session.Selected is not null && session.Narrow && inspector.FocusClose()) return;
         var target = (id is not null && rows.TryGetValue(id, out var row) ? row : null) ?? rows.Values.FirstOrDefault(r => r.Visibility == Visibility.Visible);
         if (target is null || !target.Focus(FocusState.Programmatic)) _ = refresh.Focus(FocusState.Programmatic);
     }
@@ -311,6 +331,7 @@ internal sealed partial class LearningPage : UserControl
     /// <summary>Merge…: the selection as it is reviewed here, the group to keep, and what will happen; the merge sends what was reviewed or says why not.</summary>
     internal async Task MergeQuestionAsync(string? preset)
     {
+        if (DialogGate.IsOpen) return;
         var reviewed = session.Merge.Items.ToList();
         var targets = session.Merge.Targets;
         var content = Ui.Column(Ui.Space(2));
@@ -360,10 +381,20 @@ internal sealed partial class LearningPage : UserControl
     {
         try
         {
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary) await confirmed();
+            if (await DialogGate.ShowAsync(dialog) == ContentDialogResult.Primary)
+            {
+                // The question has closed over what held the keyboard; it is not left with nothing while the change is on its way.
+                KeepTheKeyboard();
+                await confirmed();
+            }
+            else
+            {
+                KeepTheKeyboard();
+            }
         }
         finally
         {
+            // After the change, too: but only when nothing holds the keyboard, so what the person went to meanwhile (the navigation pane, the footer) keeps it.
             KeepTheKeyboard();
 #if TEST_HOOKS
             answered?.TrySetResult();
@@ -374,12 +405,13 @@ internal sealed partial class LearningPage : UserControl
     // A question closes over what held the keyboard, which may be gone by now (the selection a merge cleared, the workload a split moved): it is never left with nothing.
     private void KeepTheKeyboard()
     {
-        if (HeldBy() is { } held && IsInside(held, this)) return;
+        if (HeldBy() is not null) return;
         GiveBackTheKeyboard(session.Selected);
     }
 
     private void AskSplit(LearningDetail detail, LearningMember member)
     {
+        if (DialogGate.IsOpen) return;
         var body = Ui.Text(Words.Fill(LearningWords.SplitBody, member.Label));
         var (id, revision, family) = (detail.Profile.Id, detail.Revision, member.Family);
         var dialog = Question(LearningWords.SplitTitle, body, LearningWords.Split, destructive: false);
@@ -388,6 +420,7 @@ internal sealed partial class LearningPage : UserControl
 
     private void AskReset(LearningDetail detail)
     {
+        if (DialogGate.IsOpen) return;
         var (id, revision) = (detail.Profile.Id, detail.Revision);
         var dialog = Question(LearningWords.ResetTitle, Ui.Text(LearningWords.ResetBody), LearningWords.Reset, destructive: true);
         Fault.Run(() => AskAsync(dialog, () => session.ConfirmResetAsync(id, revision)));
@@ -444,28 +477,22 @@ internal sealed partial class LearningPage : UserControl
     private void Render()
     {
         if (!listening || XamlRoot is null) return;
+        // Where the keyboard is, read once before anything on the page changes: removing a row or collapsing the list already makes WinUI move it.
         var held = HeldBy();
         var inInspector = IsInside(held, inspectorHost);
-        var heldInPage = IsInside(held, this) && !inInspector;
-        var heldRow = rows.FirstOrDefault(r => ReferenceEquals(r.Value, held) || ReferenceEquals(r.Value.PickButton, held)).Key;
-        var heldPick = heldRow is not null && ReferenceEquals(rows[heldRow].PickButton, held);
+        var inPane = IsInside(held, pane);
         SyncControls();
         RenderBanner();
         RenderOutcome();
-        RenderList();
-        RenderSelection();
-        RenderPager();
+        RenderList(held);
+        RenderSelection(held);
+        RenderPager(held);
         Arrange();
         inspector.Render();
-        // A group the page closed itself (a narrow window gives the list back) leaves the keyboard on the row it was opened from; a refresh leaves it where it is, and
-        // a row that is gone hands it to the first one.
+        // A group the page closed itself (a narrow window gives the list back) leaves the keyboard on the row it was opened from; a refresh leaves it where it is.
         if (inInspector && session.Selected is null) GiveBackTheKeyboard(lastOpener);
-        else if (heldInPage && !IsInside(held, this))
-        {
-            // What held the keyboard was turned off or taken away (the selection cleared after a merge, a row that is gone): the same row's button, else the row, else the first.
-            if (heldRow is not null && rows.TryGetValue(heldRow, out var same) && (heldPick && same.PickButton.IsEnabled ? same.PickButton.Focus(FocusState.Programmatic) : same.Focus(FocusState.Programmatic))) return;
-            GiveBackTheKeyboard(null);
-        }
+        // The list went under the group (the window turned narrow) while it held the keyboard: the keyboard goes to the group.
+        else if (inPane && pane.Visibility == Visibility.Collapsed) _ = inspector.FocusClose();
         if (session.Selected is null) pendingFocus = false;
         else MoveIntoGroup();
     }
@@ -498,7 +525,8 @@ internal sealed partial class LearningPage : UserControl
     {
         box.Items.Clear();
         box.Items.Add(new ComboBoxItem { Content = any, Tag = null });
-        foreach (var (name, value) in choices) box.Items.Add(new ComboBoxItem { Content = name, Tag = value });
+        foreach (var (name, value) in choices) box.Items.Add(new ComboBoxItem { Content = name, Tag = value, MaxWidth = 260 });
+        foreach (var item in box.Items.OfType<ComboBoxItem>()) ToolTipService.SetToolTip(item, (string)item.Content);
         box.SelectedIndex = 0;
     }
 
@@ -506,6 +534,7 @@ internal sealed partial class LearningPage : UserControl
     {
         var item = box.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (i.Tag as string) == value) ?? box.Items.OfType<ComboBoxItem>().First();
         if (!ReferenceEquals(box.SelectedItem, item)) box.SelectedItem = item;
+        ToolTipService.SetToolTip(box, (string)item.Content);
     }
 
     // What the last change said: its result or Go's refusal, above the page where the person is looking, said once. A read never takes it away.
@@ -528,14 +557,21 @@ internal sealed partial class LearningPage : UserControl
     }
 
     // The selection a merge works on, and each button that depends on it, from the session's gates.
-    private void RenderSelection()
+    private void RenderSelection(object? held)
     {
         var gates = session.Gates;
         selectionBar.Visibility = session.Merge.IsEmpty ? Visibility.Collapsed : Visibility.Visible;
         selectionText.Text = session.Merge.Summary(Culture);
         clearSelection.IsEnabled = gates.CanClear;
+        // A button that goes off (or goes with the selection) while it holds the keyboard hands it on first.
+        FocusHandoff.Hand(held, mergeButton, gates.CanMerge, Fallback);
+        FocusHandoff.Hand(held, clearSelection, gates.CanClear && !session.Merge.IsEmpty, Fallback);
         mergeButton.IsEnabled = gates.CanMerge;
-        foreach (var row in rows.Values) row.SetCanPick(gates.CanPick);
+        foreach (var row in rows.Values)
+        {
+            FocusHandoff.Hand(held, row.PickButton, gates.CanPick, () => row);
+            row.SetCanPick(gates.CanPick);
+        }
         mergeHint.Visibility = session.Merge.IsEmpty && session.View == LearningView.List ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -549,8 +585,12 @@ internal sealed partial class LearningPage : UserControl
         if (session.ListError is not null) listError.Say(refusal: true);
     }
 
-    private void RenderList()
+    private void RenderList(object? held)
     {
+        // The row that holds the keyboard, and the rows around it, are decided before the list changes: a row that goes hands the keyboard to its neighbour.
+        var before = rowsHost.Children.OfType<LearningRowView>().Select(r => r.Profile.Id).ToList();
+        var heldRow = rows.FirstOrDefault(r => ReferenceEquals(r.Value, held)).Key;
+        var neighbours = heldRow is null ? [] : Neighbours(before, heldRow);
         var view = session.View;
         List<LearningProfile> groups = view == LearningView.List ? session.Catalog!.Profiles : [];
         var wanted = groups.Select(g => g.Id).ToList();
@@ -564,14 +604,12 @@ internal sealed partial class LearningPage : UserControl
             row.SetSelected(groups[i].Id == session.Selected);
             row.SetPicked(session.Merge.Contains(ItemOf(groups[i])));
         }
-        // The panel is changed only when the order is, and the row that held the keyboard gets it back.
-        var current = rowsHost.Children.OfType<LearningRowView>().Select(r => r.Profile.Id).ToList();
-        if (!current.SequenceEqual(wanted))
+        // The panel is changed only when the order is.
+        if (!before.SequenceEqual(wanted))
         {
-            var heldRow = rows.FirstOrDefault(r => ReferenceEquals(r.Value, HeldBy())).Key;
             rowsHost.Children.Clear();
             foreach (var id in wanted) rowsHost.Children.Add(rows[id]);
-            if (heldRow is not null && rows.TryGetValue(heldRow, out var back)) _ = back.Focus(FocusState.Programmatic);
+            if (heldRow is not null) HandOn(heldRow, neighbours, wanted);
         }
         rowsHost.Visibility = groups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         // Nothing learned yet is said only when Go said so; a read that failed says why and nothing else.
@@ -589,12 +627,40 @@ internal sealed partial class LearningPage : UserControl
     }
 
     // Previous and Next follow the page on screen and nothing else, so they are right whatever order answers arrived in.
-    private void RenderPager()
+    private void RenderPager(object? held)
     {
         var catalog = session.Catalog;
         pageLabel.Text = catalog is null ? LearningWords.NoWorkloads : LearningWords.PageLabel(catalog, Culture);
+        // The button that was just pressed goes off on the first or the last page: it hands the keyboard to the other one (or the search box) first.
+        FocusHandoff.Hand(held, previous, session.HasPrevious, () => session.HasNext ? next : search);
+        FocusHandoff.Hand(held, next, session.HasNext, () => session.HasPrevious ? previous : search);
         previous.IsEnabled = session.HasPrevious;
         next.IsEnabled = session.HasNext;
+        // What a read the person asked for found is said once: nothing else says it when the page's own list changes under the keyboard.
+        if (session.ListAnswered == toldAnswered) return;
+        toldAnswered = session.ListAnswered;
+        Announce.Say(pageLabel, session.View == LearningView.NoMatch ? $"{LearningWords.NoMatchTitle}. {LearningWords.NoMatch}" : pageLabel.Text, refusal: false);
+    }
+
+    // The rows next to the one that holds the keyboard, nearest first (the one after it, then the one before it, and so on out).
+    private static List<string> Neighbours(List<string> order, string id)
+    {
+        var at = order.IndexOf(id);
+        var result = new List<string>();
+        for (var step = 1; step < order.Count; step++)
+        {
+            if (at + step < order.Count) result.Add(order[at + step]);
+            if (at - step >= 0) result.Add(order[at - step]);
+        }
+        return result;
+    }
+
+    // The row that held the keyboard gets it back; when it is gone, its nearest neighbour that is still there, else the first row.
+    private void HandOn(string heldRow, List<string> neighbours, List<string> wanted)
+    {
+        var target = wanted.Contains(heldRow) ? heldRow : neighbours.FirstOrDefault(wanted.Contains) ?? wanted.FirstOrDefault();
+        if (target is not null && rows.TryGetValue(target, out var row)) _ = row.Focus(FocusState.Programmatic);
+        else _ = search.Focus(FocusState.Programmatic);
     }
 
     // ---- Focus and the tree ----

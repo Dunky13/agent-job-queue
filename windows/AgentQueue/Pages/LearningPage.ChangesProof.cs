@@ -151,6 +151,42 @@ internal sealed partial class LearningPage
         inspector.UnitBox.SelectedItem = inspector.UnitBox.Items.OfType<ComboBoxItem>().First(i => (string)i.Content == "GiB");
         Check("and back", inspector.MemoryBox.Text == "1.5");
 
+        // ---- A row's buttons act on the group as it is now: after a correction was saved, with no reopening ----
+        var first4 = session.Detail!.Members[0].Family;
+        Press((Button)inspector.Action($"add:{first4}")!);
+        Check("a workload added after a correction was saved is picked at the revision of the group on screen", session.Merge.Items.Count == 1 && session.Merge.Items[0].Revision == session.Detail.Revision && session.Merge.Items[0].Identity == first4);
+        Press(clearSelection);
+        var revNow = session.Detail.Revision;
+        sent = recorded.Changes.Count;
+        Press((Button)inspector.Action($"split:{first4}")!);
+        var splitNow = await QuestionAsync("the split question after a correction");
+        await AnswerAsync(splitNow, "Split");
+        seen["split after save"] = LastChange();
+        Check("a workload split after a correction was saved is sent at the revision of the group on screen, and Go takes it", recorded.Changes.Count == sent + 1 && LastChange() == $"split {{\"revision\":{revNow},\"family\":\"{first4}\"}}"
+            && Said() == "Workload ungrouped. Its measurements are preserved and it stays out of automatic grouping.");
+        OpenGroup(sig);
+        await IdleAsync();
+
+        // ---- At a narrow width a refusal and its group stay, and the keyboard has a visible target ----
+        session.SetNarrow(true);
+        UpdateLayout();
+        await TypeAsync(inspector.NameBox, "Narrow");
+        _ = inspector.SaveButton.Focus(FocusState.Keyboard);
+        recorded.FailNextChange = "Learning changed since you opened it; refresh before saving";
+        Press(inspector.SaveButton);
+        await IdleAsync();
+        Check("a refusal and its group stay when the window is narrow, above the group", InspectorIsAPage && session.Selected == sig && Said().StartsWith("Could not confirm the correction.", StringComparison.Ordinal) && outcomeBanner.ActualHeight > 0);
+        Check("the keyboard is on the group after a refusal, where it was", ReferenceEquals(Held, inspector.SaveButton));
+        Press(dismiss);
+        Check("the keyboard goes to the group when the refusal is dismissed, because the list is under it", ReferenceEquals(Held, inspector.CloseButton) && !outcome.Visible());
+        var narrowPin = (Button)inspector.Action("pin:scope:all:clear")!;
+        _ = narrowPin.Focus(FocusState.Keyboard);
+        Press(narrowPin);
+        await IdleAsync();
+        Check("after a change at this width the keyboard is on the group", IsInside(Held, inspectorHost) && InspectorIsAPage);
+        session.SetNarrow(false);
+        UpdateLayout();
+
         // ---- Unsaved corrections survive a refresh and a narrow window ----
         await TypeAsync(inspector.NameBox, "Kept while refreshing");
         await session.RefreshAsync();
@@ -205,7 +241,10 @@ internal sealed partial class LearningPage
 
         sent = recorded.Changes.Count;
         Press(mergeButton);
+        // A second press in the same turn opens no second dialog, and ends nothing.
+        Press(mergeButton);
         var question = await QuestionAsync("the merge question to open");
+        Check("only one question is open at a time, and the gate says so", DialogGate.IsOpen && ReferenceEquals(asking, question));
         seen["merge question"] = $"{question.Title} | {question.PrimaryButtonText} | {question.CloseButtonText}";
         Check("the merge asks first, saying how many and what happens, with Cancel the default", (string)question.Title == "Merge 2 items?" && question.PrimaryButtonText == "Merge" && question.CloseButtonText == "Cancel" && question.DefaultButton == ContentDialogButton.Close);
         var asked = AllText(question);
@@ -284,11 +323,12 @@ internal sealed partial class LearningPage
 
         sent = recorded.Changes.Count;
         Press(inspector.ResetButton);
+        Press(inspector.ResetButton);
         question = await QuestionAsync("the reset question to open");
         Check("reset asks first in the Mac's words, with a destructive button that is not the default", (string)question.Title == "Reset measured runs?" && question.PrimaryButtonText == "Reset" && question.DefaultButton == ContentDialogButton.Close
             && question.PrimaryButtonStyle is not null && AllText(question).Contains(LearningWords.ResetBody));
         await AnswerAsync(question, null);
-        Check("Cancel resets nothing", recorded.Changes.Count == sent);
+        Check("Cancel resets nothing, and the gate is open again", recorded.Changes.Count == sent && !DialogGate.IsOpen);
         revision = session.Detail!.Revision;
         Press(inspector.ResetButton);
         question = await QuestionAsync("the reset question to open again");

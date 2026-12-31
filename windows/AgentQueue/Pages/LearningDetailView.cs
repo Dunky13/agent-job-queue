@@ -24,7 +24,8 @@ internal sealed class LearningDetailView : UserControl
     private readonly FlowPanel tags = new() { Spacing = Ui.Space(1) };
     private readonly Button closeButton, reloadButton;
     private readonly NoticeLine groupError = new();
-    private readonly StackPanel loading = Ui.Column(Ui.Space(2)), unavailable = Ui.Column(Ui.Space(1)), content = Ui.Column(Ui.Space(5));
+    private readonly AccessibleGroup loading = new() { Spacing = Ui.Space(2) };
+    private readonly StackPanel unavailable = Ui.Column(Ui.Space(1)), content = Ui.Column(Ui.Space(5));
     private readonly Section estimate = new(LearningWords.Estimate), runs = new(LearningWords.Runs), parameters = new(LearningWords.Parameters), workloads = new(LearningWords.Workloads);
     private readonly TextBlock estimateLine = Ui.Text("", "BodyTextBlockStyle"), estimateBasis = Ui.Secondary(""), minimums = Ui.Secondary("");
     private readonly Grid runsGrid = new() { ColumnSpacing = Ui.Space(4), RowSpacing = Ui.Space(1) };
@@ -92,6 +93,7 @@ internal sealed class LearningDetailView : UserControl
         loading.Children.Add(new ProgressRing { IsActive = true, Width = 24, Height = 24, HorizontalAlignment = HorizontalAlignment.Left });
         loading.Children.Add(Ui.Secondary(LearningWords.LoadingGroup, caption: false));
         AutomationProperties.SetName(loading, LearningWords.LoadingGroup);
+        Raw(loading);
         unavailable.Children.Add(Ui.Text(LearningWords.GroupUnavailableTitle, "BodyStrongTextBlockStyle"));
         unavailable.Children.Add(Ui.Secondary(LearningWords.GroupUnavailable, caption: false));
 
@@ -175,16 +177,50 @@ internal sealed class LearningDetailView : UserControl
 
     public NoticeLine MemberError => memberError;
 
-    public IReadOnlyList<string> ParameterNames => parameterRows.Children.OfType<FrameworkElement>().Select(AutomationProperties.GetName).ToList();
+    /// <summary>What UI Automation reads as the name of each parameter.</summary>
+    public IReadOnlyList<string> ParameterNames => parameterRows.Children.OfType<FrameworkElement>().Select(PeerName).ToList();
 
-    public IReadOnlyList<string> MemberNames => memberRows.Children.OfType<FrameworkElement>().Select(AutomationProperties.GetName).ToList();
+    /// <summary>What UI Automation reads as the name of each workload, which is what a screen reader says (not the property that was set).</summary>
+    public IReadOnlyList<string> MemberNames => memberRows.Children.OfType<FrameworkElement>().Select(PeerName).ToList();
 
-    public IReadOnlyList<UIElement> TabStops => [closeButton, reloadButton, memberSearch, previousMembers, nextMembers];
+    /// <summary>The name UI Automation gives an element, or "nothing" when it has no peer to give one.</summary>
+    internal static string PeerName(UIElement element) => FrameworkElementAutomationPeer.CreatePeerForElement(element)?.GetName() ?? "nothing";
+
+    // A part that is part of its row's one name is hidden from the control view, so it is not read a second time.
+    private static void Raw(UIElement element)
+    {
+        switch (element)
+        {
+            case TextBlock text:
+                AutomationProperties.SetAccessibilityView(text, AccessibilityView.Raw);
+                break;
+            case Panel panel:
+                foreach (var child in panel.Children) Raw(child);
+                break;
+            case Border { Child: { } child }:
+                Raw(child);
+                break;
+        }
+    }
+
+    // A row UI Automation sees as one list item with one name, in a place in its list.
+    private static AccessibleItem Item(StackPanel content, string name)
+    {
+        var item = new AccessibleItem();
+        item.Children.Add(content);
+        AutomationProperties.SetName(item, name);
+        Raw(content);
+        return item;
+    }
+
+    // A chip is cut to one line: its whole text is its tip, with what it means after it.
+    private static Border Chip(string text, bool accent = false, string? help = null) => LearningRowView.Chip(text, accent, help);
 
     /// <summary>What Escape does: closes the group, when one is open. True when it did, so Escape elsewhere is left alone.</summary>
     internal bool PressEscape()
     {
-        if (session.Selected is null || Visibility != Visibility.Visible) return false;
+        // A question over the window takes Escape for itself: it must not also close the group behind it.
+        if (session.Selected is null || Visibility != Visibility.Visible || DialogGate.IsOpen) return false;
         close();
         Commands.Record(AppCommands.Done);
         return true;
@@ -325,13 +361,15 @@ internal sealed class LearningDetailView : UserControl
         unavailable.Visibility = open && detail is null && !session.GroupLoading ? Visibility.Visible : Visibility.Collapsed;
         content.Visibility = detail is null ? Visibility.Collapsed : Visibility.Visible;
         // What the group's read said, in its own place and apart from what the list's said.
-        if (session.GroupError is { } failure && detail is null) groupError.Show(failure);
+        // A failed read says why whether or not a group is on screen; one that is still on screen is the group as it was, and says so.
+        if (session.GroupError is { } failure) groupError.Show(detail is null ? failure : $"{failure} {LearningWords.NotRefreshed}");
         else groupError.Hide();
         if (session.GroupEvent != toldGroupError)
         {
             toldGroupError = session.GroupEvent;
-            if (session.GroupError is not null && detail is null) groupError.Say(refusal: true);
+            if (session.GroupError is not null) groupError.Say(refusal: true);
         }
+        // Reload Group stays on while the group is read: a second press waits its turn, and the button the person pressed never takes the keyboard with it.
         reloadButton.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         if (detail is null)
         {
@@ -420,13 +458,21 @@ internal sealed class LearningDetailView : UserControl
         var gates = session.Gates;
         foreach (var (key, control) in actions)
         {
-            control.IsEnabled = key switch
+            var enabled = key switch
             {
                 "close" => true,
                 "reload" => gates.CanReload,
                 _ when key.StartsWith("add:", StringComparison.Ordinal) => gates.CanPick,
                 _ => gates.CanChange,
             };
+            // A button that is about to be turned off hands the keyboard on first, to Close, which is always there, and gets it back when it is on again.
+            if (!enabled && ReferenceEquals(Held, control) && !ReferenceEquals(control, closeButton))
+            {
+                parkedKey = key;
+                parkedAt = closeButton;
+                _ = closeButton.Focus(FocusState.Programmatic);
+            }
+            control.IsEnabled = enabled;
         }
         unitBox.IsEnabled = !session.Changing;
         var held = Held;
@@ -460,6 +506,8 @@ internal sealed class LearningDetailView : UserControl
     {
         var profile = detail.Profile;
         title.Text = profile.Label;
+        // The name is cut after three lines, so the whole of it is its tip.
+        ToolTipService.SetToolTip(title, profile.Label);
         confidence.Text = profile.ConfidenceText;
         confidence.Style = Ui.ToneCaptionStyle(profile.ConfidenceTone);
         counts.Text = LearningWords.Counts(profile, Culture);
@@ -467,11 +515,10 @@ internal sealed class LearningDetailView : UserControl
         controller.Visibility = controller.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (!Changed("tags", string.Join("\u001f", LearningWords.Tags(profile).Concat(profile.SignificantFeatures)))) return;
         tags.Children.Clear();
-        foreach (var tag in LearningWords.Tags(profile)) tags.Children.Add(Ui.Chip(tag));
+        foreach (var tag in LearningWords.Tags(profile)) tags.Children.Add(Chip(tag));
         foreach (var feature in profile.SignificantFeatures)
         {
-            var chip = Ui.Chip(feature, accent: true);
-            ToolTipService.SetToolTip(chip, LearningWords.SignificantTagHelp);
+            var chip = Chip(feature, accent: true, help: LearningWords.SignificantTagHelp);
             AutomationProperties.SetName(chip, Words.Fill(LearningWords.SignificantParameter, feature));
             tags.Children.Add(chip);
         }
@@ -534,6 +581,20 @@ internal sealed class LearningDetailView : UserControl
         foreach (var finding in findings) parameterRows.Children.Add(ParameterRow(finding));
     }
 
+    // A row with buttons beside it: one list item to UI Automation, named for what the text says, with the buttons its own controls.
+    private static AccessibleItem Row(StackPanel text, StackPanel buttons, string name)
+    {
+        var row = new AccessibleItem { ColumnSpacing = Ui.Space(2) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.Children.Add(text);
+        Grid.SetColumn(buttons, 1);
+        row.Children.Add(buttons);
+        AutomationProperties.SetName(row, name);
+        Raw(text);
+        return row;
+    }
+
     private void Forget(string prefix)
     {
         foreach (var key in actions.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList()) actions.Remove(key);
@@ -551,12 +612,12 @@ internal sealed class LearningDetailView : UserControl
         return button;
     }
 
-    private Grid ParameterRow(LearningSignificance finding)
+    private AccessibleItem ParameterRow(LearningSignificance finding)
     {
         var word = LearningWords.FindingWord(finding);
         var sentence = LearningWords.Finding(finding, Culture);
         var line = Ui.Row(Ui.Space(2));
-        line.Children.Add(Ui.Chip(finding.Feature, accent: finding.Significant));
+        line.Children.Add(Chip(finding.Feature, accent: finding.Significant));
         // A state, not a warning: primary text beside the accented chip.
         var state = Ui.Text(word, "BodyStrongTextBlockStyle");
         state.VerticalAlignment = VerticalAlignment.Center;
@@ -567,7 +628,6 @@ internal sealed class LearningDetailView : UserControl
         explanation.IsTextSelectionEnabled = true;
         text.Children.Add(explanation);
         // One name for the whole row to a screen reader: the parameter, its state and its sentence.
-        AutomationProperties.SetName(text, $"{finding.Feature}, {word}. {sentence}");
         // The Mac's buttons: pin it or ignore it, or let the measured runs decide again.
         var buttons = Ui.Row(Ui.Space(1));
         var feature = finding.Feature;
@@ -584,14 +644,7 @@ internal sealed class LearningDetailView : UserControl
                 buttons.Children.Add(Act($"pin:{feature}:ignore", LearningWords.Ignore, $"{LearningWords.Ignore} {feature}", LearningWords.IgnoreHelp, () => session.PinAsync(feature, LearningPin.Ignored)));
                 break;
         }
-        var row = new Grid { ColumnSpacing = Ui.Space(2) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.Children.Add(text);
-        Grid.SetColumn(buttons, 1);
-        row.Children.Add(buttons);
-        AutomationProperties.SetName(row, $"{finding.Feature}, {word}. {sentence}");
-        return row;
+        return Row(text, buttons, $"{finding.Feature}, {word}. {sentence}");
     }
 
     private void RenderWorkloads(LearningDetail detail)
@@ -605,6 +658,10 @@ internal sealed class LearningDetailView : UserControl
             (syncedGroup, syncedQuery) = (detail.Profile.Id, session.MemberQuery);
             memberSearch.Text = session.MemberQuery;
         }
+        // The button that was just pressed goes off at the first or the last page: it hands the keyboard to the other one (or the search box) first.
+        var held = FocusHandoff.Held(XamlRoot);
+        FocusHandoff.Hand(held, previousMembers, session.HasPreviousMembers, () => session.HasNextMembers ? nextMembers : memberSearch);
+        FocusHandoff.Hand(held, nextMembers, session.HasNextMembers, () => session.HasPreviousMembers ? previousMembers : memberSearch);
         previousMembers.IsEnabled = session.HasPreviousMembers;
         nextMembers.IsEnabled = session.HasNextMembers;
         if (session.MemberError is { } failure) memberError.Show(failure);
@@ -625,7 +682,7 @@ internal sealed class LearningDetailView : UserControl
         foreach (var member in detail.Members) memberRows.Children.Add(MemberRow(detail, member, significant));
     }
 
-    private Grid MemberRow(LearningDetail detail, LearningMember member, HashSet<string> significant)
+    private AccessibleItem MemberRow(LearningDetail detail, LearningMember member, HashSet<string> significant)
     {
         var text = Ui.Column(Ui.Space(1));
         var name = Ui.Text(member.Label, "BodyTextBlockStyle");
@@ -636,7 +693,7 @@ internal sealed class LearningDetailView : UserControl
         if (member.Features.Count > 0)
         {
             var features = new FlowPanel { Spacing = Ui.Space(1) };
-            foreach (var feature in member.Features) features.Children.Add(Ui.Chip(feature, accent: significant.Contains(feature)));
+            foreach (var feature in member.Features) features.Children.Add(Chip(feature, accent: significant.Contains(feature)));
             text.Children.Add(features);
         }
         text.Children.Add(Ui.Secondary(LearningWords.MemberLine(member, Culture)));
@@ -644,26 +701,19 @@ internal sealed class LearningDetailView : UserControl
         var picked = session.Merge.Contains(item);
         var moves = session.Merge.MovesWithItsGroup(item);
         var rowName = string.Join(", ", new[] { member.Label, where }.Concat(member.Features).Append(LearningWords.MemberLine(member, Culture)).Append(moves ? LearningWords.MovesWithGroup.Trim().Trim('(', ')') : "").Where(part => part.Length > 0));
-        AutomationProperties.SetName(text, rowName);
         // The Mac's buttons beside a workload: add it to the merge selection, and split it into its own group (a group of one has nothing to split).
         var buttons = Ui.Row(Ui.Space(1));
         var pick = LearningPage.IconButton(picked ? "\uE73E" : "\uE710", $"{(picked ? LearningWords.RemoveFromMerge : LearningWords.AddToMerge)}: {member.Label}");
         actions[$"add:{member.Family}"] = pick;
-        pick.Click += (_, _) => session.ToggleMerge(LearningItem.Workload(member.Family, member.Label, detail.Profile.Id, detail.Revision));
+        // Read when it is pressed: the item and its revision are those of the group on screen then, never those from when this row was drawn.
+        pick.Click += (_, _) => session.ToggleWorkload(member.Family);
         buttons.Children.Add(pick);
         if (detail.Profile.MemberCount > 1) buttons.Children.Add(Act($"split:{member.Family}", LearningWords.Split, $"{LearningWords.SplitOut}: {member.Label}", LearningWords.SplitOut, () =>
         {
-            asks.Split(detail, member);
+            if (session.SplitCandidate(member.Family) is { } now) asks.Split(now.Detail, now.Member);
             return Task.CompletedTask;
         }));
-        var row = new Grid { ColumnSpacing = Ui.Space(2) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.Children.Add(text);
-        Grid.SetColumn(buttons, 1);
-        row.Children.Add(buttons);
-        AutomationProperties.SetName(row, rowName);
-        return row;
+        return Row(text, buttons, rowName);
     }
 
     private void RenderHistory(LearningDetail detail)
@@ -686,8 +736,7 @@ internal sealed class LearningDetailView : UserControl
             var pair = Ui.Column(0);
             pair.Children.Add(Ui.Text(first, "CaptionTextBlockStyle"));
             pair.Children.Add(Ui.Secondary(second));
-            AutomationProperties.SetName(pair, first + ", " + second);
-            recentRows.Children.Add(pair);
+            recentRows.Children.Add(Item(pair, first + ", " + second));
         }
         if (detail.Runs.Count == 0) recentRows.Children.Add(Ui.Secondary(LearningWords.NoRuns));
         if (detail.Truncated.Runs) recentRows.Children.Add(Ui.Secondary(Words.Fill(LearningWords.Truncated, "runs")));

@@ -275,7 +275,7 @@ public sealed class LearningChangeTests
 
     // ---- The session ----
 
-    private static async Task<(LearningSession Session, Stand Stand)> Open(int group = 1, int catalogRevision = 5, bool parameters = false)
+    private static async Task<(LearningSession Session, Stand Stand)> Open(int group = 1, bool parameters = false)
     {
         var stand = new Stand();
         var session = new LearningSession(stand, English);
@@ -286,7 +286,6 @@ public sealed class LearningChangeTests
         var open = session.OpenAsync(Id(group));
         stand.Answer(0, parameters ? GroupWithParameters(group) : Group(group));
         await open;
-        _ = catalogRevision;
         return (session, stand);
     }
 
@@ -400,9 +399,11 @@ public sealed class LearningChangeTests
         stand.Answer(2, Page(0, 3, 3));
         await session.Idle();
         var reload = session.ReloadGroupAsync();
-        Assert.Null(session.Outcome);
+        // The sentence stays until the group has been read again.
+        Assert.NotNull(session.Outcome);
         stand.Answer(1, GroupWithParameters(1, revision: 6));
         await reload;
+        Assert.Null(session.Outcome);
     }
 
     [Fact]
@@ -538,19 +539,6 @@ public sealed class LearningChangeTests
     }
 
     [Fact]
-    public async Task AListThatAnsweredBeforeTheChangeBeganOpensNothingWhileItRuns()
-    {
-        var (session, stand) = await Open();
-        var refresh = session.RefreshAsync();
-        // The first read is still on its way when a change is asked for: it is refused as busy, and the read's answer opens nothing.
-        await session.SaveAsync();
-        Assert.Empty(stand.Changes);
-        stand.Answer(1, Page(0, 3, 3));
-        await refresh;
-        Assert.Equal(Id(1), session.Selected);
-    }
-
-    [Fact]
     public async Task UnsavedCorrectionsSurviveARefreshANarrowWindowAndAWorkloadSearch()
     {
         var stand = new Stand();
@@ -647,6 +635,159 @@ public sealed class LearningChangeTests
         await reload;
         Assert.Equal(session.Gates, told[^1]);
         Assert.True(told[^1].CanChange);
+    }
+
+    // ---- What the rows carry, what refusals keep, and the signs a person writes ----
+
+    // Go refuses a change made on another revision than the group's: this stand does the same, and answers a change that was not stale with the group at the next one.
+    private static void GoAnswers(Stand stand, int index, LearningSession session, int current, string message, int? id = null)
+    {
+        var sent = (int)JsonNode.Parse(stand.Changes[index].Change.Payload)!["revision"]!;
+        if (sent != current) stand.Refused(index, "Learning changed since you opened it; refresh before saving");
+        else stand.Applied(index, Answer(session.Detail!, message, revision: current + 1, id: id));
+    }
+
+    [Fact]
+    public async Task ARowsButtonsActOnTheGroupOnScreenAtTheClickNotTheGroupItWasDrawnFrom()
+    {
+        var (session, stand) = await Open();
+        var family = session.Detail!.Members[0].Family;
+        // The rows were drawn at revision 3. A correction is saved: the group is at 4 with the same workloads, so nothing redraws them.
+        session.SetDraft("Renamed", session.Draft.Memory, session.Draft.Cpu);
+        var save = session.SaveAsync();
+        GoAnswers(stand, 0, session, 3, "Workload corrections saved.");
+        await save;
+        stand.Answer(1, Page(0, 3, 3));
+        await session.Idle();
+        Assert.Equal(4, session.Detail!.Revision);
+
+        // Add a workload, without opening the group again: its item is at the group's revision now.
+        session.ToggleWorkload(family);
+        Assert.Equal(4, Assert.Single(session.Merge.Items).Revision);
+        // Split it, as the question does: the candidate is the group as it is now, and Go takes the revision it carries.
+        var (now, member) = session.SplitCandidate(family)!.Value;
+        Assert.Equal((4, family), (now.Revision, member.Family));
+        var split = session.ConfirmSplitAsync(member.Family, now.Profile.Id, now.Revision);
+        GoAnswers(stand, 1, session, 4, "Workload ungrouped.", id: 9);
+        await split;
+        Assert.Equal("""{"revision":4,"family":"%s"}""".Replace("%s", family), stand.Changes[1].Change.Payload);
+        Assert.False(session.Outcome!.Refusal);
+        // A workload that is not in the group on screen is not a candidate and adds nothing.
+        Assert.Null(session.SplitCandidate(new string('f', 64)));
+        var before = session.Merge.Items.Count;
+        session.ToggleWorkload(new string('f', 64));
+        Assert.Equal(before, session.Merge.Items.Count);
+    }
+
+    [Fact]
+    public async Task AnUnconfirmedChangeIsKeptUntilAReadSucceedsOrThePersonTakesItAway()
+    {
+        var (session, stand) = await Open();
+        var reset = session.ConfirmResetAsync(Id(1), 3);
+        stand.Refused(0, "no answer came");
+        await reset;
+        Assert.StartsWith("Could not confirm the correction. no answer came", session.Outcome!.Text, StringComparison.Ordinal);
+        // The change may have been applied, so the list is read again (without saying it was saved), and that read does not take the warning away.
+        Assert.Equal(2, stand.Catalogs.Count);
+        stand.Fail(1, "still no answer");
+        await session.Idle();
+        Assert.Equal("Could not load learned workloads. still no answer", session.ListError);
+        Assert.NotNull(session.ShownOutcome);
+        // A reload that fails does not take it away either; the one that succeeds does.
+        var failing = session.ReloadGroupAsync();
+        stand.FailGroup(1, "the controller is down");
+        await failing;
+        Assert.NotNull(session.ShownOutcome);
+        Assert.Equal("Could not load this workload. the controller is down", session.GroupError);
+        var reload = session.ReloadGroupAsync();
+        stand.Answer(2, Group(1, revision: 4));
+        await reload;
+        Assert.Null(session.Outcome);
+        Assert.Null(session.GroupError);
+    }
+
+    [Fact]
+    public async Task ARefusalAndItsGroupStayWhenTheWindowNarrows()
+    {
+        var stand = new Stand();
+        var session = new LearningSession(stand, English);
+        var first = session.ArrivedAsync();
+        stand.Answer(0, Page(0, 3, 3));
+        await first;
+        stand.Answer(0, GroupWithParameters(1));
+        await session.Idle();
+        Assert.True(session.Automatic);
+        var pin = session.PinAsync("scope:all", LearningPin.Significant);
+        stand.Refused(0, "Learning changed since you opened it; refresh before saving");
+        await pin;
+        session.SetNarrow(true);
+        Assert.Equal(Id(1), session.Selected);
+        Assert.True(session.ShownOutcome!.Refusal);
+        // A question refused here does the same.
+        var other = new Stand();
+        var again = new LearningSession(other, English);
+        var open = again.ArrivedAsync();
+        other.Answer(0, Page(0, 3, 3));
+        await open;
+        other.Answer(0, Group(1));
+        await again.Idle();
+        await again.ConfirmResetAsync(Id(1), 99);
+        again.SetNarrow(true);
+        Assert.Equal(Id(1), again.Selected);
+        Assert.NotNull(again.ShownOutcome);
+    }
+
+    [Fact]
+    public async Task NamingTheNewGroupKeepsTheWayBackToTheOneItCameFrom()
+    {
+        var (session, stand) = await Open();
+        var family = session.Detail!.Members[0].Family;
+        var split = session.ConfirmSplitAsync(family, Id(1), 3);
+        stand.Applied(0, Answer(session.Detail!, "Workload ungrouped.", id: 9));
+        await split;
+        stand.Answer(1, Page(0, 3, 3));
+        await session.Idle();
+        session.SetDraft("Named", session.Draft.Memory, session.Draft.Cpu);
+        var save = session.SaveAsync();
+        stand.Applied(1, Answer(session.Detail!, "Workload corrections saved."));
+        await save;
+        Assert.Equal(Id(1), session.UngroupedFrom!.Value.Id);
+    }
+
+    [Fact]
+    public void ANameIsCountedInRunesAsGoCountsThem()
+    {
+        var detail = Detail();
+        var family = string.Concat(Enumerable.Repeat("\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67", 30));
+        Assert.Equal(detail.Rules.LabelInvalid, LearningChange.EditOf(detail, new LearningDraft(family, "", "", MemoryUnit.Gib), "." ).Refusal);
+        Assert.Null(LearningChange.EditOf(detail, new LearningDraft(new string('x', detail.Rules.MaxLabelLength), "", "", MemoryUnit.Gib), ".").Refusal);
+    }
+
+    private static CultureInfo Persian()
+    {
+        var culture = (CultureInfo)CultureInfo.GetCultureInfo("en-US").Clone();
+        culture.NumberFormat.NumberDecimalSeparator = "\u066b";
+        return culture;
+    }
+
+    [Fact]
+    public void ThePersonsSignIsAPointOrACommaAndAnyOtherSignTheirRegionUsesIsTypedNotShown()
+    {
+        Assert.Equal(("," , null), (LearningNumbers.Sign(Dutch).Shown, LearningNumbers.Sign(Dutch).Also));
+        Assert.Equal((".", null), (LearningNumbers.Sign(English).Shown, LearningNumbers.Sign(English).Also));
+        var sign = LearningNumbers.Sign(Persian());
+        Assert.Equal((".", '\u066b'), (sign.Shown, sign.Also));
+        // What is shown is always readable: 1.3 GiB in MiB is 1331.2, written with a point, which the parser takes.
+        var profile = Profile(1_395_864_371, null);
+        var shown = LearningNumbers.SwitchUnit(profile, LearningNumbers.Text(1_395_864_371 / LearningNumbers.Bytes(MemoryUnit.Gib), sign), MemoryUnit.Gib, MemoryUnit.Mib, sign)!;
+        Assert.Equal("1331.2", shown);
+        Assert.Null(LearningNumbers.Parse(shown, sign).Refusal);
+        // What the person types with their own sign is read as a decimal point, and a thousand look-alike with it is refused with a hint in the shown sign.
+        Assert.Equal((1.5, null), LearningNumbers.Parse("1\u066b5", sign));
+        Assert.Equal((null, NumberRefusal.Ambiguous), LearningNumbers.Parse("1\u066b024", sign));
+        Assert.Equal("‘1.024’ could mean a thousand or a fraction. Write a thousand as 1024, and the fraction with another digit, as 1.0240.", LearningNumbers.Hint("1\u066b024", sign));
+        // A sign nobody uses is no sign.
+        Assert.Equal((null, NumberRefusal.Invalid), LearningNumbers.Parse("1\u066b5"));
     }
 
     [Fact]

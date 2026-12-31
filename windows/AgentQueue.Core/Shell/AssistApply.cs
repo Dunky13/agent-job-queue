@@ -132,20 +132,26 @@ public static class AssistApply
     }
 
     /// <summary>
-    /// The revision in the answer to a learning change, which every <c>profiles</c> operation answers with: the group after the change, read by the same strict model as the
-    /// Learning page's own (<see cref="LearningReader.Detail"/>), or null when the answer is not one. A change Go accepted is applied whatever its answer says, so an answer
-    /// this cannot read is not a failure: the sheet keeps its revision, and the next learning suggestion is refused as stale, in Go's words.
+    /// The revision in the answer to a learning change, which every <c>profiles</c> operation answers with (the Learning detail), or null when the answer has none.
+    /// A change Go accepted is applied whatever its answer says, so an answer this cannot read is not a failure: the sheet keeps its revision, and the next learning
+    /// suggestion is refused as stale, in Go's words.
+    /// shortcut: reads one member of a larger answer and not all of it; the answer's whole shape is the Learning page's, which this app does not have yet, so
+    /// strict reading of it comes with that page. What it reads is strict: an object, with an integer revision.
     /// </summary>
     public static int? Revision(string raw)
     {
         try
         {
-            return LearningReader.Detail(raw).Revision;
+            using var document = JsonDocument.Parse(raw);
+            if (document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("revision", out var revision)
+                && revision.ValueKind == JsonValueKind.Number
+                && revision.TryGetInt32(out var value)) return value;
         }
-        catch (ContractException)
+        catch (JsonException)
         {
-            // Not a group as Go writes it: the same as no answer.
-            return null;
+            // Not JSON at all: the same as JSON of another shape.
         }
+        return null;
     }
 }

@@ -266,32 +266,17 @@ public sealed class AssistTests
         foreach (var suggestion in suggestions.Skip(2)) Assert.Null(AssistApply.Confirmation(suggestion, prepared));
     }
 
-    // A change's answer is the group after it, read by the Learning page's own strict model: one that model refuses has no revision to take.
     [Theory]
-    [InlineData("learning-detail.json", 3)]
-    [InlineData("learning-significance.json", 4)]
-    public void TheRevisionOfALearningAnswerIsTakenFromTheGroupGoAnswers(string fixture, int expected) => Assert.Equal(expected, AssistApply.Revision(Repository.Fixture(fixture)));
-
-    [Theory]
-    [InlineData("""{"revision":3}""")]
-    [InlineData("""{"revision":3,"members":[]}""")]
-    [InlineData("""{"message":"x"}""")]
-    [InlineData("[3]")]
-    [InlineData("not json")]
-    [InlineData("")]
-    public void AnAnswerThatIsNotAGroupHasNoRevision(string answer) => Assert.Null(AssistApply.Revision(answer));
-
-    [Theory]
-    [InlineData("""3.5""")]
-    [InlineData("\"3\"")]
-    [InlineData("""99999999999""")]
-    [InlineData("""null""")]
-    public void AGroupWithARevisionThatIsNoIntegerHasNoRevision(string revision)
-    {
-        var answer = System.Text.Json.Nodes.JsonNode.Parse(Repository.Fixture("learning-detail.json"))!.AsObject();
-        answer["revision"] = System.Text.Json.Nodes.JsonNode.Parse(revision);
-        Assert.Null(AssistApply.Revision(answer.ToJsonString()));
-    }
+    [InlineData("""{"revision":3,"members":[]}""", 3)]
+    [InlineData("""{"revision":0}""", 0)]
+    [InlineData("""{"revision":3.5}""", null)]
+    [InlineData("""{"revision":"3"}""", null)]
+    [InlineData("""{"revision":99999999999}""", null)]
+    [InlineData("""{"message":"x"}""", null)]
+    [InlineData("[3]", null)]
+    [InlineData("not json", null)]
+    [InlineData("", null)]
+    public void OnlyAnIntegerRevisionOfAnObjectIsTakenFromALearningAnswer(string answer, int? expected) => Assert.Equal(expected, AssistApply.Revision(answer));
 
     // ---- Words -----------------------------------------------------------------------------------------------------------------------------
 

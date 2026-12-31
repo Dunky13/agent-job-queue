@@ -23,26 +23,26 @@ public enum LearningView { Loading, Failed, Nothing, NoMatch, List }
 public sealed class LearningSession(ILearningBackend backend, CultureInfo? culture = null)
 {
     /// <summary>One read of the list: the page, the search and the filters it is for, and whether an open group stays open.</summary>
-    internal sealed record ListRequest(int Offset, string Query, LearningFilter Filter, bool Keep, int Generation, bool After = false);
+    internal sealed record ListRequest(int Offset, string Query, LearningFilter Filter, bool Keep, int Generation, bool Person, ReadAfter After = ReadAfter.No);
 
-    private sealed record GroupRequest(string Id, int Generation, int Epoch);
+    private sealed record GroupRequest(string Id, int Generation, bool Reload = false);
 
     // The list.
     private ListRequest? asked, queued;
     private bool listRunning, groupRunning;
     private Task listTask = Task.CompletedTask, groupTask = Task.CompletedTask;
 
-    /// <summary>The newest request, answered or not.</summary>
-    internal ListRequest? Asked => asked;
-
     // The group.
     private GroupRequest? queuedGroup;
-    private int selectGeneration, memberGeneration, changeEpoch;
+    private int selectGeneration, memberGeneration;
 
     /// <summary>Raised after every change of what the page shows; the page draws from the properties below.</summary>
     public event Action? Changed;
 
     public LearningCatalog? Catalog { get; private set; }
+
+    /// <summary>The controller's limits and refusals; null until the first page or group is read.</summary>
+    public LearningRules? Rules => Catalog?.Rules ?? Detail?.Rules;
 
     /// <summary>What the list on screen answers: the filters and the search.</summary>
     public LearningFilter Filter { get; private set; } = new();
@@ -55,6 +55,9 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
     public string? ListError { get; private set; }
 
     public int ListEvent { get; private set; }
+
+    /// <summary>Counts each read the person asked for (a search, a filter, a page, Refresh) that Go answered, so what it found can be said once.</summary>
+    public int ListAnswered { get; private set; }
 
     /// <summary>How many reads of the list were started, which the tests and the launch check count.</summary>
     public int Reads { get; private set; }
@@ -105,7 +108,7 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
     /// <summary>Counts each time the session itself sets the fields (a group read, a change, a unit), so the page copies them into its boxes then and never over what is being typed.</summary>
     public int DraftEvent { get; private set; }
 
-    private string Sign => LearningNumbers.Sign(Culture);
+    private DecimalSign Sign => LearningNumbers.Sign(Culture);
 
     /// <summary>Whether the fields hold something the open group does not.</summary>
     public bool HasUnsavedCorrections => Detail is { } detail && LearningChange.IsUnsaved(detail, Draft, Sign);
@@ -142,9 +145,6 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
     /// <summary>The sentence under the group's name: whether the controller has applied the learning, in the controller's words (the open group's, else the page's).</summary>
     public string? ControllerMessage => Detail?.ControllerText ?? Catalog?.ControllerText;
 
-    /// <summary>The controller's limits and refusals; null until the first page or group is read.</summary>
-    public LearningRules? Rules => Catalog?.Rules ?? Detail?.Rules;
-
     /// <summary>The state of Previous and Next, from the page on screen and nothing else.</summary>
     public bool HasPrevious => Catalog is { Offset: > 0, Total: > 0 };
 
@@ -168,21 +168,30 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
     public Task RefreshAsync()
     {
         var (offset, query, filter) = Wanted;
-        return AskAsync(offset, query, filter, keep: true);
+        return AskAsync(offset, query, filter, keep: true, person: true);
     }
 
     /// <summary>Return in the search box: the search as Go reads it, from the first page, with the filters asked last.</summary>
     public Task SearchAsync(string text)
     {
         var (_, _, filter) = Wanted;
-        return AskAsync(0, LearningWords.SearchText(text), filter, keep: true);
+        var query = LearningWords.SearchText(text);
+        // A search Go would refuse is refused here with Go's own sentence (once it has said it), and is never sent.
+        if (Catalog?.Rules is { } rules && !LearningWords.SearchIsValid(query, rules))
+        {
+            ListError = rules.SearchInvalid;
+            ListEvent++;
+            Raise();
+            return listTask;
+        }
+        return AskAsync(0, query, filter, keep: true, person: true);
     }
 
     /// <summary>A filter chosen: its first page, with the search asked last. Nothing is asked when it is what was asked.</summary>
     public Task FilterAsync(LearningFilter next)
     {
         var (_, query, filter) = Wanted;
-        return next == filter ? listTask : AskAsync(0, query, next, keep: true);
+        return next == filter ? listTask : AskAsync(0, query, next, keep: true, person: true);
     }
 
     /// <summary>Previous (-1) and Next (+1). A step asked while the page before it is still being read is not taken: the person has not seen that page yet.</summary>
@@ -190,14 +199,14 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
     {
         if (listRunning) return listTask;
         var (offset, query, filter) = Wanted;
-        return AskAsync(Math.Max(0, offset + (direction * (Catalog?.Limit ?? LearningReader.PageSize))), query, filter, keep: false);
+        return AskAsync(Math.Max(0, offset + (direction * (Catalog?.Limit ?? LearningReader.PageSize))), query, filter, keep: false, person: true);
     }
 
-    private Task AskAsync(int offset, string query, LearningFilter filter, bool keep, bool after = false)
+    private Task AskAsync(int offset, string query, LearningFilter filter, bool keep, bool person = false, ReadAfter after = ReadAfter.No)
     {
         // The list is not replaced under a change that is being made, as on the Mac; the controls are off then.
         if (Changing) return listTask;
-        var request = new ListRequest(offset, query, filter, keep, selectGeneration, after);
+        var request = new ListRequest(offset, query, filter, keep, selectGeneration, person, after);
         asked = request;
         if (listRunning)
         {
@@ -213,6 +222,21 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
 
     // The read is over before what the page shows is told, so the state the page draws from (what is in flight) is never the state from before the answer.
     private async Task ListLoopAsync(ListRequest first)
+    {
+        try
+        {
+            await ReadListAsync(first);
+        }
+        catch
+        {
+            // Whatever was not expected goes on to whoever awaits this (the page ends the app visibly), and the next read is not locked out by it.
+            listRunning = false;
+            Loading = false;
+            throw;
+        }
+    }
+
+    private async Task ReadListAsync(ListRequest first)
     {
         var request = first;
         while (true)
@@ -240,12 +264,12 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
                 continue;
             }
             listRunning = false;
-            Arrived(request, answer, failure);
+            await Arrived(request, answer, failure);
             return;
         }
     }
 
-    private void Arrived(ListRequest request, LearningCatalog? answer, string? failure)
+    private Task Arrived(ListRequest request, LearningCatalog? answer, string? failure)
     {
         // What was asked is, from here on, the page on screen: steps count from it, also when this read failed.
         asked = null;
@@ -257,23 +281,25 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
             // a page opens one, and so does a new search or filter when none is open, as on the Mac.
             var newAsk = request.Query != Submitted || request.Filter != Filter;
             // Nothing opens or closes while a change runs, or for the read that only shows what a change did: the group on screen is the one the change is about.
-            opens = !Changing && !request.After && (!request.Keep || Catalog is null || (newAsk && Selected is null)) && selectGeneration == request.Generation;
+            opens = request.After == ReadAfter.No && (!request.Keep || Catalog is null || (newAsk && Selected is null)) && selectGeneration == request.Generation;
             open = answer.Profiles.FirstOrDefault()?.Id;
             Catalog = answer;
             Submitted = request.Query;
             Filter = request.Filter;
+            if (request.Person) ListAnswered++;
         }
         else
         {
             // After a change that was applied, the list is "saved, but could not refresh".
-            ListError = Words.Fill(request.After ? LearningWords.RefreshFailed : LearningWords.LoadFailed, failure ?? "");
+            ListError = Words.Fill(request.After == ReadAfter.Applied ? LearningWords.RefreshFailed : LearningWords.LoadFailed, failure ?? "");
             ListEvent++;
         }
         Raise();
-        if (!opens) return;
+        if (!opens) return Task.CompletedTask;
         // A wide window shows the first group beside the list, as the Mac does; a narrow one would cover the list with it.
-        if (open is not null && !Narrow) _ = OpenAsync(open, automatic: true);
-        else ClearSelection();
+        if (open is not null && !Narrow) return OpenAsync(open, automatic: true);
+        ClearSelection();
+        return Task.CompletedTask;
     }
 
     // ---- A group ----
@@ -281,8 +307,7 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
     /// <summary>Shows this group, as a job's link asks (the Mac's <c>show(.learning, profileID:)</c>): the list is read first when there is none.</summary>
     public Task ShowAsync(string id)
     {
-        _ = ArrivedAsync();
-        return OpenAsync(id, automatic: false);
+        return Task.WhenAll(ArrivedAsync(), OpenAsync(id, automatic: false));
     }
 
     /// <summary>Opens a group beside the list and reads it. The newest selection waits for a read on its way, and an answer for an earlier one is dropped.</summary>
@@ -323,14 +348,14 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
         CancelMemberRead();
         selectGeneration++;
         GroupError = null;
-        // Reload Group discards what was typed and what the last change said: the person asked to start again.
-        Outcome = null;
-        return ReadGroupAsync();
+        // Reload Group discards what was typed, and takes what the last change said away once the group has been read again: that read is how the person checks a change
+        // that could not be confirmed. If it fails, the sentence stays.
+        return ReadGroupAsync(reload: true);
     }
 
-    private Task ReadGroupAsync()
+    private Task ReadGroupAsync(bool reload = false)
     {
-        var request = new GroupRequest(Selected!, selectGeneration, changeEpoch);
+        var request = new GroupRequest(Selected!, selectGeneration, reload);
         GroupLoading = true;
         if (groupRunning)
         {
@@ -344,6 +369,19 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
     }
 
     private async Task GroupLoopAsync(GroupRequest first)
+    {
+        try
+        {
+            await ReadGroupLoopAsync(first);
+        }
+        catch
+        {
+            groupRunning = false;
+            throw;
+        }
+    }
+
+    private async Task ReadGroupLoopAsync(GroupRequest first)
     {
         var request = first;
         while (true)
@@ -375,7 +413,7 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
     {
         GroupLoading = false;
         // An answer for a group that is no longer the one asked for is dropped; so is a failure.
-        if (request.Generation == selectGeneration && request.Epoch == changeEpoch && Selected == request.Id)
+        if (request.Generation == selectGeneration && Selected == request.Id)
         {
             if (answer is not null)
             {
@@ -383,6 +421,7 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
                 MemberQuery = answer.MemberPage.Query;
                 GroupError = null;
                 RestoreDraft(answer);
+                if (request.Reload) Outcome = null;
             }
             else
             {
@@ -492,6 +531,20 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
         else Raise();
     }
 
+    /// <summary>
+    /// Adds a workload of the open group to the merge selection, or takes it out. The item and its revision are those of the group on screen at this moment, never a
+    /// revision from when the row was drawn: Go refuses a selection from another revision, and a row that outlives a change must not carry the old one.
+    /// </summary>
+    public void ToggleWorkload(string family)
+    {
+        if (Detail is not { } detail || detail.Members.FirstOrDefault(m => m.Family == family) is not { } member) return;
+        ToggleMerge(LearningItem.Workload(member.Family, member.Label, detail.Profile.Id, detail.Revision));
+    }
+
+    /// <summary>The group on screen and its workload, as they are now, for a question about splitting it out; null when the workload is not there.</summary>
+    public (LearningDetail Detail, LearningMember Member)? SplitCandidate(string family) =>
+        Detail is { } detail && detail.Members.FirstOrDefault(m => m.Family == family) is { } member ? (detail, member) : null;
+
     public void ClearMerge()
     {
         if (!Gates.CanClear) return;
@@ -499,10 +552,11 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
         Raise();
     }
 
-    // What every confirmed question does first: say why it cannot be sent, instead of closing and doing nothing.
+    // What every confirmed question does first: say why it cannot be sent, instead of closing and doing nothing. The refusal is shown with its group, which stays when the window narrows.
     private bool Refuse(string? text)
     {
         if (text is null) return false;
+        Automatic = false;
         Tell(Selected, text, refusal: true);
         return true;
     }
@@ -563,7 +617,8 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
         var generation = selectGeneration;
         var from = Detail is { } before ? (before.Profile.Id, before.Profile.Label) : default((string, string)?);
         CancelMemberRead();
-        changeEpoch++;
+        // A change is the person's own: a group the page opened by itself is theirs from here on, so narrowing the window never closes it over the answer.
+        Automatic = false;
         Changing = true;
         Outcome = null;
         Raise();
@@ -582,11 +637,13 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
         {
             failure = error.Message;
         }
-        changeEpoch++;
         Changing = false;
         if (answer is null)
         {
             Tell(original, Words.Fill(LearningWords.ConfirmFailed, failure ?? ""), refusal: true);
+            // The change may have been applied (the answer never came): the list is read again, without saying it was saved.
+            var (shownOffset, shownQuery, shownFilter) = Wanted;
+            _ = AskAsync(shownOffset, shownQuery, shownFilter, keep: true, after: ReadAfter.Unconfirmed);
             return;
         }
         Merge.Clear();
@@ -603,12 +660,14 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
             GroupError = null;
             Automatic = false;
             RestoreDraft(answer);
-            UngroupedFrom = change.Operation == "split" ? from : null;
+            // The way back to the group a workload was split out of stays until the group is left; a merge ends it.
+            if (change.Operation == "split") UngroupedFrom = from;
+            else if (change.Operation == "combine") UngroupedFrom = null;
         }
         Tell(answer.Profile.Id, answer.Message ?? "", refusal: false);
         // The list is read again to show what the change did; it opens and closes nothing.
         var (offset, query, filter) = Wanted;
-        _ = AskAsync(offset, query, filter, keep: true, after: true);
+        _ = AskAsync(offset, query, filter, keep: true, after: ReadAfter.Applied);
     }
 
     // ---- The open group's workloads ----
@@ -659,7 +718,6 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
         MembersLoading = false;
         if (failure is null && next is not null)
         {
-            // Unsaved edits are not the detail's: they stay.
             Detail = next;
             MemberQuery = query;
         }
@@ -671,8 +729,6 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
         Raise();
     }
 
-    /// <summary>"Reload Group" is offered while a group is open or its read failed.</summary>
-    public bool CanReload => Selected is not null;
 }
 
 /// <summary>What the last change said: its result or Go's refusal, and the group it belongs to (null for none), shown only while that group is on screen.</summary>
@@ -680,3 +736,6 @@ public sealed record LearningOutcome(string? Group, string Text, bool Refusal);
 
 /// <summary>What each control that acts on the page may do now.</summary>
 public sealed record LearningGates(bool CanChange, bool CanPick, bool CanMerge, bool CanClear, bool CanReload);
+
+/// <summary>What a read of the list that follows a change is for: nothing, showing what an applied change did, or checking a change whose answer never came.</summary>
+public enum ReadAfter { No, Applied, Unconfirmed }

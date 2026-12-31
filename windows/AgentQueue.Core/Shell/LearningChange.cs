@@ -123,11 +123,11 @@ public sealed record LearningChange(string Operation, string Id, string Payload,
     /// The corrections as Go takes them, or Go's own sentence for what is wrong with a field. A floor the person has not touched is sent back as it was, exactly, so a number
     /// shown rounded never changes the stored one; a blank field is an explicit null (automatic).
     /// </summary>
-    public static (LearningChange? Change, string? Refusal) EditOf(LearningDetail detail, LearningDraft draft, string sign)
+    public static (LearningChange? Change, string? Refusal) EditOf(LearningDetail detail, LearningDraft draft, DecimalSign sign)
     {
         var rules = detail.Rules;
         var label = draft.Label.Trim();
-        if (label.Length == 0 || new System.Globalization.StringInfo(label).LengthInTextElements > rules.MaxLabelLength || label.Any(char.IsControl)) return (null, rules.LabelInvalid);
+        if (label.Length == 0 || label.EnumerateRunes().Count() > rules.MaxLabelLength || label.Any(char.IsControl)) return (null, rules.LabelInvalid);
         var profile = detail.Profile;
         var memoryUnchanged = profile.MemoryFloorBytes is { } bytes && draft.Memory.Trim() == LearningNumbers.Text(bytes / LearningNumbers.Bytes(draft.Unit), sign);
         var cpuUnchanged = profile.CpuFloorCores is { } cores && draft.Cpu.Trim() == LearningNumbers.Text(cores, sign);
@@ -135,7 +135,7 @@ public sealed record LearningChange(string Operation, string Id, string Payload,
         if (memoryUnchanged) memoryFloor = profile.MemoryFloorBytes;
         else
         {
-            var (memory, why) = LearningNumbers.Parse(draft.Memory);
+            var (memory, why) = LearningNumbers.Parse(draft.Memory, sign);
             if (why is { } refusal) return (null, Refused(refusal, rules.MemoryNumberInvalid, draft.Memory, sign));
             var asBytes = memory * LearningNumbers.Bytes(draft.Unit);
             if (asBytes is { } wanted && (wanted < 1 || wanted > rules.MaxMemoryBytes)) return (null, rules.MemoryInvalid);
@@ -145,7 +145,7 @@ public sealed record LearningChange(string Operation, string Id, string Payload,
         if (cpuUnchanged) cpuFloor = profile.CpuFloorCores;
         else
         {
-            var (cpu, why) = LearningNumbers.Parse(draft.Cpu);
+            var (cpu, why) = LearningNumbers.Parse(draft.Cpu, sign);
             if (why is { } refusal) return (null, Refused(refusal, rules.CpuNumberInvalid, draft.Cpu, sign));
             if (cpu > rules.MaxCpuCores) return (null, rules.CpuInvalid);
             cpuFloor = cpu;
@@ -153,17 +153,17 @@ public sealed record LearningChange(string Operation, string Id, string Payload,
         return (new LearningChange("edit", profile.Id, Json(new Edit(detail.Revision, label, memoryFloor, cpuFloor))), null);
     }
 
-    private static string Refused(NumberRefusal why, string invalid, string typed, string sign) => why == NumberRefusal.Invalid ? invalid : LearningNumbers.Hint(typed, sign);
+    private static string Refused(NumberRefusal why, string invalid, string typed, DecimalSign sign) => why == NumberRefusal.Invalid ? invalid : LearningNumbers.Hint(typed, sign);
 
     /// <summary>The fields a group's corrections start from.</summary>
-    public static LearningDraft DraftOf(LearningDetail detail, MemoryUnit unit, string sign) => new(
+    public static LearningDraft DraftOf(LearningDetail detail, MemoryUnit unit, DecimalSign sign) => new(
         detail.Profile.Label,
         detail.Profile.MemoryFloorBytes is { } bytes ? LearningNumbers.Text(bytes / LearningNumbers.Bytes(unit), sign) : "",
         detail.Profile.CpuFloorCores is { } cores ? LearningNumbers.Text(cores, sign) : "",
         unit);
 
     /// <summary>Whether the fields hold something the group does not: a field Go would refuse counts as an edit.</summary>
-    public static bool IsUnsaved(LearningDetail detail, LearningDraft draft, string sign)
+    public static bool IsUnsaved(LearningDetail detail, LearningDraft draft, DecimalSign sign)
     {
         var (change, _) = EditOf(detail, draft, sign);
         if (change is null) return true;

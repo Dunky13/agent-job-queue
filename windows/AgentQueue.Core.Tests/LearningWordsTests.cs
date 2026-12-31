@@ -75,7 +75,6 @@ public class LearningWordsTests
     [InlineData("LearningSection.swift", "UnpinHelp")]
     [InlineData("LearningSection.swift", "MergeChoose")]
     [InlineData("LearningSection.swift", "MergeIntoItem")]
-    [InlineData("LearningSection.swift", "SplitItem")]
     [InlineData("LearningSection.swift", "AddItem")]
     [InlineData("LearningSection.swift", "RemoveItem")]
     [InlineData("LearningSection.swift", "ShowGroupItem")]
@@ -116,11 +115,11 @@ public class LearningWordsTests
     [Fact]
     public void WhatThisPlatformAddsIsPinned()
     {
-        Assert.Equal(["Learned workload groups", "Loading learned workloads…", "Dismiss", "Use Refresh to read the learned workloads again.", "Learned workload group",
+        Assert.Equal(["Learned workload groups", "Loading learned workloads…", "Dismiss", "Use Refresh to read the learned workloads again.", "Learned workload group", "The group below is as it was before; it was not refreshed.",
             "A change is being made. Open the group again when it has finished.",
             "Add the group to keep to the selection first: use its add button.", "Add groups to the selection to merge them.",
             "Agent Queue is still reading. Confirm again when it has finished.", "A recorded status cannot change what is learned."],
-            [LearningWords.ListName, LearningWords.Loading, LearningWords.Dismiss, LearningWords.TryAgain, LearningWords.DetailName, LearningWords.OpenWhenDone,
+            [LearningWords.ListName, LearningWords.Loading, LearningWords.Dismiss, LearningWords.TryAgain, LearningWords.DetailName, LearningWords.NotRefreshed, LearningWords.OpenWhenDone,
                 LearningWords.MergeNeedsTarget, LearningWords.MergeHint, LearningWords.Busy, LearningWords.Recorded]);
     }
 
@@ -223,5 +222,11 @@ public class LearningWordsTests
         Assert.False(LearningWords.SearchIsValid(new string('a', rules.MaxSearchLength + 1), rules));
         Assert.False(LearningWords.SearchIsValid("a\tb", rules));
         Assert.False(LearningWords.SearchIsValid("a\nb", rules));
+        // Go counts runes, not what a person sees as one character: a family of joined emoji is several.
+        Assert.True(LearningWords.SearchIsValid(string.Concat(Enumerable.Repeat("\ud83d\ude00", rules.MaxSearchLength)), rules));
+        Assert.False(LearningWords.SearchIsValid(string.Concat(Enumerable.Repeat("\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67", 30)), rules));
+        // A lone surrogate cannot be normalised and is not valid text: it is refused and never crashes.
+        Assert.Equal("a\ud83d", LearningWords.SearchText(" a\ud83d "));
+        Assert.False(LearningWords.SearchIsValid("a\ud83d", rules));
     }
 }
