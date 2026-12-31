@@ -52,9 +52,10 @@ public class QuitCommandTests
     {
         // An older build refuses --quit as an option and ends with 2 (a refused launch) or 1 (a second launch that could not reach the app).
         int[] older = [1, 2, 3];
-        foreach (var status in new[] { QuitCommand.NotReached, QuitCommand.StillRunning, QuitCommand.Usage })
+        foreach (var status in new[] { QuitCommand.NotReached, QuitCommand.StillRunning, QuitCommand.Usage, QuitCommand.AlreadyGone })
             Assert.DoesNotContain(status, older);
         Assert.Equal(0, QuitCommand.Gone);
+        Assert.Equal(5, new[] { QuitCommand.Gone, QuitCommand.NotReached, QuitCommand.StillRunning, QuitCommand.Usage, QuitCommand.AlreadyGone }.Distinct().Count());
     }
 
     [Fact]

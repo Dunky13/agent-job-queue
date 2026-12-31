@@ -253,13 +253,13 @@ internal static class SingleInstance
     {
         try
         {
-            if (!IsRunning()) return QuitCommand.Gone;
+            if (!IsRunning()) return QuitCommand.AlreadyGone;
             return RequestQuitAsync(wait).GetAwaiter().GetResult();
         }
         catch (Exception error) when (error is TimeoutException or OperationCanceledException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             // Held but not answering (the pipe is missing, another user's or elevated differently): not reached. An app that went away meanwhile is gone.
-            return IsRunning() ? QuitCommand.NotReached : QuitCommand.Gone;
+            return IsRunning() ? QuitCommand.NotReached : QuitCommand.AlreadyGone;
         }
     }
 
@@ -282,7 +282,9 @@ internal static class SingleInstance
         // No reply at all is a quit that closed the pipe before it was answered (nothing to stop); what counts is that the process ends.
         if (reply is { Outcome: LaunchReply.Kind.Refused }) return QuitCommand.NotReached;
         var left = wait - clock.Elapsed;
-        return left > TimeSpan.Zero && running.WaitForExit(left) ? QuitCommand.Gone : QuitCommand.StillRunning;
+        if (left <= TimeSpan.Zero || !running.WaitForExit(left)) return QuitCommand.StillRunning;
+        // An app that was already quitting is gone, but not because of this request.
+        return reply is { Outcome: LaunchReply.Kind.Quitting } ? QuitCommand.AlreadyGone : QuitCommand.Gone;
     }
 
     /// <summary>

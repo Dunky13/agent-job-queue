@@ -101,6 +101,13 @@ foreach ($case in @(@{ Version = '1.0.0'; Build = 1; Stub = $true }, @{ Version 
   Assert-That (Test-Path $installers[$case.Build]) "No installer for build $($case.Build)."
   Remove-Item -Recurse -Force $payload
 }
+# An older version that ships a file the newer ones do not (old-only.txt): the installer's list of installed files has to remember it.
+$oldPayload = Join-Path $Output 'payload-old'
+& (Join-Path $here 'build-windows-payload.ps1') -Output $oldPayload -Build 1 -StubApp
+Set-Content -LiteralPath (Join-Path $oldPayload 'old-only.txt') -Value 'a file only this version ships'
+$installers['old'] = (& (Join-Path $here 'build-windows-installer.ps1') -Payload $oldPayload -Version '0.9.0' -Output $Output -Sign | Select-Object -Last 1)
+Assert-That (Test-Path $installers['old']) 'No installer for the older version.'
+Remove-Item -Recurse -Force $oldPayload
 Write-Host "Installers: $($installers.Values -join ', ')"
 
 # --- 0. The signing path, with a throwaway certificate. -------------------------------------------------------------------
@@ -511,7 +518,7 @@ function Stop-HeldApp($Holder) {
 # leaves a marker when it was asked anything). -HoldFile also holds a file of the install folder, as a running app does.
 $holderScript = Join-Path $Output 'hold-app-lock.ps1'
 Set-Content -LiteralPath $holderScript -Value @'
-param([string]$Mode, [string]$HoldFile, [string]$Asked)
+param([string]$Mode, [string]$HoldFile, [string]$Asked, [int]$ExitAfter)
 $directory = Join-Path $env:LOCALAPPDATA 'AgentQueue\app'
 New-Item -ItemType Directory -Force -Path $directory | Out-Null
 $held = if ($HoldFile) { [System.IO.File]::Open($HoldFile, 'Open', 'Read', 'Read') }
@@ -529,11 +536,14 @@ if ($Mode -eq 'answers') {
   $pipe.WaitForPipeDrain()
   $pipe.Dispose()
 }
-# Held until the test ends it: this program stands for an app, not for a wait.
+# An app that answers a quit and then takes its time (-ExitAfter), or one that is held until the test ends it: this program stands for an
+# app, not for a wait.
+if ($ExitAfter) { Start-Sleep -Seconds $ExitAfter; exit 0 }
 while ($true) { Start-Sleep -Seconds 1 }
 '@
-function Start-StandIn([string]$Mode, [string]$HoldFile = '', [string]$Asked = '') {
+function Start-StandIn([string]$Mode, [string]$HoldFile = '', [string]$Asked = '', [int]$ExitAfter = 0) {
   $arguments = @('-NoProfile', '-File', $holderScript, '-Mode', $Mode)
+  if ($ExitAfter) { $arguments += @('-ExitAfter', $ExitAfter) }
   # Start-Process joins the arguments with spaces and quotes none: a path with a space (the install folder) needs its own quotes.
   if ($HoldFile) { $arguments += @('-HoldFile', "`"$HoldFile`"") }
   if ($Asked) { $arguments += @('-Asked', "`"$Asked`"") }
@@ -701,6 +711,9 @@ try {
   Assert-That ($code -ne 0) 'The update exited with 0 although a file stayed in use.'
   Assert-That ((Get-Content -Raw $log) -match 'The request to quit ended with 0') 'The installer did not ask the app to quit.'
   Assert-That ((Get-Content -Raw $log) -match 'Agent Queue was closed for this run and is started again') 'The log does not say that the app was started again.'
+  # The installer lets go of its mutex before it starts the app. A silent installer ends a moment later and Windows frees the mutex then,
+  # so only the order of the two log lines shows the release; it matters while a Retry dialog keeps the installer open, which has no test.
+  Assert-That ((Get-Content -Raw $log) -match '(?s)Let go of Local\\AgentQueue\.Installer.*is started again') 'The installer did not let go of its mutex before it started the app again.'
   Assert-That ($app.HasExited) 'The app did not quit for the update.'
   Assert-That ((Build-Of $installDir) -eq '3' -and (Old-Images $installDir).Count -eq 0) 'The refused update changed files.'
   Wait-Until { Test-AppLock } 60 'the app to be started again'
@@ -750,7 +763,8 @@ Set-Content -LiteralPath (Join-Path $installDir 'notes\AgentQueue.dll') -Value '
 Set-Content -LiteralPath (Join-Path $installDir 'notes\agent-heavy.exe') -Value 'not the product''s'
 New-Item -ItemType Junction -Path (Join-Path $installDir 'linked') -Target $outside | Out-Null
 # A list that was edited to reach through the junction and out of the folder: both entries must be ignored.
-Add-Content -LiteralPath (Join-Path $installDir 'agent-queue-files.txt') -Value @('linked\victim.txt', '..\agent-queue-keep-outside.txt')
+# A name that is on the list twice, and one that is no longer there, are files already gone, not failures.
+Add-Content -LiteralPath (Join-Path $installDir 'agent-queue-files.txt') -Value @('linked\victim.txt', '..\agent-queue-keep-outside.txt', 'AgentQueue.dll', 'AgentQueue.dll', 'no-such-file.bin')
 # A person's file that another program holds open does not stop an uninstall either.
 $notesHeld = [System.IO.File]::Open($notes, 'Open', 'Read', 'None')
 try {
@@ -773,6 +787,107 @@ Assert-That ((Get-Item -LiteralPath (Join-Path $installDir 'linked')).LinkType -
 cmd /c rmdir "$(Join-Path $installDir 'linked')"
 Remove-Item -LiteralPath $installDir, $outside, $aside -Recurse -Force
 Write-Host 'An uninstall left a person''s files and folders alone, kept the folder, followed no link, and succeeded.'
+
+# 8j. The list of installed files is rewritten after the copy, and that can never undo or fail an update: the list is held open while the
+# update runs, and both helpers are the new build when it ends, with exit 0. The older version that shipped old-only.txt installed it.
+Assert-That ((Invoke-Setup $installers['old'] @() (Join-Path $logs 'list-1.log')) -eq 0) 'The install of the older version failed.'
+$listFile = Join-Path $installDir 'agent-queue-files.txt'
+Assert-That ((Get-Content -LiteralPath $listFile) -contains 'old-only.txt') 'The older version''s list does not name its file.'
+$listLog = Join-Path $logs 'list-update.log'
+$setup = Start-Process -FilePath $installers[3] -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NoLaunch', "/LOG=$listLog") -PassThru -WindowStyle Hidden -WorkingDirectory $Output
+$listHeld = $null
+try {
+  # The list is among the first files copied and the app's many files follow, so there is time between the two.
+  Wait-Until {
+    Assert-That (-not $setup.HasExited) "The installer ended with $($setup.ExitCode) before it copied the list."
+    try { (Get-Content -Raw $listLog -ErrorAction Stop) -match '(?s)Dest filename: [^\r\n]*agent-queue-files\.txt(?:(?!-- File entry --).)*?Successfully installed the file' } catch { $false }
+  } 120 'the installer to copy the list of installed files'
+  $listHeld = [System.IO.File]::Open($listFile, 'Open', 'Read', 'Read')
+} finally {
+  if ($setup -and -not $setup.WaitForExit(240 * 1000)) { Stop-Process -Id $setup.Id -Force }
+  if ($listHeld) { $listHeld.Dispose() }
+}
+Show-Log $listLog
+Assert-That ($setup.ExitCode -eq 0) "The update exited with $($setup.ExitCode) because its list of installed files was in use."
+Assert-That ((Build-Of $installDir) -eq '3') 'The update did not leave the new agent-heavy.exe.'
+& (Join-Path $installDir 'agent-remote.exe') version --build | Out-Null
+Assert-That ($LASTEXITCODE -eq 0 -and (Get-Content -Raw $listLog) -match 'could not be brought up to date') 'The log does not say that the list of installed files could not be brought up to date.'
+Assert-That (-not (Test-Path ($listFile + '.new'))) 'A half-written copy of the list was left behind.'
+Uninstall $installDir (Join-Path $logs 'list-uninstall-1.log')
+Write-Host 'An update finished with its list of installed files in use: the new helpers stayed and the exit was 0.'
+
+# 8k. The list is cumulative: a file that only an older version shipped is still on it after an update, so it is the product's at the uninstall.
+Assert-That ((Invoke-Setup $installers['old'] @() (Join-Path $logs 'cumulative-1.log')) -eq 0) 'The install of the older version failed.'
+Assert-That ((Invoke-Setup $installers[3] @() (Join-Path $logs 'cumulative-2.log')) -eq 0) 'The update failed.'
+$names = @(Get-Content -LiteralPath $listFile | Where-Object { $_ })
+foreach ($name in 'old-only.txt', 'AgentQueue.deps.json', 'agent-queue-files.txt') { Assert-That ($names -contains $name) "The list does not name $name after the update." }
+Assert-That (@($names | Group-Object { $_.ToLowerInvariant() } | Where-Object { $_.Count -gt 1 }).Count -eq 0) 'The list names a file twice.'
+Assert-That (Test-Path (Join-Path $installDir 'old-only.txt')) 'The update removed the older version''s file.'
+$oldOnly = [System.IO.File]::Open((Join-Path $installDir 'old-only.txt'), 'Open', 'Read', 'Read')
+try {
+  $log = Join-Path $logs 'cumulative-uninstall-1.log'
+  $code = Invoke-Setup (Join-Path $installDir 'unins000.exe') @('/WaitSeconds=3') $log -Silent
+  Assert-That ($code -ne 0) 'The uninstall exited with 0 although a file only an older version shipped was in use.'
+  Assert-Installed $true 'After an uninstall that an older version''s file stopped'
+} finally {
+  $oldOnly.Dispose()
+}
+Uninstall $installDir (Join-Path $logs 'cumulative-uninstall-2.log') -Silent
+Write-Host 'A file only an older version shipped is still the product''s: it stopped the uninstall while in use, and went with it after.'
+
+# 8l. An empty, cut short or damaged list is no list: with the app running the uninstall still asks it to quit and removes everything.
+foreach ($damage in 'empty', 'cut', 'zeros') {
+  Assert-That ((Invoke-Setup $installers[3] @() (Join-Path $logs "damaged-$damage-1.log")) -eq 0) 'The install of the real app failed.'
+  $app = Start-InstalledApp
+  switch ($damage) {
+    'empty' { [System.IO.File]::WriteAllBytes($listFile, [byte[]]@()) }
+    'cut' { Set-Content -LiteralPath $listFile -Value @(Get-Content -LiteralPath $listFile | Select-Object -First 3) }
+    'zeros' { [System.IO.File]::WriteAllBytes($listFile, (New-Object byte[] 512)) }
+  }
+  Uninstall $installDir (Join-Path $logs "damaged-$damage-uninstall.log") -Silent
+  Assert-That ($app.WaitForExit(60000)) "The app did not end with the uninstall ($damage list)."
+  Assert-Installed $false "After the uninstall with a $damage list"
+}
+Write-Host 'A damaged list of installed files did not turn an uninstall over a running app into a success with everything left.'
+
+# 8m. An app that answers the quit and then takes longer than the time it was given: it is gone by the time the run decides, and it is started
+# again, whatever the request said. The file that stops the run is held here, not by the stand-in.
+Assert-That ((Invoke-Setup $installers[3] @() (Join-Path $logs 'late-quit-1.log')) -eq 0) 'The install of the real app failed.'
+$lateApp = Start-StandIn 'answers' -ExitAfter 7
+$stays = [System.IO.File]::Open((Join-Path $installDir 'AgentQueue.runtimeconfig.json'), 'Open', 'Read', 'Read')
+try {
+  $log = Join-Path $logs 'late-quit-uninstall.log'
+  $code = Invoke-Setup (Join-Path $installDir 'unins000.exe') @('/WaitSeconds=3') $log -Silent
+  Show-Log $log
+  Assert-That ($code -ne 0) 'The uninstall exited with 0 although a file stayed in use.'
+  Assert-That ((Get-Content -Raw $log) -match 'The request to quit ended with 11') 'The request did not end with the app still running when its time was over.'
+  Assert-That ((Get-Content -Raw $log) -match 'Agent Queue was closed for this run and is started again') 'The app that quit late was not started again.'
+  Wait-Until { Test-AppLock } 60 'the app to be started again'
+  Assert-That (@(Installed-Processes | Where-Object { $_.Name -eq 'AgentQueue.exe' }).Count -ge 1) 'The app is not running again.'
+} finally {
+  $stays.Dispose()
+  Stop-Installed
+  if (-not $lateApp.HasExited) { Stop-Process -Id $lateApp.Id -Force }
+}
+Uninstall $installDir (Join-Path $logs 'late-quit-uninstall-2.log')
+Write-Host 'An app that quit after the request''s time was over was started again.'
+
+# --- 9. What the installer starts does not inherit RedirectionGuard. ---------------------------------------------------------
+# Inno Setup 6.6 and later enforces RedirectionGuard in the installer, and a child of a process that enforces it may refuse to follow a
+# junction a standard user made (error 448), which pnpm's node_modules are made of. The Go test installs with the launch, updates over a
+# running app, and has the installer start the app again; each time the app's queue runs a job that reads through such a junction.
+Write-Host '=== junctions'
+$env:AGENT_QUEUE_INSTALLER_3 = $installers[3]
+$env:AGENT_QUEUE_INSTALLER_LOGS = $logs
+Push-Location (Join-Path $here '..')
+try {
+  go test -p 2 -count=1 -v -run '^TestInstalledAppJobsFollowAJunctionTheUserMade$' ./internal/wintest
+  if ($LASTEXITCODE -ne 0) { throw "The junction check failed (go test exited with $LASTEXITCODE)." }
+} finally {
+  Pop-Location
+  Remove-Item Env:AGENT_QUEUE_INSTALLER_3, Env:AGENT_QUEUE_INSTALLER_LOGS
+}
+Write-Host 'Jobs of an app the installer started read through a junction the user made.'
 
 Write-Host 'Installer acceptance passed.'
 exit 0

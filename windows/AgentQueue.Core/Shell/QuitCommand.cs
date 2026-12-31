@@ -31,11 +31,17 @@ public static class QuitCommand
     public const int MaxWaitSeconds = 86400;
 
     /// <summary>
-    /// The exit status: the app is gone (or was not running), the request was not answered or was refused, the app answered and was still running when the
+    /// The exit status: the app is gone because it was asked, the request was not answered or was refused, the app answered and was still running when the
     /// time was over, or the command line was not one. The failures are far from 1 and 2, which an ordinary launch of an older build ends with for its own
     /// reasons (a refused option, a second launch), so the installer can tell "asked and refused" from "this build cannot be asked".
     /// </summary>
     public const int Gone = 0, NotReached = 10, StillRunning = 11, Usage = 12;
+
+    /// <summary>
+    /// The app was not running, or was already quitting when asked (the person had just chosen Quit): the request did not make it go, so an installer that
+    /// stops afterwards has no reason to start it again.
+    /// </summary>
+    public const int AlreadyGone = 13;
 
     /// <summary>Whether this launch is the quit command, so it is handled before it can become the app.</summary>
     public static bool IsCommand(IReadOnlyList<string> args) => args.Count > 0 && args[0] == LaunchRequest.QuitFlag;
