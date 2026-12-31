@@ -88,6 +88,34 @@ func fixtureUntilExplained(t *testing.T, timeout time.Duration, predicate func()
 	t.Fatal("isolated queue condition did not become true before deadline")
 }
 
+// untilSnapshot polls g.Snapshot until holds accepts it. A failed poll is not a
+// reason to stop, but the failure says what the polls saw: how many calls, how many
+// failed with which last error, the slowest call, the time all of it took and the tasks
+// of the last answer. A call that blocks overruns timeout by up to the control
+// deadline: an elapsed time far past timeout with one slow call is a daemon that did
+// not answer, one near timeout with fast calls is a condition that never held.
+func untilSnapshot(t *testing.T, g *Gate, timeout time.Duration, holds func(Object) bool) {
+	t.Helper()
+	var calls, failed, tasks int
+	var lastErr error
+	var slowest time.Duration
+	started := time.Now()
+	fixtureUntilExplained(t, timeout, func() bool {
+		began := time.Now()
+		snapshot, err := g.Snapshot()
+		calls++
+		slowest = max(slowest, time.Since(began))
+		if err != nil {
+			failed, lastErr = failed+1, err
+			return false
+		}
+		tasks = len(obj(snapshot["tasks"]))
+		return holds(snapshot)
+	}, func() string {
+		return fmt.Sprintf("snapshot polls over %s: %d calls, %d failed (last error: %v), slowest %s, tasks in the last answer: %d", time.Since(started).Round(time.Millisecond), calls, failed, lastErr, slowest, tasks)
+	})
+}
+
 // untilClientRuns waits like fixtureUntil, but a client that ends first fails the
 // test at once with what the job and its worker logged, instead of a bare deadline.
 func (f *daemonFixture) untilClientRuns(c *queueClient, timeout time.Duration, predicate func() bool) {
@@ -303,7 +331,10 @@ func daemonAcceptanceImage(t *testing.T, install func(root string) string) *daem
 		if t.Failed() {
 			frozen = f.freezeForDiagnosis()
 		}
-		snapshot, _ := g.Snapshot()
+		snapshot, err := g.Snapshot()
+		if err != nil {
+			t.Logf("cleanup could not read the queue, so it cancelled nothing: %v", err)
+		}
 		for key, raw := range obj(snapshot["tasks"]) {
 			id, _ := strconv.Atoi(key)
 			name, _, _ := TaskStatus(obj(raw))
@@ -354,7 +385,7 @@ func daemonAcceptanceImage(t *testing.T, install func(root string) string) *daem
 			}
 		}
 	})
-	fixtureUntil(t, 8*time.Second, func() bool { _, err := g.Snapshot(); return err == nil })
+	untilSnapshot(t, g, 8*time.Second, func(Object) bool { return true })
 	if _, err = g.QueueControl("limit", Object{"limit": 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -522,7 +553,7 @@ func (f *daemonFixture) taskIDs() []int {
 }
 func (f *daemonFixture) waitJobs(n int) {
 	f.t.Helper()
-	fixtureUntil(f.t, 8*time.Second, func() bool { snapshot, err := f.gate.Snapshot(); return err == nil && len(obj(snapshot["tasks"])) == n })
+	untilSnapshot(f.t, f.gate, 8*time.Second, func(snapshot Object) bool { return len(obj(snapshot["tasks"])) == n })
 }
 
 func TestRealDaemonConcurrentSubmittersRemainExclusive(t *testing.T) {
@@ -727,7 +758,7 @@ func TestRealDaemonCrashRetainsOwnershipAndPausesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.daemon, f.lifeline = restarted, lifeline
-	fixtureUntil(t, 8*time.Second, func() bool { _, err := f.gate.Snapshot(); return err == nil })
+	untilSnapshot(t, f.gate, 8*time.Second, func(Object) bool { return true })
 	snapshot, err := f.gate.Snapshot()
 	if err != nil {
 		t.Fatal(err)

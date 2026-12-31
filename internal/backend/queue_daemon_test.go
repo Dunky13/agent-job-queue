@@ -86,7 +86,7 @@ func queueRestartFixture(t *testing.T, f *daemonFixture) {
 		t.Fatal(e)
 	}
 	f.daemon, f.lifeline = cmd, parent
-	fixtureUntil(t, 8*time.Second, func() bool { _, e := f.gate.Snapshot(); return e == nil })
+	untilSnapshot(t, f.gate, 8*time.Second, func(Object) bool { return true })
 }
 
 func TestRealDaemonUnclaimedAttemptFailsWithoutReplay(t *testing.T) {
