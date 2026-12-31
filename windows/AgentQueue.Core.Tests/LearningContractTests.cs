@@ -321,7 +321,7 @@ public class LearningContractTests
             if (offset >= 120) catalog["profiles"] = new JsonArray();
             return catalog.ToJsonString();
         });
-        var page = await BackendOver(runner).CatalogAsync(150, "", new LearningFilter(), CancellationToken.None);
+        var page = await (BackendOver(runner).CatalogAsync(150, "", new LearningFilter(), CancellationToken.None)).Bounded();
         Assert.Equal(["profiles list --offset 150 --limit 50 --query  --json", "profiles list --offset 100 --limit 50 --query  --json"], runner.Lines);
         Assert.Equal(100, page.Offset);
     }
@@ -334,7 +334,7 @@ public class LearningContractTests
         var backend = BackendOver(runner);
         var asked = LearningReader.Detail(detail).Profile.Id;
         Assert.Equal(asked, (await backend.DetailAsync(asked, null, CancellationToken.None)).Profile.Id);
-        var failure = await Assert.ThrowsAsync<ClientException>(() => backend.DetailAsync(new string('a', 64), null, CancellationToken.None));
+        var failure = await (Assert.ThrowsAsync<ClientException>(() => backend.DetailAsync(new string('a', 64), null, CancellationToken.None))).Bounded();
         Assert.Equal(LearningBackend.OtherWorkload, failure.Message);
     }
 }

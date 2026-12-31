@@ -155,6 +155,7 @@ internal sealed partial class LearningPage : UserControl
         Loaded += (_, _) =>
         {
             session.Changed += Render;
+            session.Faulted += Fault.Report;
             listening = true;
             Measured();
             Render();
@@ -163,6 +164,7 @@ internal sealed partial class LearningPage : UserControl
         Unloaded += (_, _) =>
         {
             session.Changed -= Render;
+            session.Faulted -= Fault.Report;
             listening = false;
         };
     }

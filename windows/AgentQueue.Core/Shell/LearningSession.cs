@@ -226,12 +226,12 @@ public sealed class LearningSession(ILearningBackend backend)
                 continue;
             }
             listRunning = false;
-            await Arrived(request, answer, failure);
+            Arrived(request, answer, failure);
             return;
         }
     }
 
-    private Task Arrived(ListRequest request, LearningCatalog? answer, string? failure)
+    private void Arrived(ListRequest request, LearningCatalog? answer, string? failure)
     {
         // What was asked is, from here on, the page on screen: steps count from it, also when this read failed.
         asked = null;
@@ -255,12 +255,20 @@ public sealed class LearningSession(ILearningBackend backend)
             ListEvent++;
         }
         Raise();
-        if (!opens) return Task.CompletedTask;
+        if (!opens) return;
         // A wide window shows the first group beside the list, as the Mac does; a narrow one would cover the list with it.
-        if (open is not null && !Narrow) return OpenAsync(open, automatic: true);
-        ClearSelection();
-        return Task.CompletedTask;
+        if (open is not null && !Narrow) Observe(OpenAsync(open, automatic: true));
+        else ClearSelection();
     }
+
+    /// <summary>Raised when a read ends in an error nobody expected (not Go's refusal, which is a sentence); the page ends the app visibly, as it does for any other.</summary>
+    public event Action<Exception>? Faulted;
+
+    // A group the page opens by itself is read on its own, and the list read that opened it does not wait for it; what it ends in is still not lost.
+    private void Observe(Task task) => _ = task.ContinueWith(done =>
+    {
+        if (done.Exception is { } error) Faulted?.Invoke(error.GetBaseException());
+    }, TaskContinuationOptions.OnlyOnFaulted);
 
     // ---- A group ----
 
