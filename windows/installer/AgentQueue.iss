@@ -147,6 +147,8 @@ function SetFileAttributesW(Name: String; Attributes: Cardinal): Integer;
   external 'SetFileAttributesW@kernel32.dll stdcall';
 function CreateProcessW(Application, CommandLine: String; ProcessAttributes, ThreadAttributes: Cardinal; InheritHandles: Boolean; CreationFlags, Environment, CurrentDirectory: Cardinal; var Startup: TStartupInfoW; var Info: TProcessInfo): Integer;
   external 'CreateProcessW@kernel32.dll stdcall';
+function ReleaseMutex(Handle: Cardinal): Integer;
+  external 'ReleaseMutex@kernel32.dll stdcall';
 function GetExitCodeProcess(Process: Cardinal; var Code: Cardinal): Integer;
   external 'GetExitCodeProcess@kernel32.dll stdcall';
 function TerminateProcess(Process, Code: Cardinal): Integer;
@@ -685,12 +687,24 @@ begin
     QuitNote := 'Agent Queue is running and cannot be asked to quit (an older build does not take the request): quit it yourself.';
 end;
 
+// ReleaseInstallerMutex lets go of Local\AgentQueue.Installer, which the app's setup check waits on (it starts no helpers while an
+// installer holds it): the app started again must not find it taken by the installer that closed it.
+procedure ReleaseInstallerMutex;
+begin
+  if InstallerMutex <> 0 then begin
+    ReleaseMutex(InstallerMutex);
+    CloseHandle(InstallerMutex);
+    InstallerMutex := 0;
+  end;
+end;
+
 // StartAppAgain starts the app as it was, in the background, once this run closed it and then stopped: the person is back where they were.
 procedure StartAppAgain;
 var
   Status: Integer;
 begin
   AppWasQuit := False;
+  ReleaseInstallerMutex;
   if Exec(ExpandConstant('{app}\AgentQueue.exe'), '--background', '', SW_HIDE, ewNoWait, Status) then
     Log('Agent Queue was closed for this run and is started again, in the background.')
   else
@@ -732,6 +746,7 @@ procedure RequireFreeFolder(WithHelpers, Silent: Boolean; What: String);
 var
   Reason: String;
   Seconds: Integer;
+  Restarted: Boolean;
 begin
   Seconds := WaitSecondsParam;
   if Seconds < 0 then begin
@@ -742,13 +757,19 @@ begin
     Reason := ReleaseAppFiles(WithHelpers, Seconds);
     if Reason = '' then
       exit;
-    if AppWasQuit then
+    Restarted := AppWasQuit;
+    if Restarted then
       StartAppAgain;
     Log(What + ' stopped, nothing was changed: ' + Reason);
     if Silent then
       Abort;
     if MsgBox(Reason + ' Nothing was changed. Try again, or cancel.', mbError, MB_RETRYCANCEL) <> IDRETRY then
       Abort;
+    // Retry: an installer takes the lock it let go of for the app again.
+    if Restarted and not TakeInstallerMutex then begin
+      Log('Another Agent Queue installer or cleanup holds ' + InstallerMutexName + '; nothing was changed.');
+      Abort;
+    end;
   end;
 end;
 

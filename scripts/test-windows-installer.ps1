@@ -673,6 +673,7 @@ try {
   Assert-That ($text -match 'Agent Queue was closed for this run and is started again') 'The log does not say that the app was started again.'
   Wait-Until { Test-AppLock } 60 'the app to be started again'
   Assert-That (@(Installed-Processes | Where-Object { $_.Name -eq 'AgentQueue.exe' }).Count -ge 1) 'The app is not running again after the refused uninstall.'
+  Wait-Until { & $heavy status --json 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 120 'the app put back to start its helpers'
   # The job ends; the app is running, and the uninstall quits it again and goes through.
   foreach ($id in $pingIds) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
   if ($jobClient -and -not $jobClient.HasExited) { Stop-Process -Id $jobClient.Id -Force -ErrorAction SilentlyContinue }
@@ -686,6 +687,29 @@ try {
   $env:AGENT_HEAVY_STATE = $sharedQueue.State; $env:AGENT_HEAVY_CONFIG = $sharedQueue.Config; $env:AGENT_HEAVY_LEGACY_SLOT = $sharedQueue.Slot
 }
 Write-Host 'A running job stopped the uninstall with everything in place and the app started again, and it went through once the job ended.'
+
+# 8h. An update run by hand closes the running app and then cannot go on (a file stays in use, held here by the test): the app is started
+# again and gets its helpers up, although the installer held Local\AgentQueue.Installer a moment before, which the app's setup check waits on.
+Assert-That ((Invoke-Setup $installers[3] @() (Join-Path $logs 'put-back-1.log')) -eq 0) 'The install of the real app failed.'
+$app = Start-InstalledApp
+$stays = [System.IO.File]::Open((Join-Path $installDir 'AgentQueue.runtimeconfig.json'), 'Open', 'Read', 'Read')
+try {
+  $log = Join-Path $logs 'put-back-update.log'
+  $code = Invoke-Setup $installers[2] @('/WaitSeconds=30') $log -Silent
+  Show-Log $log
+  Assert-That ($code -ne 0) 'The update exited with 0 although a file stayed in use.'
+  Assert-That ((Get-Content -Raw $log) -match 'The request to quit ended with 0') 'The installer did not ask the app to quit.'
+  Assert-That ((Get-Content -Raw $log) -match 'Agent Queue was closed for this run and is started again') 'The log does not say that the app was started again.'
+  Assert-That ($app.HasExited) 'The app did not quit for the update.'
+  Assert-That ((Build-Of $installDir) -eq '3' -and (Old-Images $installDir).Count -eq 0) 'The refused update changed files.'
+  Wait-Until { Test-AppLock } 60 'the app to be started again'
+  Wait-Until { & $heavy status --json 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 120 'the app put back to start its helpers'
+} finally {
+  $stays.Dispose()
+  Stop-Installed
+}
+Uninstall $installDir (Join-Path $logs 'put-back-uninstall.log')
+Write-Host 'An update that closed the app and then stopped started it again, with its helpers.'
 
 # 8g. Something refuses a delete after the look at the folder (the look skips a read-only file, and a held one is the case here): the
 # script's own removal catches it, so the uninstall fails with the uninstaller and the entry in place, and runs again to the end. Inno's
