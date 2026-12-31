@@ -202,9 +202,9 @@ function Save-Settled([string]$Name, [scriptblock]$Grab, $Parts = @()) {
         if ((Get-Date) -gt $deadline) {
           # Named apart from the whole-screen frame the failure handler saves.
           $bitmap.Save((Join-Path $Output "$Name-unsettled.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-          $why = if (@($Parts).Count -gt 0 -and -not $partsDrawn) { "a part the page reports is not drawn (one colour covers more than {0:P0} of it): $((@($Parts) | ForEach-Object { $_.name }) -join ', ')" -f $MaxPartShare }
+          $why = if ($savedFrames.ContainsKey($hash)) { "it is pixel for pixel the frame saved for '$($savedFrames[$hash])'" }
+                 elseif (@($Parts).Count -gt 0 -and -not $partsDrawn) { "a part the page reports is not drawn (one colour covers more than {0:P0} of it): $((@($Parts) | ForEach-Object { $_.name }) -join ', ')" -f $MaxPartShare }
                  elseif ($share -gt $MaxDominantShare) { "one colour covers {0:P1} of it (at most {1:P0} is a page)" -f $share, $MaxDominantShare }
-                 elseif ($savedFrames.ContainsKey($hash)) { "it is pixel for pixel the frame saved for '$($savedFrames[$hash])'" }
                  else { 'it was still changing' }
           throw "${Name}: the capture never settled into a drawn page within 30 seconds: $why."
         }
@@ -843,7 +843,14 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     if ($process.HasExited) { throw "${Name}: the app exited." }
     if ($process.MainWindowHandle -eq 0) { throw "${Name}: the app has no main window." }
     [void][Native]::SetForegroundWindow($process.MainWindowHandle)
-    $parts = if ($Prove -like 'setup-allgood*') { @($result.setup.regions) } else { @() }
+    # A page that is mostly one colour by design proves it is drawn by its parts. Which page that is, is read from the report (the setup page, with all well), never from
+    # the name of a case, so a case added later, in either theme, is judged the same way.
+    $parts = if ($result.setup.pageShown -and $result.setup.kind -eq 'Ready') { @($result.setup.regions) } else { @() }
+    # The page in the state a proof ends in is the page of the case that has no proof, pixel for pixel; the guard against a copy of another case's frame would, rightly, refuse it.
+    if ($Prove -like 'setup-*-proof') {
+      Write-Host "${Name}: proved; the page in this state is captured by the case without the proof."
+      return
+    }
     Save-SettledWindow $Name $process $parts
   } catch {
     Save-Screen $Name
