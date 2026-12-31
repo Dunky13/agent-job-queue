@@ -11,7 +11,9 @@ namespace AgentQueue;
 internal sealed record StartupOptions(string? StatusFixture, string? Page, string? Theme, string? Confirm, string? SmokeReport, bool Revisit, DateTimeOffset? FixedNow, bool AwaitStartup, string? StartupFixture, bool QuitWhenJobRuns, int? QuitGraceMilliseconds, bool OpenTrayMenu, int? OpenJob, string? Culture, int? WindowWidth, string? AdviceFixture, bool ProveSystem,
     bool Background, string? SettingsFixture, string? LoginFixture, bool ProveScheduling, bool ProveGeneral, bool Setup, bool OpenWindow, string? CommandLog,
     string? AgentsFixture, bool ProveAgents, string? AgentsUnavailable, bool AgentsJournal, bool AgentsHold, string? AgentsRefuse, bool DebugPlaceholder,
-    string? PhoneFixture, string? NotificationsFixture, bool ProvePhone, bool ProvePermissions, string? SetupFixture, bool ProveSetup, bool SkipSetupCheck)
+    string? PhoneFixture, string? NotificationsFixture, bool ProvePhone, bool ProvePermissions,
+    string? AssistFixture, string? AssistAnswer, bool AssistOpen, bool AssistSend, bool ProveAssist,
+    string? SetupFixture, bool ProveSetup, bool SkipSetupCheck)
 {
     /// <summary>What this launch asks of the app, which a second launch would send to a running one.</summary>
     public AgentQueue.Core.Shell.LaunchRequest Request => new(Page, Setup, OpenWindow, Background);
@@ -24,10 +26,10 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
 #if !TEST_HOOKS
         if (!AgentQueue.Core.Shell.LaunchRequest.TryParse(args, out _, out var refused)) throw new ArgumentException(refused);
 #endif
-        bool revisit = false, background = false, setup = false, openWindow = false, proveScheduling = false, proveGeneral = false, proveSetup = false, skipSetupCheck = false, proveAgents = false, agentsJournal = false, agentsHold = false, debugPlaceholder = false, provePhone = false, provePermissions = false, proveSystem = false, awaitStartup = false, quitWhenJobRuns = false, openTrayMenu = false;
+        bool revisit = false, background = false, setup = false, openWindow = false, proveScheduling = false, proveGeneral = false, proveSetup = false, skipSetupCheck = false, proveAgents = false, agentsJournal = false, agentsHold = false, debugPlaceholder = false, provePhone = false, provePermissions = false, assistOpen = false, assistSend = false, proveAssist = false, proveSystem = false, awaitStartup = false, quitWhenJobRuns = false, openTrayMenu = false;
         int? quitGrace = null, openJob = null, windowWidth = null;
         DateTimeOffset? fixedNow = null;
-        string? setupFixture = null, phoneFixture = null, notificationsFixture = null, commandLog = null, fixture = null, agentsFixture = null, agentsUnavailable = null, agentsRefuse = null, settingsFixture = null, loginFixture = null, adviceFixture = null, startupFixture = null, page = null, theme = null, confirm = null, report = null, culture = null;
+        string? setupFixture = null, assistFixture = null, assistAnswer = null, phoneFixture = null, notificationsFixture = null, commandLog = null, fixture = null, agentsFixture = null, agentsUnavailable = null, agentsRefuse = null, settingsFixture = null, loginFixture = null, adviceFixture = null, startupFixture = null, page = null, theme = null, confirm = null, report = null, culture = null;
         for (var i = 0; i < args.Count; i++)
         {
             string Value() => i + 1 < args.Count ? args[++i] : throw new ArgumentException($"{args[i]} needs a value.");
@@ -57,6 +59,11 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
                 case "--setup-fixture": setupFixture = Value(); break;
                 case "--prove-setup": proveSetup = true; break;
                 case "--skip-setup-check": skipSetupCheck = true; break;
+                case "--assist-fixture": assistFixture = Value(); break;
+                case "--assist-answer": assistAnswer = Value(); break;
+                case "--assist-open": assistOpen = true; break;
+                case "--assist-send": assistSend = true; break;
+                case "--prove-assist": proveAssist = true; break;
                 case "--page": page = Value(); break;
                 case "--theme": theme = Value(); break;
                 case "--confirm": confirm = Value(); break;
@@ -101,10 +108,15 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
         if (setupFixture is not null && fixture is null) throw new ArgumentException("--setup-fixture needs --status-fixture.");
         if (proveSetup && (setupFixture is null || report is null)) throw new ArgumentException("--prove-setup needs --setup-fixture and --smoke-report.");
         if (skipSetupCheck && (fixture is not null || startupFixture is not null || setupFixture is not null)) throw new ArgumentException("--skip-setup-check is for a run with real helpers only.");
+        if (assistFixture is not null && (page != "system" || fixture is null)) throw new ArgumentException("--assist-fixture needs --page System and --status-fixture.");
+        if (assistAnswer is not null && assistFixture is null) throw new ArgumentException("--assist-answer needs --assist-fixture.");
+        if (assistOpen && assistFixture is null) throw new ArgumentException("--assist-open needs --assist-fixture.");
+        if (assistSend && (!assistOpen || assistAnswer is null)) throw new ArgumentException("--assist-send needs --assist-open and --assist-answer.");
+        if (proveAssist && (!assistOpen || assistAnswer is null || report is null)) throw new ArgumentException("--prove-assist needs --assist-open, --assist-answer and --smoke-report.");
         if (loginFixture is not (null or "enabled" or "notRegistered" or "turnedOff" or "different" or "notInstalled" or "unreadable")) throw new ArgumentException("--login-fixture is enabled, notRegistered, turnedOff, different, notInstalled or unreadable.");
         if (startupFixture is not (null or "starting" or "failed")) throw new ArgumentException("--startup-fixture is starting or failed.");
         if (theme is not (null or "light" or "dark")) throw new ArgumentException("--theme is light or dark.");
         if (confirm is not (null or "next" or "last" or "start" or "cancel")) throw new ArgumentException("--confirm is next, last, start or cancel.");
-        return new StartupOptions(fixture, page, theme, confirm, report, revisit, fixedNow, awaitStartup, startupFixture, quitWhenJobRuns, quitGrace, openTrayMenu, openJob, culture is null ? null : System.Globalization.CultureInfo.GetCultureInfo(culture).Name, windowWidth, adviceFixture, proveSystem, background, settingsFixture, loginFixture, proveScheduling, proveGeneral, setup, openWindow, commandLog, agentsFixture, proveAgents, agentsUnavailable, agentsJournal, agentsHold, agentsRefuse, debugPlaceholder, phoneFixture, notificationsFixture, provePhone, provePermissions, setupFixture, proveSetup, skipSetupCheck);
+        return new StartupOptions(fixture, page, theme, confirm, report, revisit, fixedNow, awaitStartup, startupFixture, quitWhenJobRuns, quitGrace, openTrayMenu, openJob, culture is null ? null : System.Globalization.CultureInfo.GetCultureInfo(culture).Name, windowWidth, adviceFixture, proveSystem, background, settingsFixture, loginFixture, proveScheduling, proveGeneral, setup, openWindow, commandLog, agentsFixture, proveAgents, agentsUnavailable, agentsJournal, agentsHold, agentsRefuse, debugPlaceholder, phoneFixture, notificationsFixture, provePhone, provePermissions, assistFixture, assistAnswer, assistOpen, assistSend, proveAssist, setupFixture, proveSetup, skipSetupCheck);
     }
 }

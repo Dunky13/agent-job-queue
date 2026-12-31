@@ -118,4 +118,31 @@ public sealed record QueueCommand
     };
 
     public static QueueCommand Scheduling(string mode) => new() { Arguments = ["scheduling", mode, "--json"] };
+
+    /// <summary>
+    /// Ask agent's report, the exact text and command, and how the short ids map back (<c>assist prepare</c>). A read: it runs no harness. Asking again for a runner or for
+    /// names builds a fresh report. The Mac's <c>assistPrepare</c>.
+    /// </summary>
+    public static QueueCommand AssistPrepare(string? runner, bool names)
+    {
+        List<string> arguments = ["assist", "prepare"];
+        if (runner is not null) arguments.AddRange(["--runner", runner]);
+        if (names) arguments.Add("--names");
+        arguments.Add("--json");
+        return new() { Arguments = arguments };
+    }
+
+    /// <summary>Decodes a harness's answer, which is in a private file, strictly (<c>assist parse FILE</c>). It runs no harness. The Mac's <c>assistParse</c>.</summary>
+    public static QueueCommand AssistParse(string path) => new() { Arguments = ["assist", "parse", path, "--json"] };
+
+    /// <summary>
+    /// One workload correction of Learning (<c>profiles merge|split|edit|significance ID</c>), whose JSON request is on the controller's private standard input and
+    /// carries the revision it was made against, so a change made elsewhere since refuses as stale. The Mac's <c>profilesChange</c>.
+    /// </summary>
+    public static QueueCommand ProfilesChange(string operation, string id, string payload) => new()
+    {
+        Arguments = ["profiles", operation, id, "--json"],
+        Input = payload,
+        DecodesStructuredErrors = true,
+    };
 }

@@ -663,6 +663,61 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ($byName.ContainsKey('Show in Explorer') -eq ($phone.reveal -eq 'yes')) "UI Automation's Show in Explorer button is $($byName.ContainsKey('Show in Explorer')), the page shows it: $($phone.reveal)."
       Assert-That (-not $byName.ContainsKey('Show in Finder') -and -not $byName.ContainsKey('Share certificate')) 'the page offers the Mac''s Finder or share sheet.'
     }
+    if ($Prove -in 'assist-consent', 'assist-answer', 'assist') {
+      # Ask agent over the report and the answer Go wrote: what the dialog shows in the process, and the controls a screen reader meets, read from outside it.
+      # 'assist-consent' is the report before Send, 'assist-answer' the answer after it, and 'assist' the walkthrough, which ends on an answer.
+      $assist = $result.assist
+      Assert-That ($null -ne $assist) 'Ask agent reported nothing.'
+      Assert-That ($assist.title -eq 'Ask agent' -and $assist.phase -eq 'Idle') "the dialog is '$($assist.title)' in phase $($assist.phase)."
+      if ($Prove -eq 'assist') {
+        $proof = $result.assistProof
+        Assert-That ($null -ne $proof) 'the Ask agent walkthrough did not run.'
+        $checks = if ($proof.PSObject.Properties['Checks']) { @($proof.Checks.PSObject.Properties) } else { @() }
+        if ($proof.PSObject.Properties['Error'] -and $proof.Error) {
+          $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
+          $seenText = if ($proof.PSObject.Properties['Seen']) { $proof.Seen | ConvertTo-Json -Compress } else { '' }
+          throw "${Name}: the Ask agent walkthrough stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
+        }
+        # A proof that quietly checks nothing proves nothing: the walkthrough has this many named checks.
+        Assert-That ($checks.Count -ge 40) "the Ask agent walkthrough ran $($checks.Count) checks, expected at least 40."
+        $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
+        if ($failed.Count -gt 0) { throw "${Name}: Ask agent failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.assist | ConvertTo-Json -Compress)" }
+      }
+      $answered = $Prove -ne 'assist-consent'
+      Assert-That ($assist.picker -eq 'Codex, Claude Code' -and $assist.pickerChoice -eq 'Claude Code') "the harness picker lists '$($assist.picker)' and shows '$($assist.pickerChoice)'."
+      Assert-That ($assist.custom -eq 'no' -and $assist.names -eq 'off' -and $assist.namesNote.StartsWith('Projects, groups and workloads are sent as project-1')) "the consent part shows custom '$($assist.custom)', names '$($assist.names)', '$($assist.namesNote)'."
+      Assert-That ($assist.send -eq 'yes' -and $assist.stop -eq 'no' -and $assist.failure -eq '' -and $assist.raw -eq '') "Send is '$($assist.send)', Stop '$($assist.stop)', failure '$($assist.failure)', raw '$($assist.raw)'."
+      Assert-That ($assist.exact -match '^Exact text to send \(\d+(\.\d)? KB\)$') "the exact text's heading is '$($assist.exact)'."
+      if ($answered) {
+        Assert-That ($assist.suggestions -eq '7' -and $assist.sendIsDefault -eq 'no') "the answer shows $($assist.suggestions) suggestions, and Send is default: $($assist.sendIsDefault)."
+        # The keyboard is on the answer's own region, never on an Apply (and Return, with no default button, applies nothing).
+        Assert-That ($assist.focusIsRegion -eq 'yes') "the keyboard is on '$($assist.focus)', not the answer's region."
+      } else {
+        Assert-That ($assist.suggestions -eq '0' -and $assist.sendIsDefault -eq 'yes') "before Send there are $($assist.suggestions) suggestions, and Send is default: $($assist.sendIsDefault)."
+      }
+      $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Controls) | ConvertFrom-Json
+      if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read of Ask agent failed." }
+      Write-Host "$Name UIA: $($uia | ConvertTo-Json -Depth 5 -Compress)"
+      $byName = @{}; foreach ($control in @($uia)) { if (-not $byName.ContainsKey($control.name)) { $byName[$control.name] = $control } }
+      foreach ($expected in 'Send', 'Close') { Assert-That ($byName.ContainsKey($expected) -and [bool]$byName[$expected].enabled) "UI Automation has no usable button named '$expected': $(@($uia | ForEach-Object { $_.name }) -join ', ')." }
+      Assert-That (-not $byName.ContainsKey('Stop')) 'UI Automation has a Stop button although no harness runs.'
+      Assert-That ($byName.ContainsKey('Harness') -and $byName['Harness'].type -eq 'ControlType.ComboBox' -and [bool]$byName['Harness'].enabled) "UI Automation reads the harness picker as '$($byName['Harness'] | ConvertTo-Json -Compress)'."
+      Assert-That ($byName.ContainsKey('Include names') -and $byName['Include names'].toggle -eq 'Off' -and [bool]$byName['Include names'].enabled) "UI Automation reads Include names as '$($byName['Include names'] | ConvertTo-Json -Compress)'."
+      Assert-That ($byName.ContainsKey('Command') -and $byName['Command'].type -eq 'ControlType.Edit' -and $byName['Command'].value -eq $assist.command) "UI Automation reads the command as '$($byName['Command'].value)', the dialog shows '$($assist.command)'."
+      Assert-That ($byName.ContainsKey('The text sent to the harness') -and $byName['The text sent to the harness'].value.StartsWith('You are helping tune Agent Queue') -and $byName['The text sent to the harness'].value.Length -gt 1000) 'UI Automation does not read the exact text.'
+      # The curly quotes and the arrow in an Apply's name are not in the console's code page, so they are matched as a few characters of any kind here; the walkthrough compares them exactly.
+      $applies = @($uia | Where-Object { $_.name -like 'Apply suggestion *' })
+      if ($answered) {
+        Assert-That ($applies.Count -eq 6) "UI Automation found $($applies.Count) Apply buttons, expected 6 (the seventh suggestion is a note): $(@($uia | ForEach-Object { $_.name }) -join ', ')."
+        Assert-That ((($applies | ForEach-Object { [regex]::Match($_.name, '^Apply suggestion (\d+): ').Groups[1].Value }) -join ',') -eq '1,2,3,4,5,7') "the Apply buttons are numbered '$((($applies | ForEach-Object { $_.name }) -join ' | '))'."
+        Assert-That (@($applies | Where-Object { $_.name -match '^Apply suggestion 4: Limit 3 \S{1,4} 2$' }).Count -eq 1 -and @($applies | Where-Object { $_.name -match '^Apply suggestion 1: Merge \S{1,4}label-LABELSECRET\S{1,4} \(other-private-repo\) into \S{1,4}go test' }).Count -eq 1) "the Apply names are '$((($applies | ForEach-Object { $_.name }) -join ' | '))'."
+        Assert-That (@($applies | Where-Object { -not [bool]$_.enabled }).Count -eq 0) 'an Apply is disabled (the walkthrough ends on a change Go refused, which can be tried again).'
+        # From outside the process: no Apply has the keyboard. (The walkthrough ends after a click on one, which keeps the keyboard where the person's click was.)
+        if ($Prove -ne 'assist') { Assert-That (@($applies | Where-Object { [bool]$_.focused }).Count -eq 0) "UI Automation says $(@($applies | Where-Object { [bool]$_.focused } | ForEach-Object { $_.name }) -join ', ') has the keyboard." }
+      } else {
+        Assert-That ($applies.Count -eq 0) "UI Automation found Apply buttons before Send: $(($applies | ForEach-Object { $_.name }) -join ' | ')."
+      }
+    }
     if ($Prove -in 'permissions-state', 'permissions') {
       # Settings > Permissions: the two rows in the process (Go's firewall sentence as written, Windows' notifications answer) and the controls from outside it.
       $permissions = $result.permissions
@@ -1173,6 +1228,14 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "phone-narrow-$theme" @('--theme', $theme, '--page', '"Phone access"', '--phone-fixture', $ready, '--window-width', '700') $false $false '' $false $false 'phone-state' $windowsShifted $windowsNow 4 0 @{ word = 'Available over HTTPS on your home LAN'; switch = 'on'; button = 'Update password' }
   Invoke-Case "phone-walkthrough-$theme" @('--theme', $theme, '--page', '"Phone access"', '--phone-fixture', $off, '--prove-phone') $false $false '' $false $false 'phone' $windowsShifted $windowsNow 4 0
   Invoke-Case "permissions-before-$theme" @('--theme', $theme, '--page', 'Permissions', '--debug-placeholder') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  # Ask agent over the report and the answer Go writes (assist-prepared.json and assist-result.json, pinned by TestAssistContractGolden): the System page's dialog as it
+  # opens before anything is sent, with the answer after Send, narrow, and its walkthrough (which ends on an answer), each read from outside the process too.
+  $assistPrepared = Join-Path $root 'native/tests/fixtures/assist-prepared.json'
+  $assistAnswer = Join-Path $root 'native/tests/fixtures/assist-result.json'
+  Invoke-Case "assist-consent-$theme" @('--theme', $theme, '--page', 'System', '--advice-fixture', $advice, '--assist-fixture', $assistPrepared, '--assist-open') $true $false '' $false $false 'assist-consent' $windowsShifted $windowsNow 4 0
+  Invoke-Case "assist-answer-$theme" @('--theme', $theme, '--page', 'System', '--advice-fixture', $advice, '--assist-fixture', $assistPrepared, '--assist-answer', $assistAnswer, '--assist-open', '--assist-send') $true $false '' $false $false 'assist-answer' $windowsShifted $windowsNow 4 0
+  Invoke-Case "assist-narrow-$theme" @('--theme', $theme, '--page', 'System', '--advice-fixture', $advice, '--assist-fixture', $assistPrepared, '--assist-answer', $assistAnswer, '--assist-open', '--assist-send', '--window-width', '700') $true $false '' $false $false 'assist-answer' $windowsShifted $windowsNow 4 0
+  Invoke-Case "assist-walkthrough-$theme" @('--theme', $theme, '--page', 'System', '--advice-fixture', $advice, '--assist-fixture', $assistPrepared, '--assist-answer', $assistAnswer, '--assist-open', '--prove-assist') $true $false '' $false $false 'assist' $windowsShifted $windowsNow 4 0
   Invoke-Case "permissions-allowed-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $ready, '--notifications-fixture', 'available') $false $false '' $false $false 'permissions-state' $windowsShifted $windowsNow 4 0 @{ firewallWord = 'Allowed'; notificationsWord = 'Available' }
   Invoke-Case "permissions-blocked-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $blocked, '--notifications-fixture', 'offForApp') $false $false '' $false $false 'permissions-state' $windowsShifted $windowsNow 4 0 @{ firewallWord = 'Blocked'; notificationsWord = 'Turned off' }
   Invoke-Case "permissions-changed-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $changed, '--notifications-fixture', 'available') $false $false '' $false $false 'permissions-state' $windowsShifted $windowsNow 4 0 @{ firewallWord = 'Changed'; notificationsWord = 'Available' }

@@ -4,6 +4,7 @@ using AgentQueue.Core.Shell;
 
 namespace AgentQueue.Core.Tests;
 
+[Collection(LaunchGateTests.Collection)]
 public sealed class ClientTests : IDisposable
 {
     private readonly string directory = Directory.CreateTempSubdirectory("agent-queue-client").FullName;

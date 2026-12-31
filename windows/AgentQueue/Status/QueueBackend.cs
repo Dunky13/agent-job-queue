@@ -36,6 +36,9 @@ internal interface IQueueBackend
 
     /// <summary>Open a file, show it in Explorer and copy text, which the fixture backends record instead of doing.</summary>
     IDesktop Desktop { get; }
+
+    /// <summary>Ask agent's controller, harness and decoding of an answer, which a recorded queue answers from Go's recorded answers and runs no harness.</summary>
+    IAssistBackend Assist { get; }
 }
 
 internal sealed class CliBackend(QueueClient client) : IQueueBackend
@@ -50,13 +53,14 @@ internal sealed class CliBackend(QueueClient client) : IQueueBackend
     public NotificationAnswer ReadNotifications() => WindowsNotifications.Read();
     public Task<string> ReadLogAsync(string path, CancellationToken cancellation) => LogTail.ReadAsync(path, cancellation);
     public IDesktop Desktop { get; } = new ShellDesktop();
+    public IAssistBackend Assist { get; } = new AssistBackend(client, new WindowsAssistHarness());
 }
 
 /// <summary>
 /// A recorded status for the screenshots and the launch check. A change it accepts is applied to the recorded status, as
 /// the daemon would: Run next moves the job to the front of its lane, so the real change path can be exercised end to end.
 /// </summary>
-internal sealed class FixtureBackend(string path, string? advicePath = null, string? settingsPath = null, string? agentsPath = null, string? agentsRefusal = null, string? phonePath = null, Func<NotificationAnswer>? notificationReader = null) : IQueueBackend
+internal sealed class FixtureBackend(string path, string? advicePath = null, string? settingsPath = null, string? agentsPath = null, string? agentsRefusal = null, string? phonePath = null, Func<NotificationAnswer>? notificationReader = null, string? assistPath = null, string? assistAnswerPath = null) : IQueueBackend
 {
     private System.Text.Json.Nodes.JsonObject? state, settings, agents;
 
@@ -264,6 +268,11 @@ internal sealed class FixtureBackend(string path, string? advicePath = null, str
 
     public IDesktop Desktop { get; } = new RecordingDesktop();
 
+    /// <summary>Ask agent over Go's recorded report and answer; with no recorded report it has none to give.</summary>
+    public RecordedAssist RecordedAssist { get; } = new(assistPath, assistAnswerPath);
+
+    public IAssistBackend Assist => RecordedAssist;
+
     /// <summary>A read of a log to hold open and a status read to fail, which the launch check uses to prove what happens meanwhile.</summary>
     public TaskCompletionSource<string>? HeldRead { get; set; }
     public bool FailNextStatus { get; set; }
@@ -364,5 +373,7 @@ internal sealed class PendingBackend : IQueueBackend
     public Task<string> ReadLogAsync(string path, CancellationToken cancellation) => Task.FromResult("");
 
     public IDesktop Desktop { get; } = new RecordingDesktop();
+
+    public IAssistBackend Assist { get; } = new RecordedAssist(null, null);
 }
 #endif

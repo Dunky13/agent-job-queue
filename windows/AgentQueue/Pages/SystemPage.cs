@@ -19,13 +19,19 @@ namespace AgentQueue.Pages;
 /// suggestion (ADR 0014); the page only lays them out, in Windows 11 cards over the page's column. It is built once and updated in place, and
 /// listens to the monitor while it is on screen. The advice is read when the page opens and on Refresh, not with each poll.
 /// </summary>
-internal sealed class SystemPage : UserControl
+internal sealed partial class SystemPage : UserControl
 {
     private static readonly AppDestination Destination = AppDestination.All.First(d => d.Id == "system");
 
     private readonly QueueMonitor monitor;
     private readonly Action openScheduling;
-    private readonly Button refresh;
+    private readonly Button refresh, askAgent;
+    private readonly AssistSession assist;
+    private AssistDialog? assistDialog;
+    private bool openAssistOnLoad;
+#if TEST_HOOKS
+    private bool sendAssistOnOpen;
+#endif
     private readonly StatusFooter footer = new();
 
     private readonly StackPanel unavailable = Ui.Column(Ui.Space(1));
@@ -65,12 +71,25 @@ internal sealed class SystemPage : UserControl
     private string hogsKey = "";
     private Tone? brakeTone, adviceTone;
 
-    public SystemPage(QueueMonitor monitor, Action openScheduling)
+    public SystemPage(QueueMonitor monitor, Action openScheduling, AssistSession assist, bool openAssist = false, bool sendAssist = false)
     {
         this.monitor = monitor;
         this.openScheduling = openScheduling;
+        this.assist = assist;
+        openAssistOnLoad = openAssist;
+#if TEST_HOOKS
+        sendAssistOnOpen = sendAssist;
+#endif
         refresh = Ui.Refresh("Refresh");
         refresh.Click += (_, _) => Fault.Run(RefreshNowAsync);
+        // Ask agent sits in the System section's header, before Refresh (the Mac puts its button in the section's toolbar).
+        askAgent = Ui.Named(new Button { Content = AssistWords.Title }, AssistWords.Title);
+        ToolTipService.SetToolTip(askAgent, AssistWords.Help);
+        AutomationProperties.SetHelpText(askAgent, AssistWords.Help);
+        askAgent.Click += (_, _) => OpenAssist();
+        var actions = Ui.Row(Ui.Space(2));
+        actions.Children.Add(askAgent);
+        actions.Children.Add(refresh);
 
         var empty = Ui.Row(Ui.Space(3));
         empty.Children.Add(new FontIcon { Glyph = "\uE7F4", FontSize = 24, VerticalAlignment = VerticalAlignment.Top });
@@ -126,7 +145,7 @@ internal sealed class SystemPage : UserControl
         body.Padding = new Thickness(Ui.Space(5));
         body.MaxWidth = (double)Ui.Resources["AqContentWidth"];
         body.HorizontalAlignment = HorizontalAlignment.Left;
-        foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination, refresh), statusError, unavailable, content, adviceError }) body.Children.Add(item);
+        foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination, actions), statusError, unavailable, content, adviceError }) body.Children.Add(item);
 
         var page = new Grid();
         page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -144,6 +163,12 @@ internal sealed class SystemPage : UserControl
             listening = true;
             Apply();
             Fault.Run(ReadAdviceAsync);
+            // A recorded run opens Ask agent as a person would, once the page is on screen.
+            if (openAssistOnLoad)
+            {
+                openAssistOnLoad = false;
+                OpenAssist();
+            }
         };
         Unloaded += (_, _) =>
         {
@@ -153,6 +178,36 @@ internal sealed class SystemPage : UserControl
     }
 
     public bool IsListening => listening;
+
+    // One dialog at a time; it asks Go for the report as it opens, and nothing is run until its Send.
+    private void OpenAssist()
+    {
+        if (assistDialog is not null || XamlRoot is null) return;
+        var opened = new AssistDialog(assist, XamlRoot);
+        assistDialog = opened;
+#if TEST_HOOKS
+        // A recorded run that sends does it as the person does, once the report is on screen.
+        if (sendAssistOnOpen)
+        {
+            sendAssistOnOpen = false;
+            Fault.Run(opened.SendWhenReadyAsync);
+        }
+#endif
+        Fault.Run(async () =>
+        {
+            try
+            {
+                await opened.ShowAsync();
+            }
+            finally
+            {
+                assistDialog = null;
+            }
+        });
+    }
+
+    /// <summary>The open Ask agent dialog, if there is one; the launch check reads and drives it.</summary>
+    internal AssistDialog? Assistance => assistDialog;
 
     // Refresh reads the queue and the advice again; a press during a read is dropped, not queued, and the button stays enabled so the keyboard keeps it.
     internal async Task RefreshNowAsync()

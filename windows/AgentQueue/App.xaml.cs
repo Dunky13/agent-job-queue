@@ -74,7 +74,7 @@ public partial class App : Application, IDisposable
     {
         IQueueBackend backend = options.StatusFixture is { } fixture
             ? new FixtureBackend(fixture, options.AdviceFixture, options.SettingsFixture, options.AgentsFixture, options.AgentsUnavailable, options.PhoneFixture,
-                RecordedNotifications(options.NotificationsFixture))
+                RecordedNotifications(options.NotificationsFixture), options.AssistFixture, options.AssistAnswer)
 #if TEST_HOOKS
             : options.StartupFixture is not null ? new PendingBackend()
 #endif
@@ -214,6 +214,8 @@ public partial class App : Application, IDisposable
     {
         if (Interlocked.Exchange(ref quitting, 1) == 1) return;
         SingleInstance.BeginQuitting(); // a launch from here on is told so, and does not start a second app beside this one
+        // A harness that Ask agent started is ended with its whole tree and its private directory removed before anything else is: it is nobody's to keep.
+        if (window is { } assisting) await assisting.QuitAssistAsync();
 #if TEST_HOOKS
         var alive = supervisor is { } known ? RecordHelpers(known) : null; // as they stand at the moment of quitting
 #endif
