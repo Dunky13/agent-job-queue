@@ -822,7 +822,9 @@ impl Manager {
             generation,
             sent: false,
         };
-        let spawned = thread::Builder::new().spawn(move || {
+        // If no thread can be had, the closure is dropped with `answer` inside it, and that drop is the one answer (a refusal that is
+        // asked again), the same as for a thread that dies.
+        let _ = thread::Builder::new().spawn(move || {
             let mut answer = answer;
             let (outcome, again) = ask(&settings, &quitting);
             answer.sent = true;
@@ -830,16 +832,6 @@ impl Manager {
                 .outbox
                 .send(Msg::Answered(generation, outcome, again));
         });
-        if let Err(error) = spawned {
-            // No thread to ask on: a failed question that is asked again, and the manager lives on.
-            self.questioning = false;
-            self.settle(Outcome::Needs(Report::unavailable(
-                format!("Setup could not ask its question ({error})."),
-                Reinstall::No,
-            )));
-            self.recheck = Some(Instant::now() + self.settings.throttle);
-            self.publish();
-        }
     }
 
     fn answered(&mut self, generation: u64, outcome: Outcome, again: bool) {
