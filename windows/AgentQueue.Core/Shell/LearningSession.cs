@@ -305,10 +305,18 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
     public event Action<Exception>? Faulted;
 
     // A group the page opens by itself is read on its own, and the list read that opened it does not wait for it; what it ends in is still not lost.
-    private void Observe(Task task) => _ = task.ContinueWith(done =>
+    // Started on the page's thread, the report comes back to it.
+    private async void Observe(Task task)
     {
-        if (done.Exception is { } error) Faulted?.Invoke(error.GetBaseException());
-    }, TaskContinuationOptions.OnlyOnFaulted);
+        try
+        {
+            await task;
+        }
+        catch (Exception error)
+        {
+            Faulted?.Invoke(error);
+        }
+    }
 
     // ---- A group ----
 
@@ -385,6 +393,8 @@ public sealed class LearningSession(ILearningBackend backend, CultureInfo? cultu
         catch
         {
             groupRunning = false;
+            GroupLoading = false;
+            Raise();
             throw;
         }
     }

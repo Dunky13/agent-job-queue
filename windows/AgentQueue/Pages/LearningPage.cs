@@ -193,12 +193,13 @@ internal sealed partial class LearningPage : UserControl
         root.Children.Add(layout);
         Content = root;
         SizeChanged += (_, _) => Measured();
+        // The window keeps this page, so an error in a read the page started by itself is reported whether or not the page is on screen.
+        session.Faulted += Fault.Report;
 
         // The window caches this page, so it listens while it is on screen, draws what it missed when it returns, and reads the list when there is none.
         Loaded += (_, _) =>
         {
             session.Changed += Render;
-            session.Faulted += Fault.Report;
             listening = true;
             Measured();
             Render();
@@ -207,7 +208,6 @@ internal sealed partial class LearningPage : UserControl
         Unloaded += (_, _) =>
         {
             session.Changed -= Render;
-            session.Faulted -= Fault.Report;
             listening = false;
         };
     }

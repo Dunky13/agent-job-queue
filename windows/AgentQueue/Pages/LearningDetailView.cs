@@ -519,7 +519,7 @@ internal sealed class LearningDetailView : UserControl
         foreach (var feature in profile.SignificantFeatures)
         {
             var chip = Chip(feature, accent: true, help: LearningWords.SignificantTagHelp);
-            AutomationProperties.SetName(chip, Words.Fill(LearningWords.SignificantParameter, feature));
+            AutomationProperties.SetName((FrameworkElement)chip.Child, Words.Fill(LearningWords.SignificantParameter, feature));
             tags.Children.Add(chip);
         }
     }
