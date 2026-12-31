@@ -45,14 +45,14 @@ internal sealed partial class SetupView
     /// under the recorded check: the Mac's title, line and headline, each requirement's words, the keyboard's order and where it starts, the recoveries (and a
     /// refused one told once), Check again between the two answers with the result announced and the keyboard left where it was, Done, and the contrast of what is read.
     /// </summary>
-    internal async Task<PageProof> ProveAsync(string start, Action<string> use, Func<bool> visible, Action reopen, Func<Task> keyboardSettled)
+    internal async Task<PageProof> ProveAsync(string start, Action<string> use, Func<bool> visible, Action reopen, Func<Task> keyboardSettled, Func<Task<(bool Ok, string Seen)>> fromNavigation)
     {
         var checks = new Dictionary<string, bool>();
         var seen = new Dictionary<string, string>();
         string? error = null;
         try
         {
-            await ProveStepsAsync(start, use, visible, reopen, keyboardSettled, checks, seen);
+            await ProveStepsAsync(start, use, visible, reopen, keyboardSettled, fromNavigation, checks, seen);
         }
         catch (Exception failureOfProof)
         {
@@ -73,7 +73,7 @@ internal sealed partial class SetupView
         return state;
     }
 
-    private async Task ProveStepsAsync(string start, Action<string> use, Func<bool> visible, Action reopen, Func<Task> keyboardSettled, Dictionary<string, bool> checks, Dictionary<string, string> seen)
+    private async Task ProveStepsAsync(string start, Action<string> use, Func<bool> visible, Action reopen, Func<Task> keyboardSettled, Func<Task<(bool Ok, string Seen)>> fromNavigation, Dictionary<string, bool> checks, Dictionary<string, string> seen)
     {
         void Check(string what, bool ok) => checks[what] = ok;
         var directory = Path.GetDirectoryName(start)!;
@@ -186,6 +186,10 @@ internal sealed partial class SetupView
         {
             await AgainAsync(askFile, use);
         }
+        // A page that arrives while the keyboard is in the navigation view, which it then hides, still takes the keyboard.
+        var (arrived, arrivedSeen) = await fromNavigation();
+        seen["arrival from the navigation view"] = arrivedSeen;
+        Check("a page that arrives while the keyboard is in the navigation view takes it", arrived && visible());
         _ = FocusPrimary();
         UpdateLayout();
     }

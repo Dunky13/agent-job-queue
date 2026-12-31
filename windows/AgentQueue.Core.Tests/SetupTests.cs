@@ -870,6 +870,15 @@ public sealed class SetupTests
         Assert.Equal("given", wish.State);
     }
 
+    [Theory]
+    [InlineData(false, false, false, false, FocusHolder.Default)] // nothing has it
+    [InlineData(true, false, true, false, FocusHolder.Default)]   // the title bar, where it starts
+    [InlineData(true, true, false, false, FocusHolder.Page)]
+    [InlineData(true, false, false, true, FocusHolder.Default)]   // an element of the navigation view, the startup bar or the hint, which the page hid as it arrived
+    [InlineData(true, false, false, false, FocusHolder.Other)]    // somewhere in what is shown: where a person put it
+    public void TheKeyboardIsWhereItStartsInAnythingThePageHid(bool anyElement, bool inPage, bool inTitleBar, bool hiddenAncestor, FocusHolder expected) =>
+        Assert.Equal(expected, FocusWish.Classify(anyElement, inPage, inTitleBar, hiddenAncestor));
+
     [Fact]
     public void AControlThatCannotTakeTheKeyboardYetIsAskedAgainAtTheNextEvent()
     {

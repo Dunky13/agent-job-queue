@@ -153,17 +153,19 @@ public sealed partial class MainWindow : Window
         focusWish.Try(KeyboardHolder(page), page.FocusPrimary);
     }
 
-    // The keyboard is where it starts (nothing, or the title bar), on the page, or somewhere a person put it.
+    // The keyboard is where it starts (nothing, the title bar, or an element in a part that is no longer shown), on the page, or somewhere a person put it.
     private FocusHolder KeyboardHolder(SetupView page)
     {
         if (page.XamlRoot is null) return FocusHolder.Default;
         var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot) as DependencyObject;
+        bool inPage = false, inTitleBar = false, hidden = false;
         for (var at = focused; at is not null; at = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(at))
         {
-            if (ReferenceEquals(at, page)) return FocusHolder.Page;
-            if (ReferenceEquals(at, AppTitleBar)) return FocusHolder.Default;
+            inPage |= ReferenceEquals(at, page);
+            inTitleBar |= ReferenceEquals(at, AppTitleBar);
+            hidden |= at is UIElement { Visibility: Visibility.Collapsed } && !ReferenceEquals(at, page);
         }
-        return focused is null ? FocusHolder.Default : FocusHolder.Other;
+        return FocusWish.Classify(focused is not null, inPage, inTitleBar, hidden);
     }
 
     /// <summary>Whether the page is up and has not had the keyboard it wished for yet: a report waits for this to settle, and says why when it does not.</summary>
@@ -314,8 +316,28 @@ public sealed partial class MainWindow : Window
     internal Action<string>? SwapRecordedSetup { get; set; }
 
     internal Task<PageProof>? ProveSetupAsync() => setupView is { } view && SwapRecordedSetup is { } swap
-        ? view.ProveAsync(options.SetupFixture!, swap, () => setupPage.Visible, () => { setupPage.Request(); ShowSetup(lastSetup); }, () => focusWish.Settled)
+        ? view.ProveAsync(options.SetupFixture!, swap, () => setupPage.Visible, () => { setupPage.Request(); ShowSetup(lastSetup); }, () => focusWish.Settled, ProveArrivalFromNavigationAsync)
         : null;
+
+    // The page arrives while a person is in another page, the keyboard in the navigation view (a page that arrives by itself, a requirement found while the queue is
+    // open): the navigation view is hidden as the page arrives, and the keyboard must still go to the page.
+    private async Task<(bool Ok, string Seen)> ProveArrivalFromNavigationAsync()
+    {
+        var state = lastSetup!;
+        setupPage.Dismiss(state);
+        HideSetup();
+        var item = Navigation.MenuItems.OfType<NavigationViewItem>().First();
+        var placed = item.Focus(FocusState.Keyboard) && ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(Content.XamlRoot), item);
+        setupPage.Request();
+        ShowSetup(state);
+        await ProofKitWait(focusWish.Settled);
+        var on = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(Content.XamlRoot);
+        var expected = state.Kind == SetupKind.Ready ? "Done" : "Check again";
+        var seenOn = on is Microsoft.UI.Xaml.Controls.Button button ? Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button) : on?.GetType().Name ?? "nothing";
+        return (placed && seenOn == expected, $"keyboard placed in the navigation view: {placed}; after the page arrived it is on '{seenOn}', expected '{expected}' ({focusWish.State})");
+    }
+
+    private static Task ProofKitWait(Task task) => task.WaitAsync(TimeSpan.FromSeconds(10));
 
     /// <summary>The setup page and the check behind it, for the report: whether it was ever up, what it says, and what the supervisor's question cost.</summary>
     internal Dictionary<string, object?> SetupShown(HelperSupervisor? supervisor)

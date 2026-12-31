@@ -25,6 +25,14 @@ public sealed class FocusWish
     /// <summary>Completes when the wish ends, given or dropped.</summary>
     public Task Settled => settled.Task;
 
+    /// <summary>
+    /// Who has the keyboard, from what is known of the element that has it: whether there is one, whether it is in the page or in the title bar, and whether it sits inside
+    /// something that is no longer shown (the navigation view, the startup bar or the hint, which the page hides as it arrives). The framework may still name an element in a
+    /// part that was just hidden; that is not somewhere the person put the keyboard, it is where it was, so it counts as where it starts.
+    /// </summary>
+    public static FocusHolder Classify(bool anyElement, bool inPage, bool inTitleBar, bool hiddenAncestor) =>
+        inPage ? FocusHolder.Page : !anyElement || inTitleBar || hiddenAncestor ? FocusHolder.Default : FocusHolder.Other;
+
     /// <summary>The page arrived and wants the keyboard.</summary>
     public void Wish()
     {
