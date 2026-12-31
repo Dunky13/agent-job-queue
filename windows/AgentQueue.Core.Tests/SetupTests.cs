@@ -458,6 +458,70 @@ public sealed class SetupTests
     public void ThePageIsUpOnlyWhereItIsWanted(SetupKind kind, bool asked, bool visible, bool shown) =>
         Assert.Equal(shown, new SetupState(kind, "", []).ShowsPage(asked, visible));
 
+    private static SetupState Needs() => new(SetupKind.Attention, "r", SetupAnswer.Parse(Ask).Issues!);
+
+    [Fact]
+    public void APageAPersonAskedForStaysWhenTheAnswerIsNone()
+    {
+        var page = new SetupPageState();
+        page.Request(); // --setup
+        Assert.True(page.Update(SetupState.Checking));
+        var ready = SetupState.Ready;
+        Assert.True(page.Update(ready));
+        Assert.True(page.Update(ready)); // a helper line publishes it again: still there
+        Assert.True(page.Update(SetupState.Ready));
+        Assert.True(page.EverShown);
+        // Until Done, which takes it down, and asking for it again brings it back with the answer it had.
+        page.Dismiss(ready);
+        Assert.False(page.Update(ready));
+        page.Request();
+        Assert.True(page.Update(ready));
+    }
+
+    [Fact]
+    public void APageThatCameUpByItselfLeavesByItselfOnceTheAnswerIsNone()
+    {
+        var page = new SetupPageState();
+        Assert.True(page.Update(Needs()));
+        Assert.True(page.Update(SetupState.Asking("The installer is still running…"))); // asking again keeps it, with the reason on it
+        Assert.False(page.Update(SetupState.Ready));
+        Assert.False(page.Visible);
+    }
+
+    [Fact]
+    public void APressOfCheckAgainMakesThePageThePersons()
+    {
+        var page = new SetupPageState();
+        Assert.True(page.Update(Needs()));
+        page.Press();
+        Assert.True(page.Update(SetupState.Checking));
+        Assert.True(page.Update(SetupState.Ready)); // all is well, in words, until Done
+        page.Dismiss(SetupState.Ready);
+        Assert.False(page.Update(SetupState.Checking)); // an automatic question is nobody's page
+        Assert.False(page.Update(SetupState.Ready));
+    }
+
+    [Fact]
+    public void DoneKeepsARequirementDownUntilTheAnswerChanges()
+    {
+        var page = new SetupPageState();
+        var needs = Needs();
+        Assert.True(page.Update(needs));
+        page.Dismiss(needs);
+        Assert.False(page.Update(needs)); // a helper line says it again
+        Assert.False(page.Update(SetupState.Checking)); // a new question forgets that it was put down
+        Assert.True(page.Update(needs));
+    }
+
+    [Fact]
+    public void ASoundStartNeverShowsThePage()
+    {
+        var page = new SetupPageState();
+        Assert.False(page.Update(SetupState.Checking));
+        Assert.False(page.Update(SetupState.Ready));
+        Assert.False(page.EverShown);
+    }
+
     [Fact]
     public void AnAnswerIsTheSameWhenItSaysTheSame()
     {

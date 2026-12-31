@@ -89,62 +89,53 @@ public sealed partial class MainWindow : Window
 
     private Func<Task>? retryStartup;
     private SetupView? setupView;
-    private SetupState? lastSetup, dismissed;
-    // --setup (or a second launch with it) and a press of Check again are people asking, so they get the question and the all-clear in words; a page that came up by itself does not.
-    private bool setupRequested, setupPressed, setupVisible;
+    private SetupState? lastSetup;
+    private readonly SetupPageState setupPage = new();
     private Func<Task>? checkSetupAgain;
 
     /// <summary>What the setup page's Quit does: the app's own quit, set by the app.</summary>
     internal Action QuitRequested { get; set; } = () => { };
 
     /// <summary>
-    /// The setup page's state. It is up while Go asks the operator about a requirement, a wait ran out or the check could not answer, and leaves by itself when the
-    /// answer is none; for a person who asked for it (<c>--setup</c>, <see cref="RequestSetup"/>, or a press of Check again) it also shows the question and the all-clear,
-    /// until Done. A start with a sound install never shows it: the answer is Ready before anyone asked. It takes the navigation view's place meanwhile, so nothing behind
-    /// it can take the keyboard. canDismiss: the helpers are running, so Done may take a requirement down (it stays down until the answer changes).
+    /// The setup page's state (<see cref="SetupPageState"/> says when it is up). It takes the navigation view's place meanwhile, so nothing behind it can take the
+    /// keyboard. canDismiss: the helpers are running, so Done may take a requirement down (it stays down until the answer changes).
     /// </summary>
     internal void ShowSetup(SetupState? state, Func<Task>? checkAgain = null, bool canDismiss = false)
     {
         if (checkAgain is not null) checkSetupAgain = checkAgain;
         if (state is null) return;
         lastSetup = state;
-        if (state.Kind == SetupKind.Checking) dismissed = null;
-        if (ReferenceEquals(state, dismissed)) return;
-        if (!state.ShowsPage(setupRequested || setupPressed, setupVisible))
+        var arriving = !setupPage.Visible;
+        if (!setupPage.Update(state))
         {
             HideSetup();
             return;
         }
-        var arriving = !setupVisible;
         if (setupView is null)
         {
             setupView = new SetupView(monitor.Backend.Desktop, () => checkSetupAgain?.Invoke() ?? Task.CompletedTask, () =>
             {
-                dismissed = lastSetup;
-                setupRequested = setupPressed = false;
+                setupPage.Dismiss(lastSetup);
                 HideSetup();
-            }, () => QuitRequested(), () => setupPressed = true);
+            }, () => QuitRequested(), setupPage.Press);
             Grid.SetRow(setupView, 3);
             Root.Children.Add(setupView);
         }
-        setupVisible = true;
-        SetupEverShown = true;
         Navigation.Visibility = Visibility.Collapsed;
         StartupBar.Visibility = Visibility.Collapsed;
         OverflowHint.Visibility = Visibility.Collapsed;
         setupView.Visibility = Visibility.Visible;
         setupView.Show(state, canDismiss);
         // The keyboard goes to Check again, or Done, once the page is laid out and the window is in front: before that it has nothing to take it.
-        if (arriving) _ = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { if (setupVisible) _ = setupView.FocusPrimary(); });
+        if (arriving) _ = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { if (setupPage.Visible) _ = setupView.FocusPrimary(); });
     }
 
     /// <summary>Whether the setup page has been up at any time in this run: a start with a sound install never shows it.</summary>
-    internal bool SetupEverShown { get; private set; }
+    internal bool SetupEverShown => setupPage.EverShown;
 
     private void HideSetup()
     {
-        if (!setupVisible || setupView is null) return;
-        setupVisible = false;
+        if (setupView is null || setupView.Visibility == Visibility.Collapsed) return;
         setupView.Visibility = Visibility.Collapsed;
         Navigation.Visibility = Visibility.Visible;
         OverflowHint.Visibility = Visibility.Visible;
@@ -157,8 +148,7 @@ public sealed partial class MainWindow : Window
     /// </summary>
     internal void RequestSetup()
     {
-        setupRequested = true;
-        dismissed = null;
+        setupPage.Request();
         ShowSetup(SetupState.Checking);
         Reveal();
     }
@@ -174,7 +164,7 @@ public sealed partial class MainWindow : Window
         StartupBar.Severity = state == Startup.Failed ? InfoBarSeverity.Error : InfoBarSeverity.Informational;
         StartupBar.Message = message;
         StartupRetry.Visibility = state == Startup.Failed ? Visibility.Visible : Visibility.Collapsed;
-        StartupBar.Visibility = StartupBar.IsOpen && !setupVisible ? Visibility.Visible : Visibility.Collapsed;
+        StartupBar.Visibility = StartupBar.IsOpen && !setupPage.Visible ? Visibility.Visible : Visibility.Collapsed;
     }
 
     internal string StartupText => StartupBar.IsOpen ? StartupBar.Message : "";
@@ -283,7 +273,7 @@ public sealed partial class MainWindow : Window
     internal Action<string>? SwapRecordedSetup { get; set; }
 
     internal Task<PageProof>? ProveSetupAsync() => setupView is { } view && SwapRecordedSetup is { } swap
-        ? view.ProveAsync(options.SetupFixture!, swap, () => setupVisible, () => { setupRequested = true; ShowSetup(lastSetup); })
+        ? view.ProveAsync(options.SetupFixture!, swap, () => setupPage.Visible, () => { setupPage.Request(); ShowSetup(lastSetup); })
         : null;
 
     /// <summary>The setup page and the check behind it, for the report: whether it was ever up, what it says, and what the supervisor's question cost.</summary>
@@ -291,7 +281,7 @@ public sealed partial class MainWindow : Window
     {
         var shown = setupView?.Shown() ?? [];
         shown["kind"] = lastSetup?.Kind.ToString();
-        shown["pageShown"] = setupVisible;
+        shown["pageShown"] = setupPage.Visible;
         shown["everShown"] = SetupEverShown;
         shown["navigationShown"] = Navigation.Visibility == Visibility.Visible;
         shown["asked"] = supervisor?.Setup?.Kind.ToString();
