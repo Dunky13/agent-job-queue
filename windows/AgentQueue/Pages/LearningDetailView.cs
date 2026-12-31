@@ -251,6 +251,8 @@ internal sealed class LearningDetailView : UserControl
         Row(2, LearningWords.MinimumCpu, cpu);
         corrections.Body.Children.Add(grid);
         corrections.Body.Children.Add(Ui.Secondary(LearningWords.MinimumsNote));
+        AutomationProperties.SetName(saveButton, LearningWords.Save);
+        AutomationProperties.SetName(resetButton, LearningWords.ResetButton);
         saveButton.Click += (_, _) => Fault.Run(session.SaveAsync);
         actions["save"] = saveButton;
         corrections.Body.Children.Add(saveButton);

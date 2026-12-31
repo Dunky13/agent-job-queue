@@ -25,6 +25,24 @@ internal sealed partial class LearningPage
         return next.Task;
     }
 
+    // What the person types reaches the session when the box says its text changed, which it does after the text is set: the proof waits for that, as a person's next click would.
+    private static async Task TypeAsync(TextBox box, string text)
+    {
+        if (box.Text == text) return;
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Raised(object sender, TextChangedEventArgs args) => changed.TrySetResult();
+        box.TextChanged += Raised;
+        try
+        {
+            box.Text = text;
+            await Bounded(changed.Task, "the box to say its text changed");
+        }
+        finally
+        {
+            box.TextChanged -= Raised;
+        }
+    }
+
     // The question that is open, once it is on screen.
     private async Task<ContentDialog> QuestionAsync(string step)
     {
@@ -108,8 +126,8 @@ internal sealed partial class LearningPage
         Check("taking a pin back sends an explicit null and says Go's sentence for it", LastChange() == $"significance {{\"revision\":{rev + 2},\"feature\":\"scope:subset\",\"pin\":null}}" && Said() == "Pin cleared. Significance follows the measured runs again.");
 
         // ---- The numbers of the corrections ----
-        inspector.NameBox.Text = "Parameters";
-        inspector.MemoryBox.Text = "1.024";
+        await TypeAsync(inspector.NameBox, "Parameters");
+        await TypeAsync(inspector.MemoryBox, "1.024");
         sent = recorded.Changes.Count;
         told = Announce.Log.Count;
         Press(inspector.SaveButton);
@@ -117,12 +135,12 @@ internal sealed partial class LearningPage
         seen["ambiguous"] = Said();
         Check("a number that could be a thousand or a fraction is refused with how to write each and never sent", Said() == LearningNumbers.Hint("1.024", ".") && recorded.Changes.Count == sent && outcome.Visible());
         Check("the refusal is told once", Announce.Log.Skip(told).Count(m => m == LearningNumbers.Hint("1.024", ".")) == 1);
-        inspector.MemoryBox.Text = "abc";
+        await TypeAsync(inspector.MemoryBox, "abc");
         Press(inspector.SaveButton);
         await IdleAsync();
         Check("text that is no number is refused with Go's sentence for the field and never sent", Said() == session.Rules!.MemoryNumberInvalid && recorded.Changes.Count == sent);
-        inspector.MemoryBox.Text = "1.5";
-        inspector.CpuBox.Text = "0,25";
+        await TypeAsync(inspector.MemoryBox, "1.5");
+        await TypeAsync(inspector.CpuBox, "0,25");
         Press(inspector.SaveButton);
         await IdleAsync();
         Check("a comma is a decimal sign too, and the correction is sent with the exact bytes", LastChange() == $"edit {{\"revision\":{rev + 3},\"label\":\"Parameters\",\"memoryFloorBytes\":1610612736,\"cpuFloorCores\":0.25}}");
@@ -134,7 +152,7 @@ internal sealed partial class LearningPage
         Check("and back", inspector.MemoryBox.Text == "1.5");
 
         // ---- Unsaved corrections survive a refresh and a narrow window ----
-        inspector.NameBox.Text = "Kept while refreshing";
+        await TypeAsync(inspector.NameBox, "Kept while refreshing");
         await session.RefreshAsync();
         await IdleAsync();
         session.SetNarrow(true);
@@ -150,7 +168,7 @@ internal sealed partial class LearningPage
         Check("what a change said is taken away by Reload Group", !outcome.Visible());
 
         // ---- A change on its way: everything that acts is off, nothing is replaced, and the keyboard comes back ----
-        inspector.NameBox.Text = "Held";
+        await TypeAsync(inspector.NameBox, "Held");
         _ = inspector.SaveButton.Focus(FocusState.Keyboard);
         var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         recorded.HoldChange = hold;
@@ -281,7 +299,7 @@ internal sealed partial class LearningPage
 
         // A change made elsewhere since is refused by Go, in its own words, and is never overwritten.
         recorded.FailNextChange = "Learning changed since you opened it; refresh before saving";
-        inspector.NameBox.Text = "Refused";
+        await TypeAsync(inspector.NameBox, "Refused");
         told = Announce.Log.Count;
         Press(inspector.SaveButton);
         await IdleAsync();
