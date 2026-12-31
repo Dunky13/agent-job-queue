@@ -107,13 +107,28 @@ const
   ERROR_FILE_NOT_FOUND = 2;
   ERROR_PATH_NOT_FOUND = 3;
   // How long a file that was just freed (the app has quit, its helpers are stopping) may stay in use before it counts as in use:
-  // 50 looks at 200 ms.
+  // 50 looks at 200 ms, about ten seconds.
   ReleaseLooks = 50;
+  CREATE_NO_WINDOW = $08000000;
+  ATTRIBUTE_NORMAL = $80;
+  // The quit request ends within the time it is given; the process gets this much more to start and to end.
+  QuitGraceSeconds = 10;
   ReleasePauseMilliseconds = 200;
 
 type
   TSystemTimeRecord = record
     Year, Month, DayOfWeek, Day, Hour, Minute, Second, Milliseconds: Word;
+  end;
+
+// STARTUPINFOW and PROCESS_INFORMATION of a 32-bit process, which Setup and the uninstaller are; every field is 4 bytes but two Word pairs.
+type
+  TStartupInfoW = record
+    cb, lpReserved, lpDesktop, lpTitle, dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags: Cardinal;
+    wShowWindow, cbReserved2: Word;
+    lpReserved2, hStdInput, hStdOutput, hStdError: Cardinal;
+  end;
+  TProcessInfo = record
+    hProcess, hThread, dwProcessId, dwThreadId: Cardinal;
   end;
 
 function CreateMutexW(Attributes: Cardinal; InitialOwner: Boolean; Name: String): Cardinal;
@@ -128,6 +143,14 @@ procedure GetSystemTime(var Time: TSystemTimeRecord);
   external 'GetSystemTime@kernel32.dll stdcall';
 function CreateFileW(Name: String; Access, Share, Security, Disposition, Flags, Template: Cardinal): Integer;
   external 'CreateFileW@kernel32.dll stdcall';
+function SetFileAttributesW(Name: String; Attributes: Cardinal): Integer;
+  external 'SetFileAttributesW@kernel32.dll stdcall';
+function CreateProcessW(Application, CommandLine: String; ProcessAttributes, ThreadAttributes: Cardinal; InheritHandles: Boolean; CreationFlags, Environment, CurrentDirectory: Cardinal; var Startup: TStartupInfoW; var Info: TProcessInfo): Integer;
+  external 'CreateProcessW@kernel32.dll stdcall';
+function GetExitCodeProcess(Process: Cardinal; var Code: Cardinal): Integer;
+  external 'GetExitCodeProcess@kernel32.dll stdcall';
+function TerminateProcess(Process, Code: Cardinal): Integer;
+  external 'TerminateProcess@kernel32.dll stdcall';
 // Inno's RenameFile and DeleteFile hide the error code, which the retry below needs.
 function MoveFileW(Existing, NewName: String): Integer;
   external 'MoveFileW@kernel32.dll stdcall';
@@ -141,6 +164,9 @@ var
   RenamedFrom: TStringList;
   RenamedTo: TStringList;
   Committed: Boolean;
+  // This run asked the app to quit and it did (so it has to be started again if the run stops), and why asking did not help otherwise.
+  AppWasQuit: Boolean;
+  QuitNote: String;
 
 // LaunchAfterInstall is false for a bare /NoLaunch. {param:NoLaunch} only matches /NoLaunch=value, so the switch the docs and
 // scripts pass would have been ignored. /NoLaunch=0 still launches and any other value does not, as before. /WaitForPid and
@@ -559,7 +585,7 @@ begin
   end;
 end;
 
-// InUseFile is FirstInUse in the install folder, looked at again for a couple of seconds: a process that has just exited (the app
+// InUseFile is FirstInUse in the install folder, looked at again for about ten seconds: a process that has just exited (the app
 // and its helpers, once it quit) still has its image mapped for an instant. The wait ends on the first look that finds nothing.
 function InUseFile(WithHelpers: Boolean): String;
 var
@@ -592,60 +618,136 @@ begin
   end;
 end;
 
-// ReleaseAppFiles asks the running app to quit and then looks for a file that is still in use. It returns '' when the folder is
-// free, else a sentence for the person that says what is in the way. The app is asked the way its own Quit does it (its helpers
-// stop, running jobs go on), by its own program, which only the app installed here may do (AgentQueue.exe --quit); nothing is
-// ended by name or by force.
+// RunQuitRequest runs the installed AgentQueue.exe with --quit and waits for it, in Seconds and a few more. It returns the program's
+// exit status, -1 when it could not be started, and -2 when it was still running when the time was over: a build that does not know
+// --quit shows a message box about a refused option, which a silent run cannot click. That program is this run's own child, started
+// here and ended here by its handle; the app itself is never ended.
+function RunQuitRequest(Seconds: Integer): Integer;
+var
+  Startup: TStartupInfoW;
+  Info: TProcessInfo;
+  Exe: String;
+  Status: Cardinal;
+begin
+  Exe := ExpandConstant('{app}\AgentQueue.exe');
+  Startup.cb := 68;
+  Startup.lpReserved := 0;
+  Startup.lpDesktop := 0;
+  Startup.lpTitle := 0;
+  Startup.dwX := 0;
+  Startup.dwY := 0;
+  Startup.dwXSize := 0;
+  Startup.dwYSize := 0;
+  Startup.dwXCountChars := 0;
+  Startup.dwYCountChars := 0;
+  Startup.dwFillAttribute := 0;
+  Startup.dwFlags := 0;
+  Startup.wShowWindow := 0;
+  Startup.cbReserved2 := 0;
+  Startup.lpReserved2 := 0;
+  Startup.hStdInput := 0;
+  Startup.hStdOutput := 0;
+  Startup.hStdError := 0;
+  Result := -1;
+  if CreateProcessW(Exe, '"' + Exe + '" --quit --wait-seconds ' + IntToStr(Seconds), 0, 0, False, CREATE_NO_WINDOW, 0, 0, Startup, Info) = 0 then
+    exit;
+  if WaitForSingleObject(Info.hProcess, Cardinal(Seconds + QuitGraceSeconds) * 1000) = WAIT_OBJECT_0 then begin
+    Status := 0;
+    GetExitCodeProcess(Info.hProcess, Status);
+    Result := Integer(Status);
+  end else begin
+    Result := -2;
+    TerminateProcess(Info.hProcess, 1);
+  end;
+  CloseHandle(Info.hProcess);
+  CloseHandle(Info.hThread);
+end;
+
+// AskAppToQuit asks the running app to quit the way its own Quit does it (its helpers stop, running jobs go on), by its own program,
+// which only the app installed here answers (AgentQueue.exe --quit); nothing is ended by name or by force. It sets AppWasQuit when
+// the app went, and otherwise QuitNote to what really happened, in words for the person.
+procedure AskAppToQuit(Seconds: Integer);
+var
+  Status: Integer;
+begin
+  Log('Agent Queue is running; asking it to quit, for up to ' + IntToStr(Seconds) + ' seconds.');
+  Status := RunQuitRequest(Seconds);
+  Log('The request to quit ended with ' + IntToStr(Status) + ' (0 quit or not running, 10 not reached or refused, 11 still running when the time was over, -1 not started, -2 no answer in time).');
+  if Status = 0 then
+    AppWasQuit := True
+  else if Status = 10 then
+    QuitNote := 'Agent Queue is running and did not accept the request to quit. It may be another copy of the app, or running as administrator or in another sign-in session.'
+  else if Status = 11 then
+    QuitNote := 'Agent Queue is running and did not quit within ' + IntToStr(Seconds) + ' seconds.'
+  else if Status = -1 then
+    QuitNote := 'Agent Queue is running, and its program could not be started to ask it to quit.'
+  else
+    QuitNote := 'Agent Queue is running and cannot be asked to quit (an older build does not take the request): quit it yourself.';
+end;
+
+// StartAppAgain starts the app as it was, in the background, once this run closed it and then stopped: the person is back where they were.
+procedure StartAppAgain;
+var
+  Status: Integer;
+begin
+  AppWasQuit := False;
+  if Exec(ExpandConstant('{app}\AgentQueue.exe'), '--background', '', SW_HIDE, ewNoWait, Status) then
+    Log('Agent Queue was closed for this run and is started again, in the background.')
+  else
+    Log('Agent Queue was closed for this run and could not be started again.');
+end;
+
+// ReleaseAppFiles looks at the install folder, which decides: when no file in it is in use there is nothing to free, and no other copy of
+// the app (a development build, say, holds the lock too) is asked anything. Otherwise a running app is asked to quit and the folder is
+// looked at again. It returns '' when the folder is free, else a sentence for the person that says what is in the way and what was done.
 function ReleaseAppFiles(WithHelpers: Boolean; Seconds: Integer): String;
 var
-  Code: Integer;
   Blocked: String;
 begin
   Result := '';
-  if AppRunning then begin
-    Log('Agent Queue is running; asking it to quit, for up to ' + IntToStr(Seconds) + ' seconds.');
-    if not Exec(ExpandConstant('{app}\AgentQueue.exe'), '--quit --wait-seconds ' + IntToStr(Seconds), '', SW_HIDE, ewWaitUntilTerminated, Code) then begin
-      Log('Could not start ' + ExpandConstant('{app}\AgentQueue.exe') + ' to ask the running app to quit.');
-      Result := 'Agent Queue is running, and it could not be asked to quit.';
-      exit;
-    end;
-    Log('The request to quit ended with ' + IntToStr(Code) + ' (0 quit or not running, 1 not reached or refused, 2 still running after the wait).');
-    if Code = 1 then
-      Result := 'Agent Queue is running and did not accept the request to quit. It may be running as administrator or in another sign-in session, or be another copy of the app.'
-    else if Code = 2 then
-      Result := 'Agent Queue is running and did not quit within ' + IntToStr(Seconds) + ' seconds.'
-    else if Code <> 0 then
-      Result := 'Agent Queue is running, and asking it to quit failed (code ' + IntToStr(Code) + ').';
-    if Result <> '' then
-      exit;
-  end;
+  AppWasQuit := False;
+  QuitNote := '';
+  if FirstInUse(ExpandConstant('{app}'), True, WithHelpers) = '' then
+    exit;
+  if AppRunning and FileExists(ExpandConstant('{app}\AgentQueue.exe')) then
+    AskAppToQuit(Seconds);
   Blocked := InUseFile(WithHelpers);
-  if Blocked <> '' then begin
-    Log(Blocked + ' is in use.');
-    Result := 'A program of Agent Queue is still running (' + ExtractFileName(Blocked) + '), for example the programs of a queue job that has not finished.';
-  end;
+  if Blocked = '' then
+    exit;
+  Log(Blocked + ' is in use.');
+  Result := 'A program of Agent Queue is still running (' + ExtractRelativePath(AddBackslash(ExpandConstant('{app}')), Blocked) + ').';
+  if AppWasQuit then
+    Result := Result + ' Agent Queue was closed to make room and has been started again. If a queue job runs this program, let it finish or cancel it in Agent Queue.'
+  else if QuitNote <> '' then
+    Result := Result + ' ' + QuitNote
+  else
+    Result := Result + ' If a queue job runs it, let it finish or cancel it in Agent Queue.';
+  Result := Result + ' If no job is running, end the program in Task Manager or sign out and in.';
 end;
 
-// RequireFreeFolder stops the install or the uninstall, before anything is changed, unless the folder is free. Interactively
-// the person can quit what is in the way and retry; a silent run logs why and ends, which is a failure to whoever started it.
-procedure RequireFreeFolder(WithHelpers, Silent: Boolean; What, Advice: String);
+// RequireFreeFolder stops the install or the uninstall, before any file is changed, unless the folder is free. An app this run closed is
+// started again first, so the person can see the jobs the message talks about. Interactively they can fix it and retry; a silent run logs
+// why and ends, which is a failure to whoever started it.
+procedure RequireFreeFolder(WithHelpers, Silent: Boolean; What: String);
 var
   Reason: String;
   Seconds: Integer;
 begin
   Seconds := WaitSecondsParam;
   if Seconds < 0 then begin
-    Log('/WaitSeconds must be a whole number from 0 to ' + IntToStr(MaxWaitSeconds) + '; nothing was changed.');
     Seconds := DefaultWaitSeconds;
+    Log('/WaitSeconds must be a whole number from 0 to ' + IntToStr(MaxWaitSeconds) + '; using ' + IntToStr(Seconds) + ' seconds instead.');
   end;
   while True do begin
     Reason := ReleaseAppFiles(WithHelpers, Seconds);
     if Reason = '' then
       exit;
+    if AppWasQuit then
+      StartAppAgain;
     Log(What + ' stopped, nothing was changed: ' + Reason);
     if Silent then
       Abort;
-    if MsgBox(Reason + ' ' + Advice + ' Nothing was changed.', mbError, MB_RETRYCANCEL) <> IDRETRY then
+    if MsgBox(Reason + ' Nothing was changed. Try again, or cancel.', mbError, MB_RETRYCANCEL) <> IDRETRY then
       Abort;
   end;
 end;
@@ -655,10 +757,10 @@ begin
   if CurStep = ssInstall then begin
     // An update the app started (/WaitForPid) finds it gone and the lock free. A person who runs a newer installer by hand finds
     // it in the tray: it is asked to quit first, because its own files cannot be replaced while it runs.
-    if (not WizardSilent) and AppRunning then
+    if (not WizardSilent) and AppRunning and (FirstInUse(ExpandConstant('{app}'), True, False) <> '') then
       if MsgBox('Agent Queue is running. It has to quit before it can be updated; running jobs keep running. Quit it now?', mbConfirmation, MB_OKCANCEL) <> IDOK then
         Abort;
-    RequireFreeFolder(False, WizardSilent, 'The install', 'Quit Agent Queue from the notification area, then try again.');
+    RequireFreeFolder(False, WizardSilent, 'The install');
     RenameImages;
   end else if CurStep = ssPostInstall then
     Committed := True;
@@ -669,6 +771,9 @@ procedure DeinitializeSetup;
 begin
   if (RenamedFrom <> nil) and (RenamedFrom.Count > 0) and not Committed then
     RestoreImages;
+  // An install that closed the app and then failed (a rename, the copy) leaves the person where they were, if the app is still there to start.
+  if AppWasQuit and not Committed and FileExists(ExpandConstant('{app}\AgentQueue.exe')) then
+    StartAppAgain;
 end;
 
 // The app writes its own sign-in value when the user turns the switch on (ADR 0015). Uninstall removes it, so Windows does not look for a program that is
@@ -682,7 +787,7 @@ begin
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'AgentQueue');
 end;
 
-// LeftBehind names a file still in the install folder once the uninstall has run, or returns ''.
+// LeftBehind names a file still in the install folder, or returns ''. The uninstaller's own files (unins*) are not counted.
 function LeftBehind(Directory: String; Top: Boolean): String;
 var
   Found: TFindRec;
@@ -704,29 +809,63 @@ begin
   end;
 end;
 
+// RemovePayload deletes every file in the install folder but the uninstaller's own, a held one retried for about two seconds, and
+// returns what is left (see CurUninstallStepChanged). Inno skips what is already gone. A read-only file loses that attribute first,
+// as Inno's own delete does. Folders stay for Inno to remove. Files a person put in this folder go too, which is why only the default
+// folder is handled so (an earlier build let a person choose the folder: that one is left to Inno).
+procedure RemovePayload(Directory: String; Top: Boolean);
+var
+  Found: TFindRec;
+  Path: String;
+begin
+  if FindFirst(AddBackslash(Directory) + '*', Found) then begin
+    try
+      repeat
+        if (Found.Name <> '.') and (Found.Name <> '..') and not (Top and (Pos('unins', Lowercase(Found.Name)) = 1)) then begin
+          Path := AddBackslash(Directory) + Found.Name;
+          if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) then begin
+            if Found.Attributes and ATTRIBUTE_REPARSE_POINT = 0 then
+              RemovePayload(Path, False);
+          end else begin
+            SetFileAttributesW(Path, ATTRIBUTE_NORMAL);
+            RemoveImage(Path);
+          end;
+        end;
+      until not FindNext(Found);
+    finally
+      FindClose(Found);
+    end;
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Left: String;
 begin
   // After the person confirmed and before the progress page: the app is asked to quit and the folder is checked first, so an
   // uninstall that cannot finish removes nothing, and leaves the entry, the shortcut, the PATH entry and the uninstaller where
-  // they are. Aborting here ends the uninstaller with a failure; Inno's own deletions report success whatever they could not remove.
+  // they are. Aborting here ends the uninstaller with a failure.
   if CurUninstallStep = usAppMutexCheck then
-    RequireFreeFolder(True, UninstallSilent, 'The uninstall', 'Quit Agent Queue from the notification area, or let its queue jobs finish or cancel them, then try again.');
-  // Before the files go, not after: the uninstaller deletes its own file (the sign of a finished uninstall to a script that
-  // waits for it) before usPostUninstall runs, so a PATH entry removed there would outlive that sign.
+    RequireFreeFolder(True, UninstallSilent, 'The uninstall');
+  // Inno ends with success however many files it could not delete: by usPostUninstall its uninstall data is gone and the first phase
+  // has been told it succeeded. Here, before it runs, the exit code is still 1 and the uninstaller and the entry still exist, so the
+  // files go first, by this script, and anything that stays (a program that opened a file after the look above) aborts the uninstall
+  // as a failure that running the uninstaller again can finish. The PATH and sign-in entries go only after that.
   if CurUninstallStep = usUninstall then begin
+    Left := '';
+    if DefaultFolder then begin
+      RemovePayload(ExpandConstant('{app}'), True);
+      Left := LeftBehind(ExpandConstant('{app}'), True);
+    end;
+    if Left <> '' then begin
+      Log('The uninstall stopped: ' + Left + ' could not be removed. Run the uninstaller again once nothing uses it.');
+      if not UninstallSilent then
+        MsgBox('Agent Queue could not remove ' + Left + ' because a program uses it. Close that program and run the uninstaller again.', mbError, MB_OK);
+      Abort;
+    end;
+    // Before the rest goes, not after: the uninstaller deletes its own file (the sign of a finished uninstall to a script that
+    // waits for it) before usPostUninstall runs, so a PATH entry removed there would outlive that sign.
     RemoveFromPath(ExpandConstant('{app}'));
     RemoveSignInEntry;
-  end;
-  // Inno ends with success however many files it could not delete, and by now its uninstall data is gone; the check before makes
-  // this a race (a program that opened a file in between), and when it happens the log and the person are told.
-  if CurUninstallStep = usPostUninstall then begin
-    Left := LeftBehind(ExpandConstant('{app}'), True);
-    if Left <> '' then begin
-      Log('The uninstall did not finish: ' + Left + ' is still there.');
-      if not UninstallSilent then
-        MsgBox('Agent Queue could not remove everything: ' + Left + ' is still in ' + ExpandConstant('{app}') + '. Close the program that uses it and delete the folder by hand.', mbError, MB_OK);
-    end;
   end;
 end;

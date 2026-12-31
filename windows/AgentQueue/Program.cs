@@ -16,7 +16,7 @@ public static class Program
         // The installer's and the uninstaller's request to the running app: no window, no XAML, never the app itself, and silent, because a message box
         // would stop a silent install (ADR 0015).
         if (AgentQueue.Core.Shell.QuitCommand.IsCommand(args))
-            return AgentQueue.Core.Shell.QuitCommand.TryParse(args, out var wait, out _) ? SingleInstance.RequestQuit(wait) : AgentQueue.Core.Shell.QuitCommand.Usage;
+            return AgentQueue.Core.Shell.QuitCommand.TryParse(args, out var wait, out _) ? SingleInstance.RequestQuit(AgentQueue.Core.Shell.QuitCommand.Bounded(wait)) : AgentQueue.Core.Shell.QuitCommand.Usage;
         // The first launch becomes the app; a later one sends its request to it and ends. Twice around: an app that was quitting when this launch
         // looked has released the lock by the time the connection gave up, and this launch is then the app.
         for (var attempt = 0; ; attempt++)

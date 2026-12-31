@@ -40,6 +40,24 @@ public class QuitCommandTests
     }
 
     [Fact]
+    public void ARequestIsGivenAtLeastTimeToBeAnswered()
+    {
+        Assert.Equal(QuitCommand.MinimumWait, QuitCommand.Bounded(TimeSpan.Zero));
+        Assert.Equal(QuitCommand.MinimumWait, QuitCommand.Bounded(TimeSpan.FromSeconds(1)));
+        Assert.Equal(TimeSpan.FromSeconds(60), QuitCommand.Bounded(TimeSpan.FromSeconds(60)));
+    }
+
+    [Fact]
+    public void TheFailuresAreNotTheStatusesAnOlderBuildEndsWith()
+    {
+        // An older build refuses --quit as an option and ends with 2 (a refused launch) or 1 (a second launch that could not reach the app).
+        int[] older = [1, 2, 3];
+        foreach (var status in new[] { QuitCommand.NotReached, QuitCommand.StillRunning, QuitCommand.Usage })
+            Assert.DoesNotContain(status, older);
+        Assert.Equal(0, QuitCommand.Gone);
+    }
+
+    [Fact]
     public void QuitTakesNothingElse()
     {
         Assert.False(Reads(out _, "--quit", "--page", "Queue"));

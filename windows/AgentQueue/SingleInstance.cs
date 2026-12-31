@@ -206,19 +206,20 @@ internal static class SingleInstance
         // its read at the close. Waiting would hold a thread and the handle for a client that never reads.
     }
 
-    // A quit is for the program this app runs from and for no other: the pipe admits only this user, and a program of this user can still open it.
+    // A quit is for the program this app runs from and for no other copy of it. Any program of this user can run that program with --quit, so the
+    // check adds no privilege (such a program could end the app as it is); it keeps a development build, say, from quitting the installed app.
     private static async Task<LaunchReply> QuitOnRequestAsync(NamedPipeServerStream pipe, CancellationToken token)
     {
-        if (!QuitCommand.IsThisProgram(ClientImage(pipe), Environment.ProcessPath))
+        // Both images come from the same call, so a path reached through a junction or a drive made with subst reads the same on both sides.
+        if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var clientId) || !QuitCommand.IsThisProgram(ImageOf(clientId), ImageOf(Environment.ProcessId)))
             return LaunchReply.Refused(LaunchReply.RefusedBy + "only the Agent Queue installed beside this one may ask it to quit.");
         await Ready.Task.WaitAsync(token); // the app is up: a quit asked of one that is still starting waits for it
         return quitApp is { } quit && quit() ? LaunchReply.Served : LaunchReply.Quitting;
     }
 
-    // The program file of the process on the other end of the pipe; null when Windows will not say.
-    private static string? ClientImage(NamedPipeServerStream pipe)
+    // The program file of a process, as the system names it; null when Windows will not say.
+    private static string? ImageOf(int id)
     {
-        if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var id)) return null;
         using var process = OpenProcess(ProcessQueryLimitedInformation, false, id);
         if (process.IsInvalid) return null;
         var name = new char[1024];
@@ -245,8 +246,8 @@ internal static class SingleInstance
     }
 
     /// <summary>
-    /// <c>AgentQueue.exe --quit</c> (<see cref="QuitCommand"/>): asks the running app to quit and waits, at most <paramref name="wait"/> for its answer and
-    /// again for its process to end. Silent, whatever happens: the status is the answer.
+    /// <c>AgentQueue.exe --quit</c> (<see cref="QuitCommand"/>): asks the running app to quit and waits, in <paramref name="wait"/> altogether, for its
+    /// answer and for its process to end. Silent, whatever happens: the status is the answer.
     /// </summary>
     public static int RequestQuit(TimeSpan wait)
     {
@@ -262,8 +263,10 @@ internal static class SingleInstance
         }
     }
 
+    // One bound for all of it: connecting, the answer and the app's process ending.
     private static async Task<int> RequestQuitAsync(TimeSpan wait)
     {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         using var answering = new CancellationTokenSource(wait);
         try { await pipe.ConnectAsync(answering.Token); }
@@ -278,7 +281,8 @@ internal static class SingleInstance
         var reply = answer.Length == 0 ? null : LaunchReply.FromWire(Encoding.UTF8.GetString(answer.GetBuffer(), 0, (int)answer.Length));
         // No reply at all is a quit that closed the pipe before it was answered (nothing to stop); what counts is that the process ends.
         if (reply is { Outcome: LaunchReply.Kind.Refused }) return QuitCommand.NotReached;
-        return running.WaitForExit(wait) ? QuitCommand.Gone : QuitCommand.StillRunning;
+        var left = wait - clock.Elapsed;
+        return left > TimeSpan.Zero && running.WaitForExit(left) ? QuitCommand.Gone : QuitCommand.StillRunning;
     }
 
     /// <summary>

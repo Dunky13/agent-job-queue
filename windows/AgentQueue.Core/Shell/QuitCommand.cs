@@ -9,8 +9,9 @@ namespace AgentQueue.Core.Shell;
 /// jobs go on), waits for that app's process to end, and says in its exit status what happened.
 /// <para>
 /// Who may ask: the pipe admits only this user (<c>CurrentUserOnly</c>), and the running app answers a quit only when the process on the
-/// other end is the very program it runs from (<see cref="IsThisProgram"/>), so another program of this user, which can open the pipe, cannot
-/// make the app quit. Nothing is ended by name or by force.
+/// other end is the very program it runs from (<see cref="IsThisProgram"/>). Any program of this user can run that program with
+/// <c>--quit</c>, so this adds no privilege (such a program could end the app as it is); the check keeps another <i>copy</i> of the app, a
+/// development build for one, from quitting this one. Nothing is ended by name or by force.
 /// </para>
 /// </summary>
 public static class QuitCommand
@@ -20,11 +21,21 @@ public static class QuitCommand
     /// <summary>The installer's own default for how long it waits for the app (<c>/WaitSeconds</c>).</summary>
     public static readonly TimeSpan DefaultWait = TimeSpan.FromSeconds(60);
 
+    /// <summary>The least time a request is given, so <c>/WaitSeconds=0</c> still asks: connecting, sending and reading the answer need a moment.</summary>
+    public static readonly TimeSpan MinimumWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>The time the command really uses: the one the person gave, but not less than <see cref="MinimumWait"/>. It is one bound for the answer and the app's end together.</summary>
+    public static TimeSpan Bounded(TimeSpan wait) => wait < MinimumWait ? MinimumWait : wait;
+
     /// <summary>The largest wait the installer accepts for <c>/WaitSeconds</c>, a day.</summary>
     public const int MaxWaitSeconds = 86400;
 
-    /// <summary>The exit status: the app is gone (or was not running), the request was not answered or was refused, the app answered and was still running after the wait, or the command line was not one.</summary>
-    public const int Gone = 0, NotReached = 1, StillRunning = 2, Usage = 3;
+    /// <summary>
+    /// The exit status: the app is gone (or was not running), the request was not answered or was refused, the app answered and was still running when the
+    /// time was over, or the command line was not one. The failures are far from 1 and 2, which an ordinary launch of an older build ends with for its own
+    /// reasons (a refused option, a second launch), so the installer can tell "asked and refused" from "this build cannot be asked".
+    /// </summary>
+    public const int Gone = 0, NotReached = 10, StillRunning = 11, Usage = 12;
 
     /// <summary>Whether this launch is the quit command, so it is handled before it can become the app.</summary>
     public static bool IsCommand(IReadOnlyList<string> args) => args.Count > 0 && args[0] == LaunchRequest.QuitFlag;
