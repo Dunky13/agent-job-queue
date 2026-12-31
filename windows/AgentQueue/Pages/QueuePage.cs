@@ -115,7 +115,7 @@ internal sealed class QueuePage : UserControl
             await reading;
         });
         // A closed bar gives its space back, and the user's own Close leaves the keyboard on Refresh, not wherever WinUI would put it.
-        notice.Closed += (_, args) =>
+        notice.Closed += (bar, args) =>
         {
             notice.Visibility = Visibility.Collapsed;
             if (args.Reason == InfoBarCloseReason.CloseButton) _ = refresh.Focus(FocusState.Programmatic);
