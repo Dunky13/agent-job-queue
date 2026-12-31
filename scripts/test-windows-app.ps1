@@ -97,6 +97,24 @@ public static class Frames {
       return bytes;
     } finally { bitmap.UnlockBits(data); }
   }
+  // The share of the most common colour inside a rectangle of the bitmap (clipped to it); 1 when nothing of it is inside, so a part that is not there is never drawn.
+  public static double DominantShareIn(Bitmap bitmap, int x, int y, int width, int height) {
+    var left = Math.Max(0, x); var top = Math.Max(0, y);
+    var right = Math.Min(bitmap.Width, x + width); var bottom = Math.Min(bitmap.Height, y + height);
+    if (right <= left || bottom <= top) return 1.0;
+    var bytes = Pixels(bitmap);
+    var stride = bytes.Length / bitmap.Height;
+    var keys = new int[(right - left) * (bottom - top)];
+    var n = 0;
+    for (var row = top; row < bottom; row++)
+      for (var column = left; column < right; column++) { var i = row * stride + column * 4; keys[n++] = bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16); }
+    Array.Sort(keys);
+    var best = 0;
+    for (int start = 0, i = 1; i <= keys.Length; i++) {
+      if (i == keys.Length || keys[i] != keys[start]) { if (i - start > best) best = i - start; start = i; }
+    }
+    return (double)best / keys.Length;
+  }
   public static double DominantShare(Bitmap bitmap) {
     var bytes = Pixels(bitmap);
     var keys = new int[bytes.Length / 4];
@@ -139,13 +157,29 @@ function Save-Screen([string]$Name) {
 # without the show animation in this mode, so the fade does not happen at all. A frame equal to another case's saved frame is not settled
 # either. Whatever the window is still doing is watched, not waited for by a fixed time; it fails, naming the case, when it never settles.
 $MaxDominantShare = 0.9
+# A page that is mostly one colour by design (the all-good setup page) proves it is drawn another way: the parts the report says are on screen, each with real bounds,
+# are not one colour inside them (text and a button's edge are drawn there; a blank window is one colour everywhere). No part may be more than this much one colour.
+$MaxPartShare = 0.98
 $savedFrames = @{}
-function Test-Settled([double]$Share, [string]$Hash, [string]$Previous, [hashtable]$Saved) {
-  return $Share -le $MaxDominantShare -and $Hash -eq $Previous -and -not $Saved.ContainsKey($Hash)
+function Test-Settled([double]$Share, [string]$Hash, [string]$Previous, [hashtable]$Saved, [bool]$PartsDrawn = $false) {
+  return ($Share -le $MaxDominantShare -or $PartsDrawn) -and $Hash -eq $Previous -and -not $Saved.ContainsKey($Hash)
+}
+
+# Whether every part is drawn inside the bitmap: there are parts, each has a real size, and none is one colour. A bitmap with no parts proves nothing.
+function Test-PartsDrawn($Bitmap, $Parts) {
+  $list = @($Parts | Where-Object { $null -ne $_ })
+  if ($list.Count -eq 0) { return $false }
+  foreach ($part in $list) {
+    if ($part.width -le 0 -or $part.height -le 0) { return $false }
+    if ([Frames]::DominantShareIn($Bitmap, $part.x, $part.y, $part.width, $part.height) -gt $MaxPartShare) { return $false }
+  }
+  return $true
 }
 
 # Polls frames from $Grab (which returns a bitmap the caller disposes) until one has settled, saves it, and says how many it took.
-function Save-Settled([string]$Name, [scriptblock]$Grab) {
+function Save-Settled([string]$Name, [scriptblock]$Grab, $Parts = @()) {
+  # An `if` that finds no parts hands back $null, not an empty list: a missing part is no part.
+  $Parts = @($Parts | Where-Object { $null -ne $_ })
   $deadline = (Get-Date).AddSeconds(30)
   $previous = $null
   $share = 1.0
@@ -158,7 +192,8 @@ function Save-Settled([string]$Name, [scriptblock]$Grab) {
         $hash = [BitConverter]::ToString($sha.ComputeHash([Frames]::Pixels($bitmap)))
         $share = [Frames]::DominantShare($bitmap)
         $frames++
-        if (Test-Settled $share $hash $previous $savedFrames) {
+        $partsDrawn = Test-PartsDrawn $bitmap $Parts
+        if (Test-Settled $share $hash $previous $savedFrames $partsDrawn) {
           $savedFrames[$hash] = $Name
           $bitmap.Save((Join-Path $Output "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
           Write-Host ('{0}: saved after {1} frames, dominant colour {2:P1}' -f $Name, $frames, $share)
@@ -167,8 +202,9 @@ function Save-Settled([string]$Name, [scriptblock]$Grab) {
         if ((Get-Date) -gt $deadline) {
           # Named apart from the whole-screen frame the failure handler saves.
           $bitmap.Save((Join-Path $Output "$Name-unsettled.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-          $why = if ($share -gt $MaxDominantShare) { "one colour covers {0:P1} of it (at most {1:P0} is a page)" -f $share, $MaxDominantShare }
-                 elseif ($savedFrames.ContainsKey($hash)) { "it is pixel for pixel the frame saved for '$($savedFrames[$hash])'" }
+          $why = if ($savedFrames.ContainsKey($hash)) { "it is pixel for pixel the frame saved for '$($savedFrames[$hash])'" }
+                 elseif (@($Parts).Count -gt 0 -and -not $partsDrawn) { "a part the page reports is not drawn (one colour covers more than {0:P0} of it): $((@($Parts) | ForEach-Object { $_.name }) -join ', ')" -f $MaxPartShare }
+                 elseif ($share -gt $MaxDominantShare) { "one colour covers {0:P1} of it (at most {1:P0} is a page)" -f $share, $MaxDominantShare }
                  else { 'it was still changing' }
           throw "${Name}: the capture never settled into a drawn page within 30 seconds: $why."
         }
@@ -180,7 +216,7 @@ function Save-Settled([string]$Name, [scriptblock]$Grab) {
 }
 
 # The app's window, its bounds read again on every poll.
-function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process) {
+function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process, $Parts = @()) {
   Save-Settled $Name {
     $rect = New-Object Native+RECT
     $status = [Native]::DwmGetWindowAttribute($Process.MainWindowHandle, 9, [ref]$rect, [System.Runtime.InteropServices.Marshal]::SizeOf($rect))
@@ -192,7 +228,7 @@ function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process)
     $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
     try { $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size) } finally { $graphics.Dispose() }
     return $bitmap
-  }
+  } $Parts
 }
 
 # The whole primary screen, where an open notification-area menu stands over the taskbar.
@@ -222,7 +258,25 @@ try {
   if (Test-Settled $drawn 'a' 'b' @{}) { throw 'a frame that is still changing settles.' }
   if (Test-Settled $drawn 'a' 'a' @{ 'a' = 'another case' }) { throw 'a copy of another case''s frame settles.' }
   if (-not (Test-Settled $drawn 'a' 'a' @{})) { throw 'a drawn frame that stopped changing does not settle.' }
-  Write-Host 'frame check self-test: blank, still-changing and duplicate frames do not settle, a drawn unchanged one does.'
+  # A sparse page: nearly all one colour, but the parts it reports are drawn. The proof must pass it, and must fail a blank one, parts that are not there, and parts with no size.
+  $sparse = New-Object System.Drawing.Bitmap 200, 100
+  $empty = New-Object System.Drawing.Bitmap 200, 100
+  try {
+    foreach ($bitmap in $sparse, $empty) { $graphics = [System.Drawing.Graphics]::FromImage($bitmap); try { $graphics.Clear([System.Drawing.Color]::Black) } finally { $graphics.Dispose() } }
+    $graphics = [System.Drawing.Graphics]::FromImage($sparse)
+    try { $graphics.FillRectangle([System.Drawing.Brushes]::White, 24, 24, 10, 4) } finally { $graphics.Dispose() }
+    $part = [pscustomobject]@{ name = 'headline'; x = 20; y = 20; width = 40; height = 20 }
+    if ([Frames]::DominantShare($sparse) -le $MaxDominantShare) { throw 'the sparse frame is not sparse enough to need the parts.' }
+    if (-not (Test-PartsDrawn $sparse @($part))) { throw 'a sparse page whose parts are drawn is refused.' }
+    if (-not (Test-Settled ([Frames]::DominantShare($sparse)) 'a' 'a' @{} $true)) { throw 'a sparse page with its parts drawn does not settle.' }
+    if (Test-PartsDrawn $empty @($part)) { throw 'a blank window passes the parts check.' }
+    if (Test-Settled ([Frames]::DominantShare($empty)) 'a' 'a' @{} (Test-PartsDrawn $empty @($part))) { throw 'a blank window settles through the parts check.' }
+    if (Test-PartsDrawn $sparse @()) { throw 'a page with no reported parts passes the parts check.' }
+    if (Test-PartsDrawn $sparse @($part, [pscustomobject]@{ name = 'note'; x = 100; y = 60; width = 40; height = 20 })) { throw 'a part that is one colour passes the parts check.' }
+    if (Test-PartsDrawn $sparse @([pscustomobject]@{ name = 'outside'; x = 500; y = 500; width = 40; height = 20 })) { throw 'a part outside the window passes the parts check.' }
+    if (Test-PartsDrawn $sparse @([pscustomobject]@{ name = 'flat'; x = 20; y = 20; width = 0; height = 20 })) { throw 'a part with no width passes the parts check.' }
+  } finally { $sparse.Dispose(); $empty.Dispose() }
+  Write-Host 'frame check self-test: blank, still-changing and duplicate frames do not settle, a drawn unchanged one does; a sparse page settles only through parts that are drawn.'
 } finally { $probe.Dispose() }
 
 # $Prove is the page proof the case asserts: 'system' (the System page's), 'scheduling', 'general' and 'agents' (theirs, with a UI Automation read of the controls), 'agent-rows' (the Agents page over the answer in $AgentsFile: its rows and switches read in the process and from outside it), 'agents-unavailable' (its first read failing with the injected sentence in $AgentsFile), 'agents-input' and 'agents-input-refused' (the same page driven by real key presses, read from the journal the app writes), 'meters' (the Queue page's meters and notes), 'hint' (its advice hint) or 'login' (a recorded sign-in state, which $Login describes: the switch, whether it can be used, whether Startup apps is offered and the sentence). $FixturePath and $Now
@@ -701,6 +755,54 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       $byName = @{}; foreach ($control in @($uia)) { if (-not $byName.ContainsKey($control.name)) { $byName[$control.name] = $control } }
       foreach ($expected in 'Refresh', 'Open Windows Security', 'Open Notification Settings') { Assert-That ($byName.ContainsKey($expected) -and [bool]$byName[$expected].enabled) "UI Automation has no usable button named '$expected': $(@($uia | ForEach-Object { $_.name }) -join ', ')." }
     }
+    if ($Prove -like 'setup-*') {
+      # The setup page over a recorded answer of `setup next` (Go's own, native/tests/fixtures/setup-next-windows-*.json): what it shows in the process, then the controls from
+      # outside it. 'setup-sound' is a start with a sound install, which shows nothing at all.
+      $setup = $result.setup
+      Assert-That ($null -ne $setup) 'the setup page reported nothing.'
+      if ($Prove -eq 'setup-sound') {
+        Assert-That (-not [bool]$setup.everShown -and -not [bool]$setup.pageShown -and [bool]$setup.navigationShown) "a start with a sound install showed the setup page (ever shown: $($setup.everShown))."
+        Assert-That ($setup.kind -eq 'Ready' -or $null -eq $setup.kind) "the setup state is '$($setup.kind)'."
+      } else {
+        Assert-That ([bool]$setup.pageShown -and -not [bool]$setup.navigationShown) 'the setup page is not up in place of the navigation view.'
+        Assert-That (-not $result.startupBar) "the startup bar shows '$($result.startupBar)' over the setup page."
+        if ($Prove -like 'setup-issue*') {
+          Assert-That ($setup.kind -eq 'Attention' -and $setup.headline -eq 'Review these requirements before continuing.') "the setup page says '$($setup.headline)' ($($setup.kind))."
+          Assert-That (@($setup.issues).Count -eq 1 -and @($setup.issues)[0] -like 'Agent Queue has a file that cannot be verified. agent-remote.exe:*') "the requirements are named $(@($setup.issues) -join ' | ')."
+          Assert-That ((@($setup.buttons) -join '|') -eq 'Download current release|Show affected file|Quit|Check again') "the buttons are $(@($setup.buttons) -join '|'), expected the recoveries, Quit and Check again."
+          Assert-That ($setup.focus -eq 'button Check again') "the keyboard is on '$($setup.focus)' when the page arrives, expected Check again ($($setup.focusWish))."
+          $expectedControls = @('Download current release', 'Show affected file', 'Quit', 'Check again')
+        } else {
+          Assert-That ($setup.kind -eq 'Ready' -and $setup.headline -eq 'Agent Queue is set up.' -and $setup.note -eq 'The installation is sound and nothing is waiting.') "the setup page says '$($setup.headline)' / '$($setup.note)' ($($setup.kind))."
+          Assert-That (@($setup.issues).Count -eq 0) 'the all-good page lists a requirement.'
+          Assert-That ((@($setup.buttons) -join '|') -eq 'Quit|Check again|Done') "the buttons are $(@($setup.buttons) -join '|'), expected Quit, Check again and Done."
+          Assert-That ($setup.focus -eq 'button Done') "the keyboard is on '$($setup.focus)' when the page arrives, expected Done ($($setup.focusWish))."
+          # The page is mostly one colour by design, so it proves it is drawn through its parts: the capture below must show each of them, with real bounds, not one colour.
+          $named = @($setup.regions | ForEach-Object { $_.name })
+          foreach ($part in 'headline', 'note', 'Quit', 'Check again', 'Done') { Assert-That ($named -contains $part) "the page reports no bounds for '$part': $($named -join ', ')." }
+          foreach ($region in @($setup.regions)) { Assert-That ($region.width -gt 0 -and $region.height -gt 0) "the '$($region.name)' part has no size: $($region | ConvertTo-Json -Compress)." }
+          $expectedControls = @('Quit', 'Check again', 'Done')
+        }
+        Assert-That (-not [bool]$setup.checking) 'the setup page is still checking.'
+        $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Controls) | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read of the setup page failed." }
+        $byName = @{}; foreach ($control in @($uia)) { if (-not $byName.ContainsKey($control.name)) { $byName[$control.name] = $control } }
+        foreach ($expected in $expectedControls) { Assert-That ($byName.ContainsKey($expected) -and [bool]$byName[$expected].enabled) "UI Automation has no usable button named '$expected': $(@($uia | ForEach-Object { $_.name }) -join ', ')." }
+        if ($Prove -like '*-proof') {
+          $proof = $result.setupProof
+          Assert-That ($null -ne $proof) 'the setup page proof did not run.'
+          $checks = if ($proof.PSObject.Properties['Checks']) { @($proof.Checks.PSObject.Properties) } else { @() }
+          if ($proof.PSObject.Properties['Error'] -and $proof.Error) {
+            $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
+            $seenText = if ($proof.PSObject.Properties['Seen']) { $proof.Seen | ConvertTo-Json -Compress } else { '' }
+            throw "${Name}: the setup page proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
+          }
+          Assert-That ($checks.Count -ge 22) "the setup page proof ran $($checks.Count) checks, expected at least 22."
+          $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
+          if ($failed.Count -gt 0) { throw "${Name}: the setup page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.setup | ConvertTo-Json -Compress)" }
+        }
+      }
+    }
     if ($Prove -eq 'permissions-live') {
       # Windows' own answer, read by the app on this machine: whatever it says, the row is not left at Checking… and claims one of the words Windows can give.
       $permissions = $result.permissions
@@ -748,7 +850,15 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     if ($process.HasExited) { throw "${Name}: the app exited." }
     if ($process.MainWindowHandle -eq 0) { throw "${Name}: the app has no main window." }
     [void][Native]::SetForegroundWindow($process.MainWindowHandle)
-    Save-SettledWindow $Name $process
+    # A page that is mostly one colour by design proves it is drawn by its parts. Which page that is, is read from the report (the setup page, with all well), never from
+    # the name of a case, so a case added later, in either theme, is judged the same way.
+    $parts = if ($result.setup.pageShown -and $result.setup.kind -eq 'Ready') { @($result.setup.regions) } else { @() }
+    # The page in the state a proof ends in is the page of the case that has no proof, pixel for pixel; the guard against a copy of another case's frame would, rightly, refuse it.
+    if ($Prove -like 'setup-*-proof') {
+      Write-Host "${Name}: proved; the page in this state is captured by the case without the proof."
+      return
+    }
+    Save-SettledWindow $Name $process $parts
   } catch {
     Save-Screen $Name
     throw
@@ -1157,6 +1267,18 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "permissions-narrow-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $ready, '--notifications-fixture', 'available', '--window-width', '700') $false $false '' $false $false 'permissions-state' $windowsShifted $windowsNow 4 0 @{ firewallWord = 'Allowed'; notificationsWord = 'Available' }
   Invoke-Case "permissions-proof-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $ready, '--notifications-fixture', 'available', '--prove-permissions') $false $false '' $false $false 'permissions' $windowsShifted $windowsNow 4 0
   Invoke-Case "permissions-live-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $ready, '--notifications-fixture', 'live') $false $false '' $false $false 'permissions-live' $windowsShifted $windowsNow 4 0
+  # Setup: Go's answers of `setup next` (written by TestWindowsSetupNextContractGolden), through the real page. A requirement, all is well (asked for with --setup), a start with a
+  # sound install (nothing shown), each narrow, and the page's own proof, which presses Check again between the two answers and Done.
+  $setupAsk = Join-Path $phoneFixtures 'setup-next-windows-ask.json'
+  $setupNone = Join-Path $phoneFixtures 'setup-next-windows-none.json'
+  $recordedQueue = @('--status-fixture', $fixture)
+  Invoke-Case "setup-issue-$theme" (@('--theme', $theme, '--setup-fixture', $setupAsk) + $recordedQueue) $false $false '' $true $false 'setup-issue' $windowsShifted $windowsNow 4 0
+  Invoke-Case "setup-issue-narrow-$theme" (@('--theme', $theme, '--setup-fixture', $setupAsk, '--window-width', '700') + $recordedQueue) $false $false '' $true $false 'setup-issue' $windowsShifted $windowsNow 4 0
+  Invoke-Case "setup-allgood-$theme" (@('--theme', $theme, '--setup', '--setup-fixture', $setupNone) + $recordedQueue) $false $false '' $true $false 'setup-allgood' $windowsShifted $windowsNow 4 0
+  Invoke-Case "setup-allgood-narrow-$theme" (@('--theme', $theme, '--setup', '--setup-fixture', $setupNone, '--window-width', '700') + $recordedQueue) $false $false '' $true $false 'setup-allgood' $windowsShifted $windowsNow 4 0
+  Invoke-Case "setup-sound-$theme" (@('--theme', $theme, '--setup-fixture', $setupNone) + $recordedQueue) $false $false '' $true $false 'setup-sound' $windowsShifted $windowsNow 4 0
+  Invoke-Case "setup-issue-proof-$theme" (@('--theme', $theme, '--setup-fixture', $setupAsk, '--prove-setup') + $recordedQueue) $false $false '' $true $false 'setup-issue-proof' $windowsShifted $windowsNow 4 0
+  Invoke-Case "setup-allgood-proof-$theme" (@('--theme', $theme, '--setup', '--setup-fixture', $setupNone, '--prove-setup') + $recordedQueue) $false $false '' $true $false 'setup-allgood-proof' $windowsShifted $windowsNow 4 0
   # The Queue page with Go's advice hint beside the limit (the advice is about a limit of 2, so the recorded queue has that limit here).
   Invoke-Case "queue-hint-$theme" @('--theme', $theme, '--advice-fixture', $advice) $false $false '' $false $false 'hint' $windowsLimit2 $windowsNow 4 4
   # The helpers' startup, as the window shows it while they come up and when they cannot start.
