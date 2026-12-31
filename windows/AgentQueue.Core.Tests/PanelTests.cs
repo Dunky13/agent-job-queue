@@ -292,6 +292,17 @@ public class PanelTests
     }
 
     [Fact]
+    public void ASetupRequirementIsTheStartupLineTheIconsMenuShows()
+    {
+        // The supervisor's startup line carries a setup requirement (SetupWords.Tray*), so the panel and the menu say the same thing from the same line.
+        var line = SetupWords.TrayAttention("A program holds the installation.");
+        var model = PanelModel.From(null, null, new PanelStartup(line, false));
+        Assert.Equal(line, model.Startup!.Line);
+        Assert.Equal("Agent Queue, " + line, model.Announcement);
+        Assert.Equal(line, TrayMenuItems.For(line, false)[0].Text);
+    }
+
+    [Fact]
     public void TheCountsAreWordedAsTheMacWordsThem()
     {
         Assert.Equal("1 job waiting", PanelWords.JobsWaiting(1));

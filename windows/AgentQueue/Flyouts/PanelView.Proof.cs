@@ -43,10 +43,6 @@ internal sealed partial class PanelView
 
     internal string NoticeText => notice.Visibility == Visibility.Visible ? noticeText.Text : "";
 
-    internal Button SettingsButton => settings;
-
-    internal Button OpenButton => open;
-
     internal Button ResumeButton => resume;
 
     internal Button StopDrainingButton => stopDraining;

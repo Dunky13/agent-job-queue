@@ -273,6 +273,10 @@ internal sealed partial class PanelView : UserControl
         return (jobs.Items.Count > 0 && jobs.Items[0] is Control first ? first.Focus(how) : open.Focus(how)) || open.Focus(how);
     }
 
+    internal Button SettingsButton => settings;
+
+    internal Button OpenButton => open;
+
     /// <summary>The element that holds the keyboard, which the launch check reads back.</summary>
     internal object? Focused => XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
 

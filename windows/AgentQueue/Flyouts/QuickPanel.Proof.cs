@@ -9,6 +9,11 @@ internal sealed partial class QuickPanel
 
     internal bool Listening => listening;
 
+    /// <summary>Completes when the wish for the keyboard has ended, given or dropped, and what is said of it.</summary>
+    internal Task FocusSettled => focus.Settled;
+
+    internal string FocusWishState => focus.State;
+
     internal bool ElapsedRunning => elapsed.IsEnabled;
 
     internal PanelView? View => view;

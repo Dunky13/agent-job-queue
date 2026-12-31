@@ -21,6 +21,9 @@ internal sealed partial class QuickPanel
     private readonly TrayIcon tray;
     private readonly PanelActions actions;
     private readonly PanelState state = new();
+    // The keyboard goes to the first job when the panel is open, active and laid out, whichever of those is last (a flyout window is not always active the moment it is shown).
+    private readonly FocusWish focus = new();
+    private FocusState focusHow = FocusState.Programmatic;
     private readonly DispatcherTimer elapsed = new() { Interval = TimeSpan.FromSeconds(1) };
     private Window? window;
     private PanelView? view;
@@ -99,10 +102,13 @@ internal sealed partial class QuickPanel
         listening = true;
         Redraw();
         Place();
+        focusHow = by == PanelInput.Keyboard ? FocusState.Keyboard : FocusState.Programmatic;
+        focus.WindowActive = false;
+        focus.Wish();
         window!.AppWindow.Show();
         window.Activate();
         _ = NativeMethods.SetForegroundWindow(handle);
-        _ = panel.FocusFirst(by == PanelInput.Keyboard ? Microsoft.UI.Xaml.FocusState.Keyboard : Microsoft.UI.Xaml.FocusState.Programmatic);
+        TryFocus();
         // One announcement of the status, as a screen reader hears the icon's name; then a read of the queue, which the monitor makes (no second poll).
         Announce.Say(panel, panel.Shown!.Announcement, refusal: false);
         Fault.Run(monitor.RefreshAsync);
@@ -131,8 +137,11 @@ internal sealed partial class QuickPanel
             args.Handled = true;
             CloseFor(PanelClosed.Escape);
         };
+        view.Loaded += (_, _) => TryFocus();
         window.Activated += (_, args) =>
         {
+            focus.WindowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+            if (focus.WindowActive) TryFocus();
             if (args.WindowActivationState != WindowActivationState.Deactivated || !state.IsOpen) return;
             // Windows takes the activation from the panel as the press of a click on the icon begins; the selection that ends it must not open the panel again.
             var onIcon = PanelNative.LeftButtonIsDown() && PanelNative.CursorPosition() is var (px, py) && px >= icon.Left && px < icon.Right && py >= icon.Top && py < icon.Bottom;
@@ -147,6 +156,17 @@ internal sealed partial class QuickPanel
     }
 
     private bool listening;
+
+    // The wish is given once, while the keyboard is still where a new window starts (nowhere, or on the first control); a person who moved it first keeps it where it is.
+    private void TryFocus()
+    {
+        if (!state.IsOpen || view is null) return;
+        focus.PageReady = view.IsLoaded && view.XamlRoot is not null;
+        var held = view.Focused;
+        var holder = held is null || ReferenceEquals(held, view.SettingsButton) ? FocusHolder.Default
+            : held is PanelRow || ReferenceEquals(held, view.OpenButton) ? FocusHolder.Page : FocusHolder.Other;
+        focus.Try(holder, () => view.FocusFirst(focusHow));
+    }
 
     private void OnChanged()
     {

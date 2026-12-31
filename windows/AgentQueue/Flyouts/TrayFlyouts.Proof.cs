@@ -88,6 +88,9 @@ internal sealed partial class TrayFlyouts
         seen["announced"] = string.Join(" | ", announced);
 
         // ---- The keyboard
+        // The keyboard is given once the window is active and laid out, which is after Show returns: wait for the wish to end, bounded, and look.
+        await ProofKit.Bounded(Panel.FocusSettled, "the keyboard wish of the panel (" + Panel.FocusWishState + ")");
+        seen["keyboard"] = $"{ProofKit.Describe(view.Focused)}; wish {Panel.FocusWishState}";
         check("the keyboard starts on the first running job", view.Rows.Count > 0 && ReferenceEquals(view.Focused, view.Rows[0]));
         var order = ProofKit.TabOrder(view, view.SettingsButton);
         var expected = new List<string> { "button " + PanelWords.Settings };
@@ -146,6 +149,10 @@ internal sealed partial class TrayFlyouts
         check("while the helpers start the panel shows the menu's startup line without Retry", view.StartupText == "Starting…" && !view.RetryShown);
         tray.SetStartup("The helpers on disk are build 8 but this app is build 7.", retry: true);
         check("after a failed start it shows the failure and Retry", view.StartupText.StartsWith("The helpers on disk", StringComparison.Ordinal) && view.RetryShown);
+        // A setup requirement is in the same line the icon's menu shows (the startup line carries it), so the panel shows it with no code of its own.
+        var requirement = SetupWords.TrayAttention("A program holds the installation.");
+        tray.SetStartup(requirement, retry: false);
+        check("a setup requirement shows in the panel as it shows in the icon's menu", view.StartupText == requirement && TrayMenuItems.For(tray.Startup.Line, tray.Startup.CanRetry)[0].Text == requirement);
         tray.SetStartup("", retry: false);
         check("when the helpers are ready it shows nothing of it", view.StartupText.Length == 0);
 
