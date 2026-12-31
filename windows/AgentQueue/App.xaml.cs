@@ -103,6 +103,7 @@ public partial class App : Application, IDisposable
 #endif
         var login = new LoginItem(registry, Environment.ProcessPath ?? throw new InvalidOperationException("Windows did not say where this app runs from."));
         window = new MainWindow(monitor, options, login);
+        window.QuitRequested = () => Fault.Run(() => QuitAsync(null));
         // Once Go has recorded a phone-access change the page tells the helper supervisor, which starts or stops the service. A recorded run has no helpers: it notes the
         // request, so the launch check can see that it was made.
         window.HelpersPhoneAccess = on => supervisor is { } helpers ? helpers.SetPhoneAccessAsync(on) : Task.CompletedTask;
@@ -114,13 +115,19 @@ public partial class App : Application, IDisposable
         monitor.Changed += OnQueueChanged;
         // A sign-in launch is tray-only (the spec's Start at login row): no window until the icon, a second launch or Settings asks for one.
         if (options.Request.WantsWindow) window.Reveal();
+        // --setup asks for the setup page itself; an ordinary start shows it only if Go finds something to ask.
+        if (options.Request.Setup) window.RequestSetup();
         if (options.StatusFixture is null && options.StartupFixture is null)
         {
             if (options.Request.WantsWindow) window.ShowOverflowHintOnce();
-            // The app owns its helpers through supervise under a lifeline; a fixture run has none to own.
-            supervisor = new HelperSupervisor(AppContext.BaseDirectory, AppBuild.Number, new WindowsSuperviseLauncher(), new ProcessRunner(), prepare: images.Prepare);
+            // The app owns its helpers through supervise under a lifeline; a fixture run has none to own. Before every start of supervise it asks Go
+            // what setup has left to do (ADR 0014, decision 6): on Windows nothing, unless the installation is unsound or the previous version's daemon
+            // is still exiting.
+            var setup = new SetupCheck(new ProcessRunner(), Path.Combine(AppContext.BaseDirectory, "agent-heavy.exe"));
+            supervisor = new HelperSupervisor(AppContext.BaseDirectory, AppBuild.Number, new WindowsSuperviseLauncher(), new ProcessRunner(), prepare: images.Prepare,
+                setup: options.SkipSetupCheck ? null : setup.AskAsync);
             supervisor.Changed += () => queue.TryEnqueue(OnSupervisorChanged);
-            Fault.Run(() => supervisor.StartAsync());
+            Fault.Run(() => supervisor.StartAsync()); // off the UI thread inside: the restore, the build probe and the setup question start processes and read files
         }
         // With helpers to supervise, the first read waits for supervise to report Ready or Failed: before that no daemon
         // answers, and the read would only show a "Cannot load the queue" error under the Starting bar.
@@ -128,6 +135,8 @@ public partial class App : Application, IDisposable
 #if TEST_HOOKS
         // A recorded startup state for the screenshots: the same bar and menu line the real states show, with no helpers.
         if (options.StartupFixture is { } recorded) ShowRecordedStartup(recorded);
+        // A recorded answer of `setup next` for the screenshots and the proof: the real parser and the real page, with no helpers.
+        if (options.SetupFixture is { } recordedSetup) ShowRecordedSetup(recordedSetup);
 #endif
 #if TEST_HOOKS
         if (options.SmokeReport is not null) StartSmokeReport(queue);
@@ -169,7 +178,7 @@ public partial class App : Application, IDisposable
 
     private int quitting;
 
-    // What a later launch asked for. The setup window is its own parity row, so --setup shows the main window for now.
+    // What a later launch asked for. --setup shows the setup page, and asks again, as the Mac's setup window does when it is opened.
     private Task<LaunchReply> Serve(DispatcherQueue queue, LaunchRequest request)
     {
         if (!request.WantsWindow) return Task.FromResult(LaunchReply.Served);
@@ -180,7 +189,12 @@ public partial class App : Application, IDisposable
             {
                 // Checked here, on the thread that shows the window: a request dispatched just before Quit must not bring it back.
                 if (Volatile.Read(ref quitting) == 1) { done.SetResult(LaunchReply.Quitting); return; }
-                if (request.Page is { } page) window!.ShowPage(page);
+                if (request.Setup)
+                {
+                    window!.RequestSetup();
+                    if (supervisor is { } helpers) Fault.Run(helpers.CheckAgainAsync);
+                }
+                else if (request.Page is { } page) window!.ShowPage(page);
                 else window!.Reveal();
                 done.SetResult(LaunchReply.Served);
             }
@@ -223,6 +237,7 @@ public partial class App : Application, IDisposable
         var failed = helpers.Startup == Startup.Failed;
         tray.SetStartup(helpers.Startup is Startup.Starting or Startup.Failed ? helpers.Message : "", failed);
         window?.ShowStartup(helpers.Startup, helpers.Message, helpers.RetryAsync);
+        window?.ShowSetup(helpers.Setup, helpers.CheckAgainAsync, helpers.SuperviseProcessId != 0);
         if (helpers.Startup is Startup.Ready or Startup.Failed) StartMonitor();
         OnQueueChanged();
     }

@@ -58,7 +58,8 @@ function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [int]$S
   return $process.ExitCode
 }
 
-# The installation check Go makes (`agent-heavy install --preflight`) on the real installed files must find nothing wrong.
+# The installation check Go makes (`agent-heavy install --preflight`) on the real installed files must find nothing wrong, and `setup next`, which the app asks before
+# it starts anything, must say there is nothing to do: a first launch after the installer has no setup step to show.
 function Assert-PreflightClean([string]$Directory) {
   $raw = & (Join-Path $Directory 'agent-heavy.exe') install --app-dir $Directory --preflight --json
   Assert-That ($LASTEXITCODE -eq 0) "The installation check exited with $LASTEXITCODE."
@@ -68,6 +69,8 @@ function Assert-PreflightClean([string]$Directory) {
     foreach ($path in @((Split-Path $Directory), $Directory, (Join-Path $Directory 'agent-heavy.exe'))) { Write-Host "--- $path owner: $((Get-Acl $path).Owner)"; icacls $path }
     throw "The installation check reported: $raw"
   }
+  $next = (& (Join-Path $Directory 'agent-heavy.exe') setup next --json | Out-String).Trim()
+  Assert-That ($LASTEXITCODE -eq 0 -and $next -eq '{"schemaVersion":1,"action":"none"}') "setup next answered '$next' (exit $LASTEXITCODE) for the installed files."
 }
 
 function Show-Log([string]$Log) { if (Test-Path $Log) { Write-Host "--- $Log"; Get-Content $Log | Select-Object -Last 40 | ForEach-Object { Write-Host $_ } } }
