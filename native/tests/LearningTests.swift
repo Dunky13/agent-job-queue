@@ -180,12 +180,15 @@ private struct SharedCopy: Decodable {
         }
     }
     struct Estimate: Decodable { let confidence: String; let familySamples: Int?; let text: String }
+    /// A parameter as Go publishes it, with the words the page shows for it.
+    struct Finding: Decodable { let significance: LearningSignificance; let word: String; let text: String }
     struct TopApp: Decodable { let name: String; let memoryBytes: Int64; let text: String }
     let cpuLoads: [[Example]]
     let moreWaiting: [[Example]]
     let topApp: [TopApp]
     let queue: [String]
     let estimates: [Estimate]
+    let learningFindings: [Finding]
     let durations: [[Example]]
     let cores: [[Example]]
     let learning: [String]
@@ -251,6 +254,10 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
         let prediction = ResourcePrediction(memoryBytes: 1, cpuCores: 1, durationSeconds: nil, samples: 0,
             confidence: example.confidence, source: "family", familySamples: example.familySamples)
         try check(learningEstimateBasis(prediction) == example.text, "Shared estimate line: \(learningEstimateBasis(prediction))")
+    }
+    for example in copy.learningFindings {
+        try check(learningFindingWord(example.significance) == example.word, "Shared parameter word: \(learningFindingWord(example.significance))")
+        try check(learningFinding(example.significance) == example.text, "Shared parameter sentence: \(learningFinding(example.significance))")
     }
     // Most labels sit inline in views, so the check is that each still appears as a literal in its area.
     let native = tests.deletingLastPathComponent()

@@ -14,8 +14,9 @@ const TOKENS: &str = include_str!("../data/tokens.css");
 /// platform's palette and high contrast apply. Tone colors come from the token classes.
 const CHROME: &str = "
 .aq-tag { padding: 1px 7px; border-radius: 999px; background-color: alpha(currentColor, 0.1); }
+.aq-tag-significant { font-weight: 700; }
 .aq-tag-accent { background-color: alpha(@accent_bg_color, 0.3); color: @window_fg_color; }
-.aq-job-row.aq-selected { background-color: alpha(@accent_bg_color, 0.15); }
+.aq-job-row.aq-selected, .aq-group-row.aq-selected { background-color: alpha(@accent_bg_color, 0.15); }
 .aq-meter progressbar > trough, .aq-bar progressbar > trough { min-height: 10px; min-width: 40px; }
 .aq-meter progressbar > trough > progress, .aq-bar progressbar > trough > progress { min-height: 10px; background-image: none; }
 .aq-meter progressbar.aq-meter-all > trough { background-color: alpha(@window_fg_color, 0.12); }

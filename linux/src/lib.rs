@@ -16,6 +16,8 @@ pub mod general;
 pub mod harness;
 pub mod icons;
 pub mod instance;
+pub mod learning;
+pub mod learning_page;
 pub mod model;
 pub mod notify;
 pub mod pages;
