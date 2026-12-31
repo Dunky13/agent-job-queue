@@ -14,7 +14,11 @@ use crate::words;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
+
+mod changes;
+pub use changes::ChangeControls;
 
 /// What a read that ended in a panic says.
 const READER_STOPPED: &str = "The reader stopped unexpectedly.";
@@ -51,6 +55,11 @@ struct State {
     /// The failed reads, so each is announced once.
     events: u64,
     recent_runs_open: bool,
+    /// What a merge will take, a change on its way, what the last one said, and the group a workload was split out of.
+    merge: crate::learning_change::Selection,
+    mutating: bool,
+    ok: Option<String>,
+    ungrouped_from: Option<(String, String)>,
 }
 
 pub struct LearningPage {
@@ -63,6 +72,10 @@ pub struct LearningPage {
     error: Notice,
     list: gtk::ListBox,
     rows: RefCell<Vec<(String, gtk::ListBoxRow)>>,
+    /// What each row was last drawn from, so a row is drawn again only when its group changed, and each row's add button.
+    shown: RefCell<HashMap<String, Profile>>,
+    toggles: RefCell<Vec<(String, gtk::ToggleButton)>>,
+    changes: changes::Changes,
     empty: adw::StatusPage,
     spinner: gtk::Spinner,
     previous: gtk::Button,
@@ -245,6 +258,7 @@ impl LearningPage {
         filters.append(&first);
         filters.append(&second);
 
+        let changes = changes::Changes::new();
         let error = Notice::new(Tone::Critical, None);
         error.root.set_margin_start(12);
         error.root.set_margin_end(12);
@@ -288,6 +302,7 @@ impl LearningPage {
         rows_box.set_margin_bottom(12);
         rows_box.append(&list);
         rows_box.append(&empty);
+        rows_box.append(&changes.hint);
         let scroll = gtk::ScrolledWindow::builder()
             .child(
                 &adw::Clamp::builder()
@@ -311,7 +326,9 @@ impl LearningPage {
                 .child(&filters)
                 .build(),
         );
+        page.append(&changes.bar);
         page.append(&error.root);
+        page.append(&changes.ok.root);
         page.append(&scroll);
         page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         page.append(
@@ -391,6 +408,9 @@ impl LearningPage {
         workloads.append(&members);
         for widget in [
             top.upcast_ref::<gtk::Widget>(),
+            changes.back.upcast_ref(),
+            changes.group_error.root.upcast_ref(),
+            changes.group_ok.root.upcast_ref(),
             facts.upcast_ref(),
             tags.upcast_ref(),
             controller.upcast_ref(),
@@ -398,8 +418,10 @@ impl LearningPage {
             section(copy::RUNS, runs.upcast_ref()).upcast_ref(),
             section(copy::PARAMETERS, parameters.upcast_ref()).upcast_ref(),
             section(copy::WORKLOADS, workloads.upcast_ref()).upcast_ref(),
+            changes.corrections.upcast_ref(),
             variants.upcast_ref(),
             recent.upcast_ref(),
+            changes.footer.upcast_ref(),
         ] {
             body.append(widget);
         }
@@ -438,6 +460,9 @@ impl LearningPage {
             error,
             list,
             rows: RefCell::default(),
+            shown: RefCell::default(),
+            toggles: RefCell::default(),
+            changes,
             empty,
             spinner,
             previous,
@@ -475,10 +500,13 @@ impl LearningPage {
         me.connect();
         me.render_detail();
         me.render_list();
+        me.render_changes();
         me
     }
 
     fn connect(self: &Rc<Self>) {
+        self.connect_changes();
+        self.install_actions();
         let weak = Rc::downgrade(self);
         let with = move |f: fn(&Rc<LearningPage>)| {
             let weak = weak.clone();
@@ -600,7 +628,11 @@ impl LearningPage {
     #[doc(hidden)]
     pub fn in_flight(&self) -> bool {
         let state = self.state.borrow();
-        state.loading || state.detail_loading || state.members_loading || state.queued.is_some()
+        state.loading
+            || state.detail_loading
+            || state.members_loading
+            || state.mutating
+            || state.queued.is_some()
     }
 
     fn collapsed(&self) -> bool {
@@ -675,7 +707,7 @@ impl LearningPage {
         };
         {
             let mut state = self.state.borrow_mut();
-            if state.loading {
+            if state.loading || state.mutating {
                 state.queued = Some(request);
                 return;
             }
@@ -824,10 +856,17 @@ impl LearningPage {
                 && rows.iter().zip(&profiles).all(|((id, _), p)| *id == p.id)
         };
         if same {
-            for ((_, row), profile) in self.rows.borrow().iter().zip(&profiles) {
-                Self::fill_row(row, profile);
+            let rows = self.rows.borrow().clone();
+            for ((_, row), profile) in rows.iter().zip(&profiles) {
+                if self.shown.borrow().get(&profile.id) != Some(profile) {
+                    self.fill_row(row, profile);
+                    self.shown
+                        .borrow_mut()
+                        .insert(profile.id.clone(), profile.clone());
+                }
             }
         } else {
+            self.shown.borrow_mut().clear();
             self.list.remove_all();
             let mut rows = Vec::new();
             for profile in &profiles {
@@ -836,8 +875,12 @@ impl LearningPage {
                     .tooltip_text(copy::SHOW_GROUP)
                     .css_classes(["aq-group-row"])
                     .build();
-                Self::fill_row(&row, profile);
+                self.fill_row(&row, profile);
+                self.shown
+                    .borrow_mut()
+                    .insert(profile.id.clone(), profile.clone());
                 row.set_widget_name(&profile.id);
+                self.row_menu(&row);
                 self.list.append(&row);
                 rows.push((profile.id.clone(), row));
             }
@@ -859,7 +902,7 @@ impl LearningPage {
         }
     }
 
-    fn fill_row(row: &gtk::ListBoxRow, profile: &Profile) {
+    fn fill_row(self: &Rc<Self>, row: &gtk::ListBoxRow, profile: &Profile) {
         let name = gtk::Label::builder()
             .label(&profile.label)
             .xalign(0.0)
@@ -884,14 +927,21 @@ impl LearningPage {
         let line = caption();
         line.set_label(&learning::group_line(profile, words::Style::platform()));
         let column = vertical(4);
-        column.set_margin_top(10);
-        column.set_margin_bottom(10);
-        column.set_margin_start(12);
-        column.set_margin_end(12);
+        column.set_hexpand(true);
         column.append(&top);
         column.append(&tags);
         column.append(&line);
-        row.set_child(Some(&column));
+        // The add button trails the row: the Mac's way into a merge, which a click on the row does not take.
+        let content = gtk::Box::builder()
+            .spacing(8)
+            .margin_top(10)
+            .margin_bottom(10)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        content.append(&column);
+        content.append(&self.group_toggle(profile));
+        row.set_child(Some(&content));
         let mut spoken = vec![profile.label.clone(), profile.confidence_text.clone()];
         spoken.extend(profile.tags());
         spoken.extend(
@@ -923,7 +973,7 @@ impl LearningPage {
         self.select(id, true);
     }
 
-    fn render_status(&self) {
+    fn render_status(self: &Rc<Self>) {
         let state = self.state.borrow();
         let empty = state.catalog.as_ref().is_none_or(|c| c.profiles.is_empty());
         let filtered = !state.submitted.is_empty() || !state.filter.is_empty();
@@ -967,10 +1017,9 @@ impl LearningPage {
         if had_focus && !self.next.is_sensitive() {
             self.previous.grab_focus();
         }
-        let event = state.events;
-        let error = state.error.clone();
         drop(state);
-        self.error.report(error.as_deref(), None, event);
+        // The error shows where the person is looking: beside the list, or in a group that covers it.
+        self.render_changes();
     }
 
     fn announce_list(&self) {
@@ -1009,8 +1058,11 @@ impl LearningPage {
             state.detail = None;
             state.detail_loading = true;
             state.member_error = None;
+            state.ok = None;
+            state.ungrouped_from = None;
             state.select_generation
         };
+        self.clear_draft();
         self.member_search.set_text("");
         self.wants_focus.set(focus);
         self.widget.set_show_sidebar(true);
@@ -1034,6 +1086,7 @@ impl LearningPage {
         generation: u64,
         result: Result<Result<Detail, ClientError>, Box<dyn std::any::Any + Send>>,
     ) {
+        let mut fresh = false;
         {
             let mut state = self.state.borrow_mut();
             if state.select_generation != generation {
@@ -1044,6 +1097,7 @@ impl LearningPage {
                 Ok(Ok(detail)) => {
                     state.error = None;
                     state.detail = Some(detail);
+                    fresh = true;
                 }
                 Ok(Err(error)) => {
                     state.error = Some(copy::GROUP_FAILED.replace("{}", &error.to_string()));
@@ -1054,6 +1108,9 @@ impl LearningPage {
                     state.events += 1;
                 }
             }
+        }
+        if fresh && let Some(detail) = self.state.borrow().detail.clone() {
+            self.restore_draft(&detail);
         }
         self.render_status();
         self.render_detail();
@@ -1110,13 +1167,22 @@ impl LearningPage {
             state.detail = None;
             state.detail_loading = false;
             state.members_loading = false;
+            state.ok = None;
+            state.ungrouped_from = None;
         }
+        self.clear_draft();
         self.widget.set_show_sidebar(false);
         self.render_list();
         self.render_detail();
     }
 
     fn render_detail(self: &Rc<Self>) {
+        let focus = self.focus_name();
+        self.draw_detail();
+        self.restore_focus(focus.as_deref());
+    }
+
+    fn draw_detail(self: &Rc<Self>) {
         let state = self.state.borrow();
         let Some(id) = state.selected.clone() else {
             self.title.set_label("");
@@ -1263,7 +1329,7 @@ impl LearningPage {
         }
     }
 
-    fn fill_parameters(&self, detail: &Detail) {
+    fn fill_parameters(self: &Rc<Self>, detail: &Detail) {
         clear(&self.parameters);
         let help = label(&["caption", secondary().as_str()]);
         help.set_label(copy::PARAMETERS_HELP);
@@ -1283,6 +1349,7 @@ impl LearningPage {
             let sentence = label(&["caption", secondary().as_str()]);
             sentence.set_label(&learning::finding(finding));
             let cell = vertical(4);
+            cell.set_hexpand(true);
             cell.append(&top);
             cell.append(&sentence);
             // One thing to a screen reader: the parameter, its state and what it does.
@@ -1296,11 +1363,20 @@ impl LearningPage {
                     learning::finding(finding)
                 ),
             );
-            self.parameters.append(&cell);
+            let line = gtk::Box::builder().spacing(8).build();
+            line.append(&cell);
+            line.append(&self.pin_buttons(finding));
+            self.parameters.append(&line);
         }
     }
 
-    fn fill_members(&self, detail: &Detail, error: Option<&str>, loading: bool, event: u64) {
+    fn fill_members(
+        self: &Rc<Self>,
+        detail: &Detail,
+        error: Option<&str>,
+        loading: bool,
+        event: u64,
+    ) {
         let page = &detail.member_page;
         self.member_bar
             .set_visible(page.total > page.limit || !page.query.is_empty());
@@ -1313,6 +1389,7 @@ impl LearningPage {
         clear(&self.members);
         for member in &detail.members {
             let cell = vertical(2);
+            cell.set_hexpand(true);
             let name = label(&["callout"]);
             name.set_label(&member.label);
             cell.append(&name);
@@ -1349,7 +1426,12 @@ impl LearningPage {
                     learning::member_line(member)
                 ),
             );
-            self.members.append(&cell);
+            // A workload opens nothing further, so it is not a button: its actions trail it, and its menu says the same.
+            let row = gtk::Box::builder().spacing(4).build();
+            row.append(&cell);
+            row.append(&self.member_actions(detail, member));
+            self.member_row_menu(&row, &member.family);
+            self.members.append(&row);
         }
         if detail.members.is_empty() {
             let none = label(&["caption", secondary().as_str()]);

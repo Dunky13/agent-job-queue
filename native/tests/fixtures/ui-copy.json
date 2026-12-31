@@ -45,7 +45,21 @@
     "loadFailed": "Could not load learned workloads. {}",
     "groupFailed": "Could not load this workload. {}",
     "membersChanged": "This group changed. Reload it to review the latest members; your draft is preserved.",
-    "membersWrongPage": "The backend did not return the requested member page. Update the app and reload the group."
+    "membersWrongPage": "The backend did not return the requested member page. Update the app and reload the group.",
+    "mergeTitle": "Merge {}?",
+    "mergeEffect": "Everything else selected moves into ‘{}’ with its history, keeping that name and the highest minimums. Future runs share one estimate. Active jobs continue.",
+    "splitBody": "Move ‘{}’ to its own group with all of its variants and runs. It stays out of automatic grouping, and active jobs continue.",
+    "resetBody": "Remove this group's measured runs and return it to cautious first-run estimates. Its name, grouping and minimums stay, and active jobs continue.",
+    "toMerge": "To merge: ",
+    "itemKinds": ["Group", "Workload"],
+    "back": "Back to {}",
+    "pins": ["Pin", "Ignore", "Unpin", "Stop Ignoring"],
+    "pinHelps": ["Always estimate jobs with this parameter separately", "Never estimate jobs with this parameter separately", "Let the measured runs decide again"],
+    "menu": ["Show Group", "Add to Merge Selection", "Remove from Merge Selection", "Merge Selection into This Group…", "Split into Its Own Group…"],
+    "fields": ["Group name", "Automatic", "RAM unit", "GiB", "MiB"],
+    "confirmFailed": "Could not confirm the correction. {} Reload to check whether it was applied before retrying. Your edits are preserved.",
+    "refreshFailed": "The correction was saved, but the list could not refresh. {}",
+    "otherWorkload": "Controller returned a different workload. Reload before trying again."
   },
   "learning": [
     "Search groups, workloads and projects", "Significant", "Any project", "Any tool", "Any confidence",

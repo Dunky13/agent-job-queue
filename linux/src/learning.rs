@@ -123,6 +123,65 @@ pub mod copy {
     pub const RELOAD: &str = "Reload Group";
     pub const RELOAD_HELP: &str = "Discard unsaved edits and read the group again";
 
+    pub const CLEAR: &str = "Clear";
+    pub const MERGE_BUTTON: &str = "Merge…";
+    pub const MERGE: &str = "Merge";
+    pub const KEEP: &str = "Keep";
+    pub const ADD_TO_MERGE: &str = "Add to merge selection";
+    pub const REMOVE_FROM_MERGE: &str = "Remove from merge selection";
+    pub const KEPT: &str = " (kept)";
+    pub const MOVES_WITH_GROUP: &str = " (moves with its group)";
+    pub const SPLIT_OUT: &str = "Split into its own group";
+    pub const SPLIT_TITLE: &str = "Split this workload out?";
+    pub const SPLIT: &str = "Split";
+    pub const CORRECTIONS: &str = "Corrections";
+    pub const NAME: &str = "Name";
+    pub const MINIMUM_RAM: &str = "Minimum RAM";
+    pub const MINIMUM_CPU: &str = "Minimum CPU";
+    pub const MINIMUMS_NOTE: &str =
+        "Minimums only raise the learned reservation. Leave a field blank for automatic.";
+    pub const SAVE: &str = "Save Corrections";
+    pub const RESET_BUTTON: &str = "Reset Measurements…";
+    pub const RESET_TITLE: &str = "Reset measured runs?";
+    pub const RESET: &str = "Reset";
+
+    // The changes: confirmations, the selection and what a failed change says. The Mac's words, but for the ones marked Linux.
+    pub const MERGE_TITLE: &str = "Merge {}?";
+    pub const MERGE_EFFECT: &str = "Everything else selected moves into ‘{}’ with its history, keeping that name and the highest minimums. Future runs share one estimate. Active jobs continue.";
+    /// Linux: the Mac's sentence names Command-click, which has no meaning here.
+    pub const MERGE_NEEDS_TARGET: &str =
+        "Add the group to keep to the selection first: use its add button.";
+    pub const SPLIT_BODY: &str = "Move ‘{}’ to its own group with all of its variants and runs. It stays out of automatic grouping, and active jobs continue.";
+    pub const RESET_BODY: &str = "Remove this group's measured runs and return it to cautious first-run estimates. Its name, grouping and minimums stay, and active jobs continue.";
+    pub const TO_MERGE: &str = "To merge: ";
+    pub const GROUP: &str = "Group";
+    pub const WORKLOAD: &str = "Workload";
+    pub const BACK: &str = "Back to {}";
+    pub const CANCEL: &str = "Cancel";
+    pub const PIN: &str = "Pin";
+    pub const IGNORE: &str = "Ignore";
+    pub const UNPIN: &str = "Unpin";
+    pub const STOP_IGNORING: &str = "Stop Ignoring";
+    pub const PIN_HELP: &str = "Always estimate jobs with this parameter separately";
+    pub const IGNORE_HELP: &str = "Never estimate jobs with this parameter separately";
+    pub const UNPIN_HELP: &str = "Let the measured runs decide again";
+    pub const SHOW_GROUP_ITEM: &str = "Show Group";
+    pub const ADD_ITEM: &str = "Add to Merge Selection";
+    pub const REMOVE_ITEM: &str = "Remove from Merge Selection";
+    pub const MERGE_INTO_ITEM: &str = "Merge Selection into This Group…";
+    pub const SPLIT_ITEM: &str = "Split into Its Own Group…";
+    pub const GROUP_NAME: &str = "Group name";
+    pub const AUTOMATIC_FIELD: &str = "Automatic";
+    pub const RAM_UNIT: &str = "RAM unit";
+    pub const CONFIRM_FAILED: &str = "Could not confirm the correction. {} Reload to check whether it was applied before retrying. Your edits are preserved.";
+    pub const REFRESH_FAILED: &str = "The correction was saved, but the list could not refresh. {}";
+    pub const OTHER_WORKLOAD: &str =
+        "Controller returned a different workload. Reload before trying again.";
+    /// Linux: what a recording says to a change, and the line under the list that says how a merge starts (the Mac's names
+    /// Command-click and dragging).
+    pub const RECORDED: &str = "A recorded status cannot change what is learned.";
+    pub const MERGE_HINT: &str = "Add groups to the selection to merge them.";
+
     /// What a failed read says before Go's own words.
     pub const LOAD_FAILED: &str = "Could not load learned workloads. {}";
     pub const GROUP_FAILED: &str = "Could not load this workload. {}";
@@ -133,7 +192,7 @@ pub mod copy {
 
     /// Every word of the shared `learning` list that this page shows, for the words test: the list is the Mac's labels, and each
     /// one is here or in `CHANGES`.
-    pub const SHARED: [&str; 38] = [
+    pub const SHARED: [&str; 58] = [
         SEARCH,
         SIGNIFICANT,
         ANY_PROJECT,
@@ -172,6 +231,26 @@ pub mod copy {
         NO_RUNS,
         RELOAD,
         "cores",
+        CLEAR,
+        MERGE_BUTTON,
+        MERGE,
+        KEEP,
+        ADD_TO_MERGE,
+        REMOVE_FROM_MERGE,
+        KEPT,
+        MOVES_WITH_GROUP,
+        SPLIT_OUT,
+        SPLIT_TITLE,
+        SPLIT,
+        CORRECTIONS,
+        NAME,
+        MINIMUM_RAM,
+        MINIMUM_CPU,
+        MINIMUMS_NOTE,
+        SAVE,
+        RESET_BUTTON,
+        RESET_TITLE,
+        RESET,
     ];
 }
 
@@ -606,6 +685,21 @@ impl Backend {
                 }
             }
             Self::Recorded { detail, .. } => parse_detail(detail),
+        }
+    }
+}
+
+impl Backend {
+    /// Sends one change with the revision it was made on, and reads Go's answer: the group after the change. A change made
+    /// elsewhere since is refused by Go in its own words, never overwritten.
+    pub fn change(&self, change: &crate::learning_change::Change) -> Result<Detail, ClientError> {
+        match self {
+            Self::Live(client) => parse_detail(&client.run(&Command::profiles_change(
+                change.operation,
+                &change.id,
+                change.payload.clone(),
+            ))?),
+            Self::Recorded { .. } => Err(ClientError::Unavailable(copy::RECORDED.into())),
         }
     }
 }

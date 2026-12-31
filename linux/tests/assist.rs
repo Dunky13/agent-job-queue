@@ -410,6 +410,19 @@ fn scripts() -> &'static Scripts {
             libc::atexit(remove_scripts);
         }
         let d = dir.to_string_lossy().into_owned();
+        // What Go answers a learning change with: the group after it, as Learning reads it, at the revision named.
+        for revision in [8, 12] {
+            let mut detail: Value = serde_json::from_slice(
+                &std::fs::read(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../native/tests/fixtures/learning-detail.json"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            detail["revision"] = json!(revision);
+            std::fs::write(dir.join(format!("detail-{revision}")), detail.to_string()).unwrap();
+        }
         let all: &[(&str, String)] = &[
             // The harness: echoes its prompt, shows where it runs, what it was given, and how it was started.
             ("echo", "cat".into()),
@@ -460,12 +473,16 @@ fn scripts() -> &'static Scripts {
             (
                 "go-profiles",
                 format!(
-                    "echo \"$*\" > '{d}/profiles-argv'\ncat > '{d}/profiles-stdin'\necho '{{\"revision\":8,\"profile\":{{}}}}'"
+                    "echo \"$*\" > '{d}/profiles-argv'\ncat > '{d}/profiles-stdin'\ncat '{d}/detail-8'"
                 ),
             ),
             (
                 "go-profiles-jump",
-                "cat >/dev/null\necho '{\"revision\":12}'".into(),
+                format!("cat >/dev/null\ncat '{d}/detail-12'"),
+            ),
+            (
+                "go-profiles-revision-only",
+                "cat >/dev/null\necho '{\"revision\":8}'".into(),
             ),
             (
                 "go-stale",
@@ -816,6 +833,21 @@ fn a_learning_change_sends_the_json_on_stdin_and_follows_the_revision_only_by_on
     // Learning changed elsewhere meanwhile (the revision jumped): later suggestions keep the old revision and refuse as stale.
     let jumped = go("go-profiles-jump").apply(&merge, 7);
     assert_eq!((jumped.outcome, jumped.revision), (Ok(()), 7));
+}
+
+#[test]
+fn an_answer_that_is_not_the_group_is_not_taken_for_success() {
+    let (p, a) = (prepared(), answer());
+    let merge = p.commands(suggestion(&a, "merge"), 7).unwrap();
+    // Go's answer is the group after the change, read strictly: only a revision is not that. The change may have been
+    // applied, so the sentence says to check before retrying, and the revision stays the one the change was sent with.
+    let applied = go("go-profiles-revision-only").apply(&merge, 7);
+    assert_eq!(applied.revision, 7);
+    let sentence = applied.outcome.expect_err("not understood");
+    assert!(
+        sentence.starts_with(assist::copy::UNCONFIRMED),
+        "{sentence}"
+    );
 }
 
 #[test]

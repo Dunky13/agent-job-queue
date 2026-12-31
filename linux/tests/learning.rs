@@ -6,6 +6,7 @@ use agent_queue::client::Command;
 use agent_queue::learning::{
     self, Backend, Filter, Metric, Pin, copy, parse_catalog, parse_detail,
 };
+use agent_queue::learning_change::{self as change, Draft, Item, Selection, Unit};
 use agent_queue::model::{Confidence, PredictionSource, Tone};
 use agent_queue::words::{self, Style};
 use serde_json::{Value, json};
@@ -374,34 +375,10 @@ fn the_learning_labels_are_the_shared_copy_in_this_platforms_words() {
         .map(|v| v.as_str().unwrap().to_string())
         .collect();
     let ours: Vec<String> = copy::SHARED.iter().map(|s| words::platform(s)).collect();
-    // The labels of the changes (merge, split, reset, corrections) come with the page that makes them.
-    let changes = [
-        "Clear",
-        "Merge…",
-        "Merge",
-        "Keep",
-        "Add to merge selection",
-        "Remove from merge selection",
-        " (kept)",
-        " (moves with its group)",
-        "Split into its own group",
-        "Split this workload out?",
-        "Split",
-        "Corrections",
-        "Name",
-        "Minimum RAM",
-        "Minimum CPU",
-        "Minimums only raise the learned reservation. Leave a field blank for automatic.",
-        "Save Corrections",
-        "Reset Measurements…",
-        "Reset measured runs?",
-        "Reset",
-        "Significant",
-    ];
     for label in &labels {
         let want = words::platform(label);
         assert!(
-            ours.contains(&want) || changes.contains(&label.as_str()),
+            ours.contains(&want),
             "the Mac's label {label:?} is not on the Linux page"
         );
     }
@@ -446,6 +423,50 @@ fn the_page_words_are_the_shared_page_copy() {
     assert_eq!(copy::GROUP_FAILED, text("groupFailed"));
     assert_eq!(copy::MEMBERS_CHANGED, text("membersChanged"));
     assert_eq!(copy::MEMBERS_WRONG_PAGE, text("membersWrongPage"));
+    assert_eq!(copy::MERGE_TITLE, text("mergeTitle"));
+    assert_eq!(copy::MERGE_EFFECT, text("mergeEffect"));
+    assert_eq!(copy::SPLIT_BODY, text("splitBody"));
+    assert_eq!(copy::RESET_BODY, text("resetBody"));
+    assert_eq!(copy::TO_MERGE, text("toMerge"));
+    assert_eq!(copy::BACK, text("back"));
+    assert_eq!(copy::CONFIRM_FAILED, text("confirmFailed"));
+    assert_eq!(copy::REFRESH_FAILED, text("refreshFailed"));
+    assert_eq!(copy::OTHER_WORKLOAD, text("otherWorkload"));
+    let list = |key: &str| -> Vec<String> {
+        page[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(list("itemKinds"), [copy::GROUP, copy::WORKLOAD]);
+    assert_eq!(
+        list("pins"),
+        [copy::PIN, copy::IGNORE, copy::UNPIN, copy::STOP_IGNORING]
+    );
+    assert_eq!(
+        list("pinHelps"),
+        [copy::PIN_HELP, copy::IGNORE_HELP, copy::UNPIN_HELP]
+    );
+    assert_eq!(
+        list("menu"),
+        [
+            copy::SHOW_GROUP_ITEM,
+            copy::ADD_ITEM,
+            copy::REMOVE_ITEM,
+            copy::MERGE_INTO_ITEM,
+            copy::SPLIT_ITEM
+        ]
+    );
+    assert_eq!(
+        list("fields")[..3],
+        [copy::GROUP_NAME, copy::AUTOMATIC_FIELD, copy::RAM_UNIT]
+    );
+    assert_eq!(
+        list("fields")[3..],
+        agent_queue::learning_change::Unit::ALL.map(|unit| unit.name())
+    );
     let titles: Vec<&str> = page["filterTitles"]
         .as_array()
         .unwrap()
@@ -581,4 +602,285 @@ fn a_search_is_checked_against_gos_own_limit() {
     assert!(!learning::search_is_valid("tab\there", rules));
     let long = "x".repeat(usize::try_from(rules.max_search_length).unwrap() + 1);
     assert!(!learning::search_is_valid(&long, rules));
+}
+
+// ---- Changes ---------------------------------------------------------------------------------------------------------
+
+fn detail() -> learning::Detail {
+    parse_detail(&bytes("learning-detail.json")).unwrap()
+}
+
+fn rules() -> learning::Rules {
+    parse_catalog(&bytes("learning-catalog.json"))
+        .unwrap()
+        .rules
+}
+
+fn id(letter: char) -> String {
+    letter.to_string().repeat(64)
+}
+
+fn body(change: &change::Change) -> Value {
+    serde_json::from_slice(&change.payload).unwrap()
+}
+
+#[test]
+fn the_selection_is_bounded_and_comes_from_one_reading() {
+    let rules = rules();
+    let mut selection = Selection::default();
+    let (a, b) = (Item::group(&id('a'), "A", 3), Item::group(&id('b'), "B", 3));
+    selection.toggle(&a, &rules).unwrap();
+    selection.toggle(&b, &rules).unwrap();
+    assert_eq!(selection.summary(), "To merge: 2 groups");
+    // A workload of a selected group moves with it and is not counted; one of another group is.
+    let inside = Item::workload("w1", "W1", &id('a'), 3);
+    let outside = Item::workload("w2", "W2", &id('c'), 3);
+    selection.toggle(&inside, &rules).unwrap();
+    selection.toggle(&outside, &rules).unwrap();
+    assert!(selection.moves_with_its_group(&inside) && !selection.moves_with_its_group(&outside));
+    assert_eq!(selection.summary(), "To merge: 2 groups and 1 workload");
+    // Taking an item out is the same call, and a workload alone says so in the singular.
+    selection.toggle(&a, &rules).unwrap();
+    selection.toggle(&b, &rules).unwrap();
+    assert_eq!(selection.summary(), "To merge: 2 workloads");
+    selection.toggle(&inside, &rules).unwrap();
+    assert_eq!(selection.summary(), "To merge: 1 workload");
+    // Go's own sentences refuse the rest: another reading, and too many.
+    let stale = Item::group(&id('d'), "D", 4);
+    assert_eq!(
+        selection.toggle(&stale, &rules),
+        Err(rules.selection_stale.clone())
+    );
+    let mut small = rules.clone();
+    small.max_selection = 1;
+    assert_eq!(
+        selection.toggle(&Item::group(&id('e'), "E", 3), &small),
+        Err(small.too_many.clone())
+    );
+    assert_eq!(selection.items().len(), 1, "a refused item is not added");
+}
+
+#[test]
+fn a_merge_sends_the_other_groups_and_the_workloads_that_do_not_move_with_one() {
+    let rules = rules();
+    let mut selection = Selection::default();
+    for item in [
+        Item::group(&id('a'), "A", 3),
+        Item::group(&id('b'), "B", 3),
+        Item::workload("w1", "W1", &id('a'), 3),
+        Item::workload("w2", "W2", &id('c'), 3),
+    ] {
+        selection.toggle(&item, &rules).unwrap();
+    }
+    let made = change::combine(&selection, &id('b'), &rules).unwrap();
+    assert_eq!(
+        (made.operation, made.id.as_str()),
+        ("combine", id('b').as_str())
+    );
+    assert_eq!(
+        body(&made),
+        json!({"revision": 3, "profileIds": [id('a')], "families": ["w2"]})
+    );
+    // The answer must be the group kept; a different one is not taken for the change.
+    let mut answer = detail();
+    answer.profile.id = id('b');
+    assert!(made.accepts(&answer));
+    answer.profile.id = id('a');
+    assert!(!made.accepts(&answer));
+    // What Go's sentences say for each way it cannot go ahead.
+    assert_eq!(
+        change::combine(&selection, &id('c'), &rules).unwrap_err(),
+        rules.need_destination
+    );
+    assert_eq!(
+        change::combine(&selection, "not-a-group", &rules).unwrap_err(),
+        rules.need_destination
+    );
+    assert_eq!(
+        change::combine(&selection, &id('B'), &rules).unwrap_err(),
+        rules.need_destination
+    );
+    let mut alone = Selection::default();
+    alone
+        .toggle(&Item::group(&id('a'), "A", 3), &rules)
+        .unwrap();
+    assert_eq!(
+        change::combine(&alone, &id('a'), &rules).unwrap_err(),
+        rules.need_other
+    );
+    assert_eq!(
+        change::combine(&Selection::default(), &id('a'), &rules).unwrap_err(),
+        rules.need_other
+    );
+}
+
+#[test]
+fn a_split_a_pin_and_a_reset_carry_the_revision_they_were_asked_on() {
+    let detail = detail();
+    let family = detail.members[0].family.clone();
+    let split = change::split(&detail, &family).expect("two workloads");
+    assert_eq!(body(&split), json!({"revision": 3, "family": family}));
+    assert!(
+        !split.accepts(&detail),
+        "a split answers with the new group, not the old one"
+    );
+    let mut other = detail.clone();
+    other.profile.id = id('9');
+    assert!(split.accepts(&other));
+    assert!(change::split(&detail, "not-a-member").is_none());
+    let mut single = detail.clone();
+    single.profile.member_count = 1;
+    assert!(
+        change::split(&single, &family).is_none(),
+        "a lone workload has nowhere to go"
+    );
+
+    let reset = change::reset(&detail);
+    assert_eq!(
+        (reset.operation, body(&reset)),
+        ("reset", json!({"revision": 3, "confirm": true}))
+    );
+    assert!(reset.accepts(&detail));
+
+    let found = parse_detail(&bytes("learning-significance.json")).unwrap();
+    let pinned = change::pin(&found, "flag:-race", None).unwrap();
+    assert_eq!(
+        body(&pinned),
+        json!({"revision": 4, "feature": "flag:-race", "pin": null})
+    );
+    assert_eq!(
+        body(&change::pin(&found, "scope:all", Some(Pin::Significant)).unwrap())["pin"],
+        "significant"
+    );
+    assert_eq!(
+        body(&change::pin(&found, "scope:all", Some(Pin::Ignored)).unwrap())["pin"],
+        "ignored"
+    );
+    assert!(change::pin(&found, "flag:-unlisted", None).is_none());
+}
+
+fn draft<'a>(label: &'a str, memory: &'a str, cpu: &'a str, unit: Unit) -> Draft<'a> {
+    Draft {
+        label,
+        memory,
+        cpu,
+        unit,
+    }
+}
+
+#[test]
+fn the_corrections_are_what_go_takes_or_go_s_own_sentence() {
+    let detail = detail();
+    let rules = detail.rules.clone();
+    // The fields start from the group: 4 GiB and 3.5 cores are shown as such.
+    let (label, memory, cpu) = change::draft_of(&detail, Unit::Gib);
+    assert_eq!(
+        (label.as_str(), memory.as_str(), cpu.as_str()),
+        ("Edited tests", "4", "3.5")
+    );
+    assert_eq!(change::draft_of(&detail, Unit::Mib).1, "4096");
+    // Untouched, the floors go back exactly as they were; a blank field is an explicit null (automatic).
+    let same = change::edit(&detail, &draft(&label, &memory, &cpu, Unit::Gib)).unwrap();
+    assert_eq!(
+        body(&same),
+        json!({"revision": 3, "label": "Edited tests", "memoryFloorBytes": 4_294_967_296_i64, "cpuFloorCores": 3.5})
+    );
+    assert!(!change::is_unsaved(
+        &detail,
+        &draft(&label, &memory, &cpu, Unit::Gib)
+    ));
+    let blank = change::edit(&detail, &draft("  Renamed ", " ", "", Unit::Gib)).unwrap();
+    assert_eq!(
+        body(&blank),
+        json!({"revision": 3, "label": "Renamed", "memoryFloorBytes": null, "cpuFloorCores": null})
+    );
+    assert!(
+        blank
+            .payload
+            .windows(21)
+            .any(|w| w == b"\"memoryFloorBytes\":nu"),
+        "an explicit null, not an omission"
+    );
+    // A number typed in a field is rounded to a byte, a comma is a point, and MiB is a unit of its own.
+    let typed = change::edit(&detail, &draft("Edited tests", "1,5", "2", Unit::Gib)).unwrap();
+    assert_eq!(body(&typed)["memoryFloorBytes"], 1_610_612_736_i64);
+    assert_eq!(body(&typed)["cpuFloorCores"], 2.0);
+    let mib = change::edit(&detail, &draft("Edited tests", "512", "3.5", Unit::Mib)).unwrap();
+    assert_eq!(body(&mib)["memoryFloorBytes"], 536_870_912_i64);
+    assert_eq!(
+        body(&mib)["cpuFloorCores"],
+        3.5,
+        "an unchanged number is the stored one"
+    );
+    assert!(change::is_unsaved(
+        &detail,
+        &draft("Edited tests", "512", "3.5", Unit::Gib)
+    ));
+    // Go's sentences, each for its own mistake; nothing is sent.
+    let long = "x".repeat(usize::try_from(rules.max_label_length).unwrap() + 1);
+    for (draft, want) in [
+        (draft("", "4", "3.5", Unit::Gib), &rules.label_invalid),
+        (draft(&long, "4", "3.5", Unit::Gib), &rules.label_invalid),
+        (draft("a\tb", "4", "3.5", Unit::Gib), &rules.label_invalid),
+        (
+            draft("A", "four", "3.5", Unit::Gib),
+            &rules.memory_number_invalid,
+        ),
+        (
+            draft("A", "-1", "3.5", Unit::Gib),
+            &rules.memory_number_invalid,
+        ),
+        (
+            draft("A", "0", "3.5", Unit::Gib),
+            &rules.memory_number_invalid,
+        ),
+        (
+            draft("A", "inf", "3.5", Unit::Gib),
+            &rules.memory_number_invalid,
+        ),
+        (
+            draft("A", "4", "many", Unit::Gib),
+            &rules.cpu_number_invalid,
+        ),
+        (
+            draft("A", "99999999", "1", Unit::Gib),
+            &rules.memory_invalid,
+        ),
+        (draft("A", "4", "100000", Unit::Gib), &rules.cpu_invalid),
+    ] {
+        assert_eq!(
+            change::edit(&detail, &draft).unwrap_err(),
+            *want,
+            "{draft:?}"
+        );
+        assert!(
+            change::is_unsaved(&detail, &draft),
+            "a field Go would refuse is an edit: {draft:?}"
+        );
+    }
+    // A number is shown without grouping and with at most twelve decimals.
+    for (value, want) in [
+        (4.0, "4"),
+        (0.5, "0.5"),
+        (3.5, "3.5"),
+        (1234567.0, "1234567"),
+        (1e-10, "1e-10"),
+        (0.1 + 0.2, "0.3"),
+    ] {
+        assert_eq!(change::number_text(value), want);
+    }
+}
+
+#[test]
+fn a_recording_changes_nothing_and_says_so() {
+    let backend = Backend::Recorded {
+        catalog: bytes("learning-catalog.json"),
+        detail: bytes("learning-detail.json"),
+    };
+    let reset = change::reset(&detail());
+    let why = backend
+        .change(&reset)
+        .expect_err("a recording cannot change learning")
+        .to_string();
+    assert_eq!(why, copy::RECORDED);
 }

@@ -39,6 +39,8 @@ pub mod copy {
     pub const INVALID: &str = "The answer is not valid suggestions, so nothing can be applied.";
     pub const RECORDED: &str = "A recorded status cannot change the queue.";
     pub const STOPPED: &str = "Ask agent stopped unexpectedly.";
+    /// Linux only: a change Go answered in words this app does not understand may still have been applied.
+    pub const UNCONFIRMED: &str = "Could not confirm the change. Reload Learning to check whether it was applied before retrying.";
 
     /// Linux only. The Mac's sheet has no picture-in-words for the raw answer or the list of reasons, and a sheet needs a name.
     pub const RAW: &str = "The start of the answer";
@@ -277,14 +279,6 @@ struct Pin<'a> {
     revision: i64,
     feature: &'a str,
     pin: &'a str,
-}
-
-/// The answer of a learning change. It is the Learning page's detail, a shape this app does not show yet, so only the revision
-/// is read.
-/// shortcut: reads one field of a larger answer, strict reading comes with the Learning page's detail model.
-#[derive(Deserialize)]
-struct Revision {
-    revision: i64,
 }
 
 fn name(target: &Target) -> String {
@@ -611,11 +605,19 @@ impl Backend {
         for command in commands {
             match client.run(command) {
                 Ok(response) => {
-                    if command.arguments.first().is_some_and(|a| a == "profiles")
-                        && let Ok(next) = serde_json::from_slice::<Revision>(&response)
-                        && next.revision == revision + 1
-                    {
-                        revision = next.revision;
+                    // A learning change answers with the group after it, which the Learning page reads strictly: an answer that is not
+                    // understood is not taken for success, because the change may have been applied.
+                    if command.arguments.first().is_some_and(|a| a == "profiles") {
+                        match crate::learning::parse_detail(&response) {
+                            Ok(next) if next.revision == revision + 1 => revision = next.revision,
+                            Ok(_) => {}
+                            Err(error) => {
+                                return Applied {
+                                    outcome: Err(format!("{} {error}", copy::UNCONFIRMED)),
+                                    revision,
+                                };
+                            }
+                        }
                     }
                 }
                 Err(error) => {
