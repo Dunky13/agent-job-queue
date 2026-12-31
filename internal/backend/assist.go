@@ -215,7 +215,7 @@ func assistPrompt(report wire.AssistReport) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	return fmt.Sprintf(`You are helping tune Agent Queue, a macOS queue that runs heavy developer jobs, such as builds and tests, for many parallel AI agents. It learns each workload's memory and CPU use and groups similar workloads so they share estimates. A parallel limit and a headroom (the share of memory and CPU kept free for other apps) bound how many jobs run at once.
+	return fmt.Sprintf(`You are helping tune Agent Queue, a desktop queue that runs heavy developer jobs, such as builds and tests, for many parallel AI agents. It learns each workload's memory and CPU use and groups similar workloads so they share estimates. A parallel limit and a headroom (the share of memory and CPU kept free for other apps) bound how many jobs run at once.
 
 Read the report below and suggest at most %d changes that would cut waiting, memory pressure or wrong estimates. Use only the short ids in the report. Do not use tools or read files; answer from the report alone. The operator reviews each suggestion and applies it by hand.
 
@@ -529,7 +529,7 @@ func assistReportText(w io.Writer, r wire.AssistReport) error {
 	if r.Machine.CPUCores > 0 {
 		size = fmt.Sprintf("%.0f cores, %.1f GiB", r.Machine.CPUCores, float64(r.Machine.MemoryBytes)/float64(GiB))
 	}
-	fmt.Fprintf(&b, "Mac: %s; %s scheduling, limit %s, headroom %d%% memory and %d%% CPU\n", size, r.Machine.Mode, limit, r.Machine.HeadroomMemory, r.Machine.HeadroomCPU)
+	fmt.Fprintf(&b, "Machine: %s; %s scheduling, limit %s, headroom %d%% memory and %d%% CPU\n", size, r.Machine.Mode, limit, r.Machine.HeadroomMemory, r.Machine.HeadroomCPU)
 	fmt.Fprintf(&b, "Queue: %d running, %d waiting", r.Machine.Running, r.Machine.Waiting)
 	if r.Machine.Brake != nil && r.Machine.Brake.Engaged {
 		fmt.Fprintf(&b, "; swap brake on: %s", r.Machine.Brake.Reason)
