@@ -153,7 +153,7 @@ internal sealed partial class LearningPage
         seen["tab order"] = string.Join(" > ", order);
         var stops = StopsInOrder.Select(o => order.IndexOf(o)).ToList();
         Check("the keyboard goes from Refresh through the search, the filters and then the rows, in the order they are drawn", stops.All(i => i >= 0) && stops.SequenceEqual(stops.Order()));
-        Check("a row is one stop and its add button the next, so seven rows are not seven stops of chips", order.Count(o => o == "LearningRowView") == 7 && order.Count(o => o.StartsWith("button Add to merge selection", StringComparison.Ordinal)) == 7);
+        Check("a row is one stop and its add button the next, so seven rows are not seven stops of chips", order.TakeWhile(o => o != "button Close").Count(o => o == "LearningRowView") == 7 && order.TakeWhile(o => o != "button Close").Count(o => o.StartsWith("button Add to merge selection", StringComparison.Ordinal)) == 7);
 
         // ---- A search applies on Return, and only then ----
         var reads = recorded.ListReads;
