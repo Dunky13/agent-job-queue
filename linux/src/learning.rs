@@ -141,6 +141,9 @@ pub mod copy {
     pub const MINIMUMS_NOTE: &str =
         "Minimums only raise the learned reservation. Leave a field blank for automatic.";
     pub const SAVE: &str = "Save Corrections";
+    /// Linux only: a group asked for while a change is being made (a click, a job's link) is not opened, and says so.
+    pub const OPEN_WHEN_DONE: &str =
+        "A change is being made. Open the group again when it has finished.";
     /// Linux only: what a confirmed question says when the page cannot act on it yet; it never closes without saying why.
     pub const BUSY: &str = "Agent Queue is still reading. Confirm again when it has finished.";
     /// Linux only: a number typed with a separator and three digits after it could be a thousand or a fraction.

@@ -274,13 +274,44 @@ pub struct Draft<'a> {
     pub unit: Unit,
 }
 
-/// A number as a field holds it: no grouping, at most twelve decimals (the Mac's `number`).
+/// A number as a field holds it: no grouping, no exponent, at most twelve decimals (the Mac's `number`), and never a text
+/// that `parse_number` would refuse: a fraction of exactly three digits after a whole part that is not zero gets a fourth
+/// ("1.125" is shown "1.1250"), so the page can always read back what it shows.
 pub fn number_text(value: f64) -> String {
-    if value != 0.0 && value.abs() < 1e-9 {
-        return format!("{value:?}");
+    let trim = |text: String| -> String {
+        if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            text
+        }
+    };
+    let mut text = trim(format!("{value:.12}"));
+    // Smaller than twelve decimals can say: Rust's own text of the number never uses an exponent.
+    if text == "0" && value > 0.0 {
+        text = format!("{value}");
     }
-    let text = format!("{value:.12}");
-    text.trim_end_matches('0').trim_end_matches('.').to_string()
+    if could_be_a_thousand(&text) {
+        text.push('0');
+    }
+    text
+}
+
+/// The unit's new text for the memory field: an untouched field is the stored number in the new unit, a number the person
+/// typed is converted as it is; text that is not a number is left as it is (`None`).
+pub fn switch_unit(detail: &Detail, text: &str, from: Unit, to: Unit) -> Option<String> {
+    let shown = |unit: Unit| {
+        detail
+            .profile
+            .memory_floor_bytes
+            .map(|bytes| number_text(bytes as f64 / unit.bytes()))
+    };
+    if shown(from).is_some_and(|untouched| text.trim() == untouched) {
+        return shown(to);
+    }
+    match parse_number(text) {
+        Ok(Some(value)) => Some(number_text(value * from.bytes() / to.bytes())),
+        _ => None,
+    }
 }
 
 /// The fields a group's corrections start from.
@@ -308,9 +339,20 @@ pub enum Refusal {
     Ambiguous(String),
 }
 
+/// "1,024" or "12.288": one to three digits, a separator and exactly three digits could be a grouped thousand as well as a
+/// fraction (a whole part of four digits or more, or none but zeros, cannot).
+fn could_be_a_thousand(text: &str) -> bool {
+    text.split_once(['.', ','])
+        .is_some_and(|(whole, fraction)| {
+            let whole = whole.trim_start_matches('0');
+            fraction.len() == 3 && (1..=3).contains(&whole.len())
+        })
+}
+
 /// A number typed in a field: blank is automatic. Only digits and one decimal sign, a point or a comma, are taken (no sign,
-/// exponent, space or other script's digits). A sign followed by exactly three digits after a whole part that is not zero can
-/// mean a thousand as well as a fraction, so it is refused rather than guessed ("0,125" and "1,5" are fractions).
+/// exponent, space or other script's digits). A separator followed by exactly three digits after a whole part of one to three
+/// digits that is not zero can mean a thousand as well as a fraction, so it is refused rather than guessed ("0,125" and "1,5"
+/// are fractions).
 pub fn parse_number(text: &str) -> Result<Option<f64>, Refusal> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -324,10 +366,7 @@ pub fn parse_number(text: &str) -> Result<Option<f64>, Refusal> {
     {
         return Err(Refusal::Invalid);
     }
-    if let Some((whole, fraction)) = trimmed.split_once(['.', ','])
-        && fraction.len() == 3
-        && !whole.trim_start_matches('0').is_empty()
-    {
+    if could_be_a_thousand(trimmed) {
         return Err(Refusal::Ambiguous(trimmed.to_string()));
     }
     match trimmed.replace(',', ".").parse::<f64>() {
@@ -362,19 +401,9 @@ pub fn edit(detail: &Detail, draft: &Draft) -> Result<Change, String> {
     {
         return Err(rules.label_invalid.clone());
     }
-    let memory =
-        parse_number(draft.memory).map_err(|why| refused(why, &rules.memory_number_invalid))?;
-    let cpu = parse_number(draft.cpu).map_err(|why| refused(why, &rules.cpu_number_invalid))?;
-    let memory_bytes = memory.map(|value| value * draft.unit.bytes());
-    if let Some(bytes) = memory_bytes
-        && (bytes < 1.0 || bytes > rules.max_memory_bytes as f64)
-    {
-        return Err(rules.memory_invalid.clone());
-    }
-    if cpu.is_some_and(|cores| cores > rules.max_cpu_cores as f64) {
-        return Err(rules.cpu_invalid.clone());
-    }
     let profile = &detail.profile;
+    // A field the person has not touched sends the number Go sent, exactly, whatever the text looks like; only a field that
+    // was edited is read.
     let memory_unchanged = profile
         .memory_floor_bytes
         .is_some_and(|bytes| draft.memory.trim() == number_text(bytes as f64 / draft.unit.bytes()));
@@ -384,11 +413,23 @@ pub fn edit(detail: &Detail, draft: &Draft) -> Result<Change, String> {
     let memory_floor = if memory_unchanged {
         profile.memory_floor_bytes
     } else {
-        memory_bytes.map(|bytes| bytes.round() as i64)
+        let memory =
+            parse_number(draft.memory).map_err(|why| refused(why, &rules.memory_number_invalid))?;
+        let bytes = memory.map(|value| value * draft.unit.bytes());
+        if let Some(bytes) = bytes
+            && (bytes < 1.0 || bytes > rules.max_memory_bytes as f64)
+        {
+            return Err(rules.memory_invalid.clone());
+        }
+        bytes.map(|bytes| bytes.round() as i64)
     };
     let cpu_floor = if cpu_unchanged {
         profile.cpu_floor_cores
     } else {
+        let cpu = parse_number(draft.cpu).map_err(|why| refused(why, &rules.cpu_number_invalid))?;
+        if cpu.is_some_and(|cores| cores > rules.max_cpu_cores as f64) {
+            return Err(rules.cpu_invalid.clone());
+        }
         cpu
     };
     Ok(Change::new(

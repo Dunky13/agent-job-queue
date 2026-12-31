@@ -12,6 +12,16 @@ use super::*;
 use crate::learning::{Member, Pin, Rules};
 use crate::learning_change::{self as change, Change, Draft, Item, Selection, Unit};
 
+/// Where focus goes when a change is done.
+pub(super) enum Wish {
+    /// The control that had it, or what took its place.
+    Named(Option<String>),
+    /// Close, in the pane a merge opened over the list.
+    Close,
+    /// The row of a group.
+    Row(String),
+}
+
 /// The widgets of the changes, built once and placed by `LearningPage::new`.
 pub(super) struct Changes {
     /// The bar above the list: what a merge will take, Clear and Merge….
@@ -38,6 +48,13 @@ pub(super) struct Changes {
     pub footer: gtk::Box,
     pub reset: gtk::Button,
     pub confirming: RefCell<Option<adw::AlertDialog>>,
+    /// The control that had focus when a question opened: a change the question starts gives focus back to it, because the
+    /// question takes focus while it is open and gives it back to a button that a redraw may have replaced since.
+    pub asker: RefCell<Option<String>>,
+    /// A question is open; focus that a change wants is given again when it closes, because the question gives focus back to the
+    /// control that asked, which a redraw may have replaced.
+    pub asking: Cell<bool>,
+    pub wish: RefCell<Option<Wish>>,
     pub unit_now: Cell<Unit>,
     /// The menu that is open, dropped when it closes.
     pub popup: RefCell<Option<gtk::PopoverMenu>>,
@@ -185,6 +202,9 @@ impl Changes {
             footer,
             reset,
             confirming: RefCell::default(),
+            asker: RefCell::default(),
+            asking: Cell::new(false),
+            wish: RefCell::default(),
             unit_now: Cell::new(Unit::Gib),
             popup: RefCell::default(),
             member_toggles: RefCell::default(),
@@ -231,6 +251,15 @@ impl LearningPage {
     pub(super) fn can_save(&self) -> bool {
         let state = self.state.borrow();
         !state.mutating && !state.members_loading && !state.detail_loading && state.detail.is_some()
+    }
+
+    /// Whether the fields hold corrections that were not saved.
+    pub(super) fn has_unsaved(&self) -> bool {
+        let state = self.state.borrow();
+        state
+            .detail
+            .as_ref()
+            .is_some_and(|detail| self.with_draft(|draft| change::is_unsaved(detail, draft)))
     }
 
     fn can_merge(&self) -> bool {
@@ -299,6 +328,28 @@ impl LearningPage {
                 }
             });
         }
+        // The outcome of a change is told where the person is looking: again when the pane comes or goes, the window changes
+        // width, or the place it is in comes on screen.
+        let place = {
+            let weak = Rc::downgrade(self);
+            move || {
+                if let Some(page) = weak.upgrade() {
+                    page.place_notices();
+                }
+            }
+        };
+        self.widget.connect_show_sidebar_notify({
+            let place = place.clone();
+            move |_| place()
+        });
+        self.widget.connect_collapsed_notify({
+            let place = place.clone();
+            move |_| place()
+        });
+        for notice in [&c.ok, &c.change_error, &c.group_ok, &c.group_change_error] {
+            let place = place.clone();
+            notice.root.connect_map(move |_| place());
+        }
         // A unit that changes rewrites the memory field in the new unit, as the Mac's picker does; a field that is not a number
         // is left as it is.
         c.unit.connect_selected_notify({
@@ -307,13 +358,13 @@ impl LearningPage {
                 let Some(page) = weak.upgrade() else { return };
                 let unit = Unit::ALL[drop.selected().min(1) as usize];
                 let before = page.changes.unit_now.replace(unit);
+                let moved = page.state.borrow().detail.as_ref().and_then(|detail| {
+                    change::switch_unit(detail, page.changes.memory.text().as_str(), before, unit)
+                });
                 if before != unit
-                    && let Ok(Some(value)) =
-                        change::parse_number(page.changes.memory.text().as_str())
+                    && let Some(text) = moved
                 {
-                    page.changes
-                        .memory
-                        .set_text(&change::number_text(value * before.bytes() / unit.bytes()));
+                    page.changes.memory.set_text(&text);
                 }
             }
         });
@@ -349,10 +400,9 @@ impl LearningPage {
     /// Adds the item to the merge, or takes it out. A click that cannot be taken now (a read or a change is on its way, or Go's
     /// sentence refuses the item) leaves the button as the selection says it is.
     pub(super) fn toggle(self: &Rc<Self>, item: &Item) {
-        let busy = {
-            let state = self.state.borrow();
-            state.loading || state.mutating
-        };
+        // A list being read does not stop a click: each item carries its own revision, and Go refuses one that went stale. Only
+        // a change on its way does, and its buttons are off then.
+        let busy = self.state.borrow().mutating;
         if let (false, Some(rules)) = (busy, self.rules()) {
             let result = self.state.borrow_mut().merge.toggle(item, &rules);
             if let Err(sentence) = result {
@@ -412,11 +462,13 @@ impl LearningPage {
         for (id, toggle) in self.toggles.borrow().iter() {
             let on = picked.contains(&format!("group:{id}"));
             toggle.set_active(on);
+            toggle.set_sensitive(!mutating);
             Self::mark_toggle(toggle, on);
         }
         for (family, toggle) in c.member_toggles.borrow().iter() {
             let on = picked.contains(&format!("workload:{family}"));
             toggle.set_active(on);
+            toggle.set_sensitive(!mutating);
             Self::mark_toggle(toggle, on);
         }
         match back {
@@ -451,17 +503,17 @@ impl LearningPage {
     /// in a row are both heard.
     fn place_notices(&self) {
         let c = &self.changes;
-        let (error, ok, errors, oks, open) = {
+        let (error, ok, errors, oks) = {
             let state = self.state.borrow();
             (
                 state.change_error.clone(),
                 state.ok.clone(),
                 state.change_events,
                 state.ok_events,
-                state.selected.is_some(),
             )
         };
-        let in_group = open && self.collapsed();
+        // Where the person is looking: the group's pane when it covers the list, else the list's side.
+        let in_group = self.widget.shows_sidebar() && self.collapsed();
         let (error_at, ok_at) = if in_group {
             (&c.group_change_error, &c.group_ok)
         } else {
@@ -887,6 +939,21 @@ impl LearningPage {
 
     fn present(self: &Rc<Self>, dialog: &adw::AlertDialog) {
         *self.changes.confirming.borrow_mut() = Some(dialog.clone());
+        let from = self.focus_name();
+        *self.changes.asker.borrow_mut() = from.clone();
+        self.changes.asking.set(true);
+        // When the question has closed focus goes where the change wants it, or back to the control that asked.
+        dialog.connect_closed({
+            let weak = Rc::downgrade(self);
+            move |_| {
+                if let Some(page) = weak.upgrade() {
+                    page.changes.asking.set(false);
+                    page.changes.asker.borrow_mut().take();
+                    let wish = page.changes.wish.borrow_mut().take();
+                    page.give_focus(&wish.unwrap_or(Wish::Named(from.clone())));
+                }
+            }
+        });
         dialog.connect_response(None, {
             let weak = Rc::downgrade(self);
             move |_, _| {
@@ -972,15 +1039,8 @@ impl LearningPage {
                 copy::BUSY.into()
             });
         }
-        let (current, unsaved) = {
-            let state = self.state.borrow();
-            let unsaved = state
-                .detail
-                .as_ref()
-                .is_some_and(|detail| self.with_draft(|draft| change::is_unsaved(detail, draft)));
-            (state.merge.clone(), unsaved)
-        };
-        if unsaved {
+        let current = self.state.borrow().merge.clone();
+        if self.has_unsaved() {
             return self.refuse(rules.draft_unsaved);
         }
         if current != *reviewed {
@@ -1080,7 +1140,7 @@ impl LearningPage {
     }
 
     /// Shows a sentence for a change that was refused before it was sent. It stays until the person acts or a change is applied.
-    fn refuse(self: &Rc<Self>, sentence: String) {
+    pub(super) fn refuse(self: &Rc<Self>, sentence: String) {
         {
             let mut state = self.state.borrow_mut();
             state.change_error = Some(sentence);
@@ -1161,11 +1221,15 @@ impl LearningPage {
                 return;
             }
             state.mutating = true;
+            // The person is working in this group now: a narrower window does not close it for them.
+            state.automatic = false;
             state.member_generation += 1;
             state.members_loading = false;
             (state.selected.clone(), state.select_generation)
         };
-        let focus = self.focus_name();
+        let focus = self
+            .focus_name()
+            .or_else(|| self.changes.asker.borrow().clone());
         self.render_status();
         self.render_detail();
         let Some(backend) = self.backend.borrow().clone() else {
@@ -1239,6 +1303,13 @@ impl LearningPage {
                 }
             }
         }
+        // A merge asked from the list opens the group that was kept, as the Mac does; it covers a narrow window's list, so its
+        // pane takes focus and the result is told there.
+        let opened = shown.is_some() && !self.widget.shows_sidebar();
+        if opened {
+            self.widget.set_show_sidebar(true);
+            *self.opener.borrow_mut() = Some(change.id.clone());
+        }
         if let Some(detail) = shown {
             self.restore_draft(&detail);
             // Go answers with the first page of workloads: the search box says so too.
@@ -1247,14 +1318,28 @@ impl LearningPage {
         self.render_status();
         self.render_list();
         self.render_detail();
-        self.restore_focus(focus.as_deref());
-        // The list is read again after a change, whatever the answer: it may have been applied even when it was not confirmed.
-        self.state.borrow_mut().after_change = Some(applied);
-        let (offset, query, filter) = self.wanted();
-        self.list_read(offset, query, filter, true);
         // After a merge the group that was kept is where focus belongs; a bar that was on screen is gone.
-        if applied && change.operation == "combine" {
-            self.focus_row(&change.id);
+        let wish = if applied && change.operation == "combine" {
+            if opened && self.collapsed() {
+                Wish::Close
+            } else {
+                Wish::Row(change.id.clone())
+            }
+        } else {
+            Wish::Named(focus)
+        };
+        self.give_focus(&wish);
+        *self.changes.wish.borrow_mut() = self.changes.asking.get().then_some(wish);
+        // The list is read again after a change, whatever the answer: it may have been applied even when it was not confirmed.
+        let (offset, query, filter) = self.wanted();
+        self.list_read(offset, query, filter, true, Some(applied));
+    }
+
+    fn give_focus(&self, wish: &Wish) {
+        match wish {
+            Wish::Named(name) => self.restore_focus(name.as_deref()),
+            Wish::Close => self.focus_close(true),
+            Wish::Row(id) => self.focus_row(id),
         }
     }
 
@@ -1282,25 +1367,42 @@ impl LearningPage {
     }
 
     pub(super) fn restore_focus(&self, name: Option<&str>) {
-        fn find(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
-            if widget.widget_name() == name && widget.is_focusable() && widget.is_sensitive() {
-                return Some(widget.clone());
-            }
-            let mut child = widget.first_child();
-            while let Some(c) = child {
-                if let Some(found) = find(&c, name) {
-                    return Some(found);
-                }
-                child = c.next_sibling();
-            }
-            None
+        let Some(name) = name else { return };
+        let mut names = vec![name.to_string()];
+        // A parameter that was ignored has its one button, the first, where the second was.
+        if let Some((feature, _)) = name.strip_prefix("pin:").and_then(|n| n.rsplit_once(':')) {
+            names.push(format!("pin:{feature}:0"));
         }
-        if let Some(name) = name
-            && let Some(widget) = find(self.body.upcast_ref(), name)
-        {
-            widget.grab_focus();
+        for wanted in &names {
+            if let Some(widget) = find_named(self.body.upcast_ref(), wanted, true) {
+                widget.grab_focus();
+                return;
+            }
+        }
+        // A workload that left the group takes its buttons with it: focus goes to the link back, or to Close.
+        if name.starts_with("member-") {
+            if self.changes.back.is_visible() {
+                self.changes.back.grab_focus();
+            } else {
+                self.close.grab_focus();
+            }
         }
     }
+}
+
+/// The widget with this name below `widget`; with `usable`, only one that can take focus now.
+fn find_named(widget: &gtk::Widget, name: &str, usable: bool) -> Option<gtk::Widget> {
+    if widget.widget_name() == name && (!usable || widget.is_focusable() && widget.is_sensitive()) {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_named(&c, name, usable) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
 }
 
 /// The changes' controls as widgets, for the tests.
@@ -1347,13 +1449,13 @@ impl LearningPage {
         self.changes.confirming.borrow().clone()
     }
 
-    /// What the last change said, where it shows.
+    /// What the last change said, where it is on screen (a notice in a pane that is hidden is not).
     #[doc(hidden)]
     pub fn applied_shown(&self) -> Option<String> {
         let c = &self.changes;
         [&c.ok, &c.group_ok]
             .into_iter()
-            .find(|notice| notice.root.is_visible())
+            .find(|notice| notice.root.is_mapped())
             .map(|notice| notice.text.label().to_string())
     }
 
@@ -1369,8 +1471,15 @@ impl LearningPage {
         let c = &self.changes;
         [&c.change_error, &c.group_change_error]
             .into_iter()
-            .find(|notice| notice.root.is_visible())
+            .find(|notice| notice.root.is_mapped())
             .map(|notice| notice.text.label().to_string())
+    }
+
+    /// Whether what the last change said is on screen in the group's pane rather than beside the list.
+    #[doc(hidden)]
+    pub fn outcome_in_pane(&self) -> bool {
+        let c = &self.changes;
+        c.group_ok.root.is_mapped() || c.group_change_error.root.is_mapped()
     }
 
     /// The change error that shows in the group, when it is where it shows.
@@ -1396,20 +1505,19 @@ impl LearningPage {
     /// A control of the group by its name (`member-pick:FAMILY`, `member-split:FAMILY`, `pin:FEATURE:0`, `save`, `reset`).
     #[doc(hidden)]
     pub fn named_control(&self, name: &str) -> Option<gtk::Widget> {
-        fn find(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
-            if widget.widget_name() == name {
-                return Some(widget.clone());
-            }
-            let mut child = widget.first_child();
-            while let Some(c) = child {
-                if let Some(found) = find(&c, name) {
-                    return Some(found);
-                }
-                child = c.next_sibling();
-            }
-            None
-        }
-        find(self.body.upcast_ref(), name)
+        find_named(self.body.upcast_ref(), name, false)
+    }
+
+    /// Whether the fields hold corrections that were not saved.
+    #[doc(hidden)]
+    pub fn has_unsaved_corrections(&self) -> bool {
+        self.has_unsaved()
+    }
+
+    /// How many add buttons the workloads of the group on screen have been given and kept.
+    #[doc(hidden)]
+    pub fn member_toggle_count(&self) -> usize {
+        self.changes.member_toggles.borrow().len()
     }
 
     /// Opens a group's menu without a pointer, as the Menu key does.

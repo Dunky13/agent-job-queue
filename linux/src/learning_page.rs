@@ -35,6 +35,9 @@ struct Listing {
     query: String,
     filter: Filter,
     keep_selection: bool,
+    /// Set when the read only shows what a change did (whether it was applied): no group opens or closes for it, and what the
+    /// change said stays.
+    after: Option<bool>,
     /// The group selections made so far: a group opened while the read ran stays open.
     generation: u64,
 }
@@ -78,8 +81,6 @@ struct State {
     ok: Option<String>,
     ok_events: u64,
     ungrouped_from: Option<(String, String)>,
-    /// Set after a change: whether it was applied, for the words of a list read that then fails.
-    after_change: Option<bool>,
 }
 
 pub struct LearningPage {
@@ -712,12 +713,19 @@ impl LearningPage {
             let weak = Rc::downgrade(self);
             move |split| {
                 if let Some(page) = weak.upgrade() {
-                    let automatic = {
+                    let (automatic, busy) = {
                         let state = page.state.borrow();
-                        state.automatic && state.selected.is_some()
+                        (state.automatic && state.selected.is_some(), state.mutating)
                     };
                     if split.is_collapsed() && automatic {
-                        page.clear_selection();
+                        // Typed corrections and a change on its way are the person's: the group stays open over the list.
+                        if busy || page.has_unsaved() {
+                            page.state.borrow_mut().automatic = false;
+                        } else {
+                            let kept = page.notices();
+                            page.clear_selection();
+                            page.keep_notices(kept);
+                        }
                     }
                 }
             }
@@ -736,7 +744,7 @@ impl LearningPage {
             state.catalog.is_none() && !state.loading && !state.mutating
         };
         if first {
-            self.list_read(0, String::new(), Filter::default(), false);
+            self.list_read(0, String::new(), Filter::default(), false, None);
         }
     }
 
@@ -744,7 +752,7 @@ impl LearningPage {
     /// Group reads that).
     pub fn reload(self: &Rc<Self>) {
         let (offset, query, filter) = self.wanted();
-        self.list_read(offset, query, filter, true);
+        self.list_read(offset, query, filter, true, None);
     }
 
     /// Shows this group, as a job's link asks (the Mac's `show(.learning, profileID:)`).
@@ -788,7 +796,7 @@ impl LearningPage {
     fn submit_search(self: &Rc<Self>) {
         let query = learning::search_text(self.search.text().as_str());
         let (_, _, filter) = self.wanted();
-        self.list_read(0, query, filter, true);
+        self.list_read(0, query, filter, true, None);
     }
 
     fn current_filter(&self) -> Filter {
@@ -818,7 +826,7 @@ impl LearningPage {
         let next = self.current_filter();
         let (_, query, filter) = self.wanted();
         if next != filter {
-            self.list_read(0, query, next, true);
+            self.list_read(0, query, next, true, None);
         }
     }
 
@@ -833,10 +841,18 @@ impl LearningPage {
             query,
             filter,
             false,
+            None,
         );
     }
 
-    fn list_read(self: &Rc<Self>, offset: i64, query: String, filter: Filter, keep: bool) {
+    fn list_read(
+        self: &Rc<Self>,
+        offset: i64,
+        query: String,
+        filter: Filter,
+        keep: bool,
+        after: Option<bool>,
+    ) {
         // Reads that would replace the page are not available while a change runs, as on the Mac; the controls are off then.
         if self.state.borrow().mutating {
             return;
@@ -846,6 +862,7 @@ impl LearningPage {
             query,
             filter,
             keep_selection: keep,
+            after,
             generation: self.state.borrow().select_generation,
         };
         {
@@ -888,7 +905,6 @@ impl LearningPage {
         let newer = {
             let mut state = self.state.borrow_mut();
             state.loading = false;
-            let after_change = state.after_change.take();
             let newer = state.queued.take();
             // An answer that is not for the newest request is dropped; the newest is read next.
             if newer.is_none() {
@@ -896,7 +912,10 @@ impl LearningPage {
                     Ok(Ok(catalog)) => {
                         // A group opened while this read ran stays open.
                         let first = catalog.profiles.first().map(|p| p.id.clone());
-                        if (!request.keep_selection || state.selected.is_none())
+                        // A list that is read again (Refresh) leaves the group open or closed as the person has it; a first list,
+                        // a new search, filter or page opens one.
+                        if request.after.is_none()
+                            && (!request.keep_selection || state.catalog.is_none())
                             && state.select_generation == request.generation
                         {
                             open = Some(first);
@@ -908,7 +927,7 @@ impl LearningPage {
                         state.asked = None;
                     }
                     Ok(Err(error)) => {
-                        let words = if after_change == Some(true) {
+                        let words = if request.after == Some(true) {
                             copy::REFRESH_FAILED
                         } else {
                             copy::LOAD_FAILED
@@ -927,7 +946,13 @@ impl LearningPage {
             newer
         };
         if let Some(next) = newer {
-            self.list_read(next.offset, next.query, next.filter, next.keep_selection);
+            self.list_read(
+                next.offset,
+                next.query,
+                next.filter,
+                next.keep_selection,
+                next.after,
+            );
             return;
         }
         self.sync_controls();
@@ -937,10 +962,18 @@ impl LearningPage {
         match open {
             // A wide window shows the first group beside the list, as the Mac does; a narrow one would cover the list with it.
             Some(Some(id)) if !self.collapsed() => {
-                self.select(&id, false);
-                self.state.borrow_mut().automatic = true;
+                // A read does not take away what a change said.
+                let kept = self.notices();
+                if self.select(&id, false) {
+                    self.state.borrow_mut().automatic = true;
+                }
+                self.keep_notices(kept);
             }
-            Some(_) => self.clear_selection(),
+            Some(_) => {
+                let kept = self.notices();
+                self.clear_selection();
+                self.keep_notices(kept);
+            }
             None => {}
         }
     }
@@ -1243,10 +1276,11 @@ impl LearningPage {
 
     /// Opens a group. The group already open stays on screen while it is read again, so refreshing it does not take the person's
     /// place from them.
-    fn select(self: &Rc<Self>, id: &str, focus: bool) {
-        // Not while a change runs: the group on screen is the one the change is about.
+    fn select(self: &Rc<Self>, id: &str, focus: bool) -> bool {
+        // Not while a change runs: the group on screen is the one the change is about. The person is told, not left to wonder.
         if self.state.borrow().mutating {
-            return;
+            self.refuse(copy::OPEN_WHEN_DONE.into());
+            return false;
         }
         {
             let mut state = self.state.borrow_mut();
@@ -1273,6 +1307,22 @@ impl LearningPage {
         self.render_list();
         self.render_detail();
         self.read_group();
+        true
+    }
+
+    /// What the last change said, to be put back after something that a read did and that would clear it.
+    fn notices(&self) -> (Option<String>, Option<String>) {
+        let state = self.state.borrow();
+        (state.change_error.clone(), state.ok.clone())
+    }
+
+    fn keep_notices(&self, (error, ok): (Option<String>, Option<String>)) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.change_error = error;
+            state.ok = ok;
+        }
+        self.render_changes();
     }
 
     /// Puts focus on Close because the person opened the group: at once when it is on screen, else on its first map.
@@ -1637,6 +1687,8 @@ impl LearningPage {
             self.member_next.grab_focus();
         }
         self.member_notice.show(error);
+        // Each redraw makes its own add buttons; the old ones are gone with their rows.
+        self.changes.member_toggles.borrow_mut().clear();
         clear(&self.members);
         for member in &detail.members {
             let cell = vertical(2);

@@ -716,6 +716,11 @@ fn a_split_a_pin_and_a_reset_carry_the_revision_they_were_asked_on() {
     let family = detail.members[0].family.clone();
     let split = change::split(&detail, &family).expect("two workloads");
     assert_eq!(body(&split), json!({"revision": 3, "family": family}));
+    assert_eq!(
+        (split.operation, split.id.as_str()),
+        ("split", detail.profile.id.as_str()),
+        "a split names the group the workload leaves"
+    );
     assert!(
         !split.accepts(&detail),
         "a split answers with the new group, not the old one"
@@ -736,10 +741,15 @@ fn a_split_a_pin_and_a_reset_carry_the_revision_they_were_asked_on() {
         (reset.operation, body(&reset)),
         ("reset", json!({"revision": 3, "confirm": true}))
     );
+    assert_eq!(reset.id, detail.profile.id);
     assert!(reset.accepts(&detail));
 
     let found = parse_detail(&bytes("learning-significance.json")).unwrap();
     let pinned = change::pin(&found, "flag:-race", None).unwrap();
+    assert_eq!(
+        (pinned.operation, pinned.id.as_str()),
+        ("significance", found.profile.id.as_str())
+    );
     assert_eq!(
         body(&pinned),
         json!({"revision": 4, "feature": "flag:-race", "pin": null})
@@ -777,6 +787,10 @@ fn the_corrections_are_what_go_takes_or_go_s_own_sentence() {
     assert_eq!(change::draft_of(&detail, Unit::Mib).1, "4096");
     // Untouched, the floors go back exactly as they were; a blank field is an explicit null (automatic).
     let same = change::edit(&detail, &draft(&label, &memory, &cpu, Unit::Gib)).unwrap();
+    assert_eq!(
+        (same.operation, same.id.as_str()),
+        ("edit", detail.profile.id.as_str())
+    );
     assert_eq!(
         body(&same),
         json!({"revision": 3, "label": "Edited tests", "memoryFloorBytes": 4_294_967_296_i64, "cpuFloorCores": 3.5})
@@ -860,11 +874,119 @@ fn the_corrections_are_what_go_takes_or_go_s_own_sentence() {
         (0.5, "0.5"),
         (3.5, "3.5"),
         (1234567.0, "1234567"),
-        (1e-10, "1e-10"),
+        (1e-10, "0.0000000001"),
+        (1e-13, "0.0000000000001"),
         (0.1 + 0.2, "0.3"),
+        // A text the page's own parser would refuse as a possible thousand gets a fourth decimal.
+        (1.125, "1.1250"),
+        (2.125, "2.1250"),
+        (12.345, "12.3450"),
+        (0.125, "0.125"),
+        (1234.567, "1234.567"),
     ] {
         assert_eq!(change::number_text(value), want);
+        assert!(
+            matches!(change::parse_number(want), Ok(Some(_))),
+            "the page reads what it shows: {want}"
+        );
     }
+}
+
+/// A group with these minimums, as Go sent them.
+fn floors(bytes: i64, cores: f64) -> learning::Detail {
+    let mut detail = detail();
+    detail.profile.memory_floor_bytes = Some(bytes);
+    detail.profile.cpu_floor_cores = Some(cores);
+    detail
+}
+
+#[test]
+fn what_the_page_shows_it_sends_back_exactly() {
+    const GIB: f64 = 1_073_741_824.0;
+    const MIB: i64 = 1_048_576;
+    // The stored memory in bytes, and as the memory field shows it in GiB; the cores beside it.
+    let cases: [(i64, &str, f64, &str); 7] = [
+        (1024 * MIB, "1", 4.0, "4"),
+        (1152 * MIB, "1.1250", 2.125, "2.1250"),
+        (1536 * MIB, "1.5", 1.125, "1.1250"),
+        (128 * MIB, "0.125", 0.125, "0.125"),
+        ((1.125 * GIB) as i64, "1.1250", 12.345, "12.3450"),
+        // A whole number of bytes is a little off 1234.5678 GiB, so only its start is known.
+        (
+            (1234.5678 * GIB).round() as i64,
+            "1234.5678~",
+            1234.5678,
+            "1234.5678",
+        ),
+        (1, "0.000000000931", 1e-10, "0.0000000001"),
+    ];
+    for (bytes, in_gib, cores, cpu_text) in cases {
+        let detail = floors(bytes, cores);
+        let (_, memory, cpu) = change::draft_of(&detail, Unit::Gib);
+        match in_gib.strip_suffix('~') {
+            Some(start) => assert!(memory.starts_with(start), "{memory}"),
+            None => assert_eq!(memory, in_gib),
+        }
+        assert_eq!(cpu, cpu_text);
+        assert!(
+            matches!(change::parse_number(&memory), Ok(Some(_)))
+                && matches!(change::parse_number(&cpu), Ok(Some(_))),
+            "a text the page shows is a text it reads: {memory} {cpu}"
+        );
+        let exact = json!({"revision": 3, "label": "Edited tests", "memoryFloorBytes": bytes, "cpuFloorCores": cores});
+        // Saved untouched, and after the name was edited: the number Go sent.
+        let same = change::edit(&detail, &draft("Edited tests", &memory, &cpu, Unit::Gib)).unwrap();
+        assert_eq!(body(&same), exact, "{in_gib}");
+        assert!(!change::is_unsaved(
+            &detail,
+            &draft("Edited tests", &memory, &cpu, Unit::Gib)
+        ));
+        let renamed = change::edit(&detail, &draft("Renamed", &memory, &cpu, Unit::Gib)).unwrap();
+        assert_eq!(body(&renamed)["memoryFloorBytes"], bytes, "{in_gib}");
+        assert_eq!(body(&renamed)["cpuFloorCores"], cores, "{in_gib}");
+        assert!(change::is_unsaved(
+            &detail,
+            &draft("Renamed", &memory, &cpu, Unit::Gib)
+        ));
+        // The unit switched to MiB shows the stored number in MiB, and back shows what it showed, whatever the number is.
+        let in_mib = change::switch_unit(&detail, &memory, Unit::Gib, Unit::Mib).unwrap();
+        assert_eq!(in_mib, change::draft_of(&detail, Unit::Mib).1, "{in_gib}");
+        assert!(
+            matches!(change::parse_number(&in_mib), Ok(Some(_))),
+            "{in_mib}"
+        );
+        assert_eq!(
+            change::switch_unit(&detail, &in_mib, Unit::Mib, Unit::Gib).unwrap(),
+            memory
+        );
+        let in_mib_saved =
+            change::edit(&detail, &draft("Edited tests", &in_mib, &cpu, Unit::Mib)).unwrap();
+        assert_eq!(body(&in_mib_saved), exact, "untouched in MiB: {in_mib}");
+        let in_mib_renamed =
+            change::edit(&detail, &draft("Renamed", &in_mib, &cpu, Unit::Mib)).unwrap();
+        assert_eq!(body(&in_mib_renamed)["memoryFloorBytes"], bytes);
+    }
+    // A number the person typed is converted as it is and read in the unit it is in; text the parser refuses is left alone,
+    // so a later fix of it is theirs (1.125 would be 1.125 MiB, not 1152).
+    let detail = floors(4_294_967_296, 3.5);
+    assert_eq!(
+        change::switch_unit(&detail, "1.5", Unit::Gib, Unit::Mib).unwrap(),
+        "1536"
+    );
+    assert_eq!(
+        change::switch_unit(&detail, "1,25", Unit::Gib, Unit::Mib).unwrap(),
+        "1280"
+    );
+    for text in ["1.125", "1,024", "abc", "-1", "1e3", "0"] {
+        assert_eq!(
+            change::switch_unit(&detail, text, Unit::Gib, Unit::Mib),
+            None,
+            "{text:?}"
+        );
+    }
+    // Four digits before the sign cannot be a grouped thousand.
+    assert_eq!(change::parse_number("1234.567"), Ok(Some(1234.567)));
+    assert_eq!(change::parse_number("1234,567"), Ok(Some(1234.567)));
 }
 
 #[test]
@@ -900,6 +1022,7 @@ fn a_typed_number_is_never_guessed() {
         ("5.", Some(5.0)),
         (" 12 ", Some(12.0)),
         ("1024", Some(1024.0)),
+        ("1234.567", Some(1234.567)),
     ] {
         assert_eq!(parse_number(text), Ok(want), "{text:?}");
     }

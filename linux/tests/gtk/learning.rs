@@ -86,6 +86,13 @@ impl Scratch {
         std::fs::write(self.0.join(name), value.to_string()).unwrap();
     }
 
+    /// What Go answers to a change of this kind, and the group the change must be for: a change for any other group is refused
+    /// as Go refuses an unknown one, so a wrong target fails the test that made it.
+    fn answer(&self, kind: &str, target: &str, value: &Value) {
+        std::fs::write(self.0.join(format!("target-{kind}")), target).unwrap();
+        self.put(&format!("answer-{kind}"), value);
+    }
+
     /// Holds the next request of this kind (`list` or `show`) until `release`: the number of the request it will be.
     fn hold(&self, kind: &str) -> u32 {
         let seen: u32 = std::fs::read_to_string(self.0.join(format!("count-{kind}")))
@@ -138,7 +145,8 @@ impl Drop for Scratch {
 }
 
 /// `agent-heavy` as far as Learning uses it: `profiles list` answers `catalog`, `profiles show ID` answers `detail-ID` or `detail`,
-/// and a `fail` file (or `fail-list`, `fail-show`) makes it refuse in Go's words. Each request is logged. A request waits for a named pipe
+/// and a `fail` file (or `fail-list`, `fail-show`) makes it refuse in Go's words. A change answers `answer-KIND` when it is for the group in
+/// `target-KIND` (see `Scratch::answer`) and carries the revision in `revision`, and is refused otherwise as Go refuses it. Each request is logged. A request waits for a named pipe
 /// `gate-KIND-N` when the test made one for the Nth request of that kind, and goes on when the test writes to it: a read can be
 /// held until the test says, with no waiting by the clock. `status` answers the queue.
 fn stand_in(scratch: &Scratch) -> agent_queue::client::Client {
@@ -168,6 +176,9 @@ case "$1 $2" in
   echo "$input" > "$d/stdin-$2"
   n=$(( $(cat "$d/count-$2" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/count-$2"
   if [ -p "$d/gate-$2-$n" ]; then cat "$d/gate-$2-$n" > /dev/null; fi
+  if [ "$3" != "$(cat "$d/target-$2" 2>/dev/null)" ]; then
+    echo '{{"error":"No learned group with that id"}}'; exit 1
+  fi
   want=$(cat "$d/revision")
   if echo "$input" | grep -Eq "\"revision\":$want([^0-9]|$)"; then
     echo $((want + 1)) > "$d/revision"; cat "$d/answer-$2"
@@ -230,6 +241,13 @@ fn wide(shell: &Rc<Shell>) {
     settle(shell, 1400, false, decoration);
 }
 
+/// The window at this width, with the group's pane over the list below 1100.
+fn at(shell: &Rc<Shell>, width: i32) {
+    let decoration = shell.window.default_size().0 - shell.window.width();
+    shell.window.set_default_size(width, 700);
+    settle(shell, width, width < 1100, decoration);
+}
+
 fn narrow(shell: &Rc<Shell>) {
     let decoration = shell.window.default_size().0 - shell.window.width();
     shell.window.set_default_size(500, 700);
@@ -244,6 +262,8 @@ pub fn learning(app: &adw::Application) {
     narrow_layout(app);
     links(app);
     changes(app);
+    outcome_of_a_merge(app);
+    working_in_a_group(app);
     assert_eq!(
         super::gtk_warning_count(),
         criticals,
@@ -1191,13 +1211,37 @@ fn after(id: &str, label: &str, revision: i64, message: &str) -> Value {
     group
 }
 
+/// Answers the question and closes its dialog, which gives focus back to the button that asked. libadwaita 1.5 opens a dialog's
+/// sheet only on the second frame after it is mapped and a close asked before that does nothing, so the close is asked again each
+/// frame until the dialog says it closed, within a bound (the answer itself is given once).
 fn respond(dialog: &adw::AlertDialog, response: &str) {
+    let window = dialog
+        .root()
+        .and_downcast::<adw::ApplicationWindow>()
+        .expect("the question is in the window");
+    let closed = Rc::new(std::cell::Cell::new(false));
+    dialog.connect_closed({
+        let closed = closed.clone();
+        move |_| closed.set(true)
+    });
     dialog.emit_by_name_with_details::<()>(
         "response",
         gtk::glib::Quark::from_str(response),
         &[&response],
     );
-    pump();
+    for _ in 0..240 {
+        if closed.get() {
+            pump();
+            return;
+        }
+        dialog.force_close();
+        frames(&window, 1);
+    }
+    panic!(
+        "the question never closed (mapped {}, visible {})",
+        dialog.is_mapped(),
+        dialog.is_visible()
+    );
 }
 
 /// Merge, split, reset, corrections and pins: each asks first where the Mac asks, goes through the operation Go has with the revision
@@ -1272,8 +1316,9 @@ fn changes(app: &adw::Application) {
     );
 
     // Accepted: the other group goes into the one kept, at the revision of the list, and the answer is the kept group.
-    scratch.put(
-        "answer-combine",
+    scratch.answer(
+        "combine",
+        &b.id,
         &after(&b.id, &b.label, 4, "Merged 1 group into ‘Go bench’."),
     );
     c.merge.emit_clicked();
@@ -1395,8 +1440,9 @@ fn changes(app: &adw::Application) {
     );
     c.name.set_text("Renamed tests");
     c.memory.set_text("");
-    scratch.put(
-        "answer-edit",
+    scratch.answer(
+        "edit",
+        &group.profile.id,
         &after(&group.profile.id, "Renamed tests", 5, "Group saved."),
     );
     scratch.put("revision", &json!(4));
@@ -1431,6 +1477,8 @@ fn changes(app: &adw::Application) {
     assert_eq!(question.body(), copy::RESET_BODY);
     respond(&question, "cancel");
     assert!(scratch.asked().is_empty());
+    let current = page.detail().unwrap().profile.id;
+    scratch.answer("reset", &current, &after(&current, "Never shown", 10, ""));
     c.reset.emit_clicked();
     respond(&page.question().unwrap(), "accept");
     settled(&shell, "a refused reset");
@@ -1470,8 +1518,9 @@ fn changes(app: &adw::Application) {
 
     // A reset that Go takes.
     scratch.put("revision", &json!(5));
-    scratch.put(
-        "answer-reset",
+    scratch.answer(
+        "reset",
+        &group.profile.id,
         &after(
             &group.profile.id,
             "Renamed tests",
@@ -1497,15 +1546,23 @@ fn changes(app: &adw::Application) {
     let family = page.detail().unwrap().members[0].family.clone();
     let new_id = "c".repeat(64);
     scratch.put("revision", &json!(6));
-    scratch.put(
-        "answer-split",
+    scratch.answer(
+        "split",
+        &page.detail().unwrap().profile.id,
         &after(&new_id, "Go tests", 7, "Moved ‘Go tests’ to its own group."),
     );
     let split = page
         .named_control(&format!("member-split:{family}"))
         .expect("a split button per workload");
     assert_eq!(split.tooltip_text().as_deref(), Some(copy::SPLIT_OUT));
-    split.downcast_ref::<gtk::Button>().unwrap().emit_clicked();
+    // The group the workload goes to has the one workload: nothing to split there, so focus goes to the link back.
+    let mut alone = after(&new_id, "Go tests", 7, "Moved ‘Go tests’ to its own group.");
+    alone["profile"]["memberCount"] = json!(1);
+    scratch.answer("split", &page.detail().unwrap().profile.id, &alone);
+    let split = split.downcast::<gtk::Button>().unwrap();
+    split.grab_focus();
+    wait_for_focus(&shell, &split);
+    split.emit_clicked();
     let question = page.question().unwrap();
     assert_eq!(question.heading().as_deref(), Some(copy::SPLIT_TITLE));
     assert_eq!(question.body(), copy::SPLIT_BODY.replace("{}", "Go tests"));
@@ -1517,6 +1574,11 @@ fn changes(app: &adw::Application) {
     assert_eq!(page.selected().as_deref(), Some(new_id.as_str()));
     assert!(c.back.is_visible() && c.back.label().as_deref() == Some("Back to Renamed tests"));
     assert!(named(c.back));
+    assert!(
+        page.named_control(&format!("member-split:{family}"))
+            .is_none()
+    );
+    wait_for_focus(&shell, c.back);
     scratch.asked();
     scratch.put(
         &format!("detail-{}", group.profile.id),
@@ -1593,7 +1655,7 @@ fn pins_with(app: &adw::Application, held_kind: &str) {
     let mut after_pin = found.clone();
     after_pin["revision"] = json!(5);
     after_pin["message"] = json!("Parameter pinned.");
-    scratch.put("answer-significance", &after_pin);
+    scratch.answer("significance", &id, &after_pin);
     // A parameter with no pin offers Pin and Ignore; one that is pinned offers Unpin; each says which parameter it is for.
     let pin = button("pin:scope:all:0").expect("Pin");
     let ignore = button("pin:scope:all:1").expect("Ignore");
@@ -1622,9 +1684,18 @@ fn pins_with(app: &adw::Application, held_kind: &str) {
     super::wait_for_focus(&shell, &again);
     let mut then = after_pin.clone();
     then["revision"] = json!(6);
-    scratch.put("answer-significance", &then);
-    ignore_clicked(&page, "pin:scope:all:1");
+    // Go answers that the parameter is ignored now: it has one button, the first, and focus goes to it from the second.
+    then["significance"][1]["pinned"] = json!("ignored");
+    scratch.answer("significance", &id, &then);
+    press_with_focus(&shell, &page, "pin:scope:all:1");
     settled(&shell, "an ignore");
+    super::wait_for_focus(
+        &shell,
+        &page
+            .named_control("pin:scope:all:0")
+            .expect("Stop ignoring"),
+    );
+    assert!(page.named_control("pin:scope:all:1").is_none());
     let sent: Value =
         serde_json::from_slice(&std::fs::read(scratch.0.join("stdin-significance")).unwrap())
             .unwrap();
@@ -1633,7 +1704,7 @@ fn pins_with(app: &adw::Application, held_kind: &str) {
         (Some("ignored"), Some(5))
     );
     then["revision"] = json!(7);
-    scratch.put("answer-significance", &then);
+    scratch.answer("significance", &id, &then);
     ignore_clicked(&page, "pin:flag:-race:0");
     settled(&shell, "an unpin");
     let sent: Value =
@@ -1649,6 +1720,310 @@ fn pins_with(app: &adw::Application, held_kind: &str) {
         3,
         "{:?}",
         page.successes_announced()
+    );
+    shell.window.destroy();
+}
+
+/// Takes keyboard focus on the control, then presses it.
+fn press_with_focus(
+    shell: &Rc<Shell>,
+    page: &agent_queue::learning_page::LearningPage,
+    name: &str,
+) {
+    let button = page
+        .named_control(name)
+        .unwrap_or_else(|| panic!("no {name}"))
+        .downcast::<gtk::Button>()
+        .unwrap();
+    button.grab_focus();
+    wait_for_focus(shell, &button);
+    button.emit_clicked();
+}
+
+/// Picks two groups of the list and merges them into the second, as the person does: the add buttons, Merge, the question.
+fn merge_two(page: &agent_queue::learning_page::LearningPage, first: &str, second: &str) {
+    let c = page.change_controls();
+    // A refused merge keeps the selection, so asking again picks nothing again.
+    if !c.bar.is_visible() {
+        page.toggle_of(first).unwrap().emit_clicked();
+        page.toggle_of(second).unwrap().emit_clicked();
+    }
+    assert!(
+        c.merge.is_sensitive(),
+        "Merge is on with two groups picked: bar {:?}, error {:?}",
+        c.bar_text.label(),
+        page.change_error_shown()
+    );
+    c.merge.emit_clicked();
+    let question = page.question().expect("a merge asks first");
+    question
+        .extra_child()
+        .and_then(|row| row.last_child())
+        .and_downcast::<gtk::DropDown>()
+        .unwrap()
+        .set_selected(1);
+    respond(&question, "accept");
+}
+
+/// A merge is asked from the list, with no group open, so what it says belongs where the person is looking: beside the list, or in
+/// the pane of the group that was kept when that pane covers the list. At 500 px, at 960 px (the width the window opens at: the
+/// pane covers the list) and at 1400 px (the pane is beside it), a refusal stays until the person acts, whatever is read after it, and a result is shown, told once,
+/// and does not leave the next Escape with nothing to close.
+fn outcome_of_a_merge(app: &adw::Application) {
+    // The narrow width, the width the window opens at, and a wide one with the pane beside the list.
+    for width in [500, 960, 1400] {
+        let narrow_window = width < 1100;
+        let (scratch, shell) = page_over(app, "learning-outcome");
+        let page = shell.learning();
+        if narrow_window {
+            at(&shell, width);
+        } else {
+            assert!(shell.escape(), "the first group opens beside the list");
+        }
+        assert!(page.selected().is_none() && !page.widget.shows_sidebar());
+        let ids: Vec<String> = page
+            .row_widgets()
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect();
+        let (a, b) = (ids[0].clone(), ids[1].clone());
+        scratch.asked();
+        let said = |text: &str| copy::CONFIRM_FAILED.replace("{}", text);
+
+        // Go refuses the merge (the list changed since): its sentence is beside the list, with no group opened for it.
+        scratch.put("revision", &json!(9));
+        scratch.answer("combine", &b, &after(&b, "Never shown", 10, "Not applied."));
+        merge_two(&page, &a, &b);
+        settled(&shell, "a refused merge");
+        let refused = said("Learning changed since you opened it; refresh before saving");
+        assert_eq!(page.change_error_shown().as_deref(), Some(refused.as_str()));
+        assert!(
+            !page.outcome_in_pane() && page.selected().is_none() && !page.widget.shows_sidebar()
+        );
+        assert_eq!(
+            page.failures_announced(),
+            std::slice::from_ref(&refused),
+            "told once"
+        );
+        // Reads do not take it away, and the next Escape has nothing to close.
+        page.reload();
+        settled(&shell, "Refresh after a refusal");
+        if narrow_window {
+            // (Beside the list a new page opens its first group, which is the person's own doing.)
+            page.controls().next.emit_clicked();
+            settled(&shell, "a page step after a refusal");
+        }
+        assert_eq!(page.change_error_shown().as_deref(), Some(refused.as_str()));
+        assert!(page.selected().is_none() && !shell.escape());
+        assert_eq!(
+            page.failures_announced().len(),
+            1,
+            "a read does not tell it again"
+        );
+        // The person acts: opening a group reads it, and the sentence is theirs to have read.
+        let rows = page.row_widgets();
+        page.controls()
+            .list
+            .emit_by_name::<()>("row-activated", &[&rows[0].1]);
+        settled(&shell, "a group opened");
+        assert!(page.change_error_shown().is_none());
+        assert!(shell.escape());
+        wait_for_focus_in(&shell, &rows[0].1);
+
+        // The merge is applied: the group that was kept opens, its result is on screen and told once.
+        scratch.put("revision", &json!(3));
+        scratch.answer(
+            "combine",
+            &b,
+            &after(
+                &b,
+                &rows_label(&page, &b),
+                4,
+                "Merged 1 group into ‘Go bench’.",
+            ),
+        );
+        merge_two(&page, &a, &b);
+        settled(&shell, "a merge");
+        assert_eq!(page.selected().as_deref(), Some(b.as_str()));
+        assert!(
+            page.widget.shows_sidebar(),
+            "the group that was kept is shown"
+        );
+        until(&shell, "the result shown", || {
+            page.applied_shown().is_some()
+        });
+        assert_eq!(
+            page.applied_shown().as_deref(),
+            Some("Merged 1 group into ‘Go bench’.")
+        );
+        assert_eq!(
+            page.outcome_in_pane(),
+            narrow_window,
+            "the result is in the pane when it covers the list, beside the list when not"
+        );
+        assert_eq!(
+            page.successes_announced(),
+            ["Merged 1 group into ‘Go bench’."]
+        );
+        if narrow_window {
+            wait_for_focus_in(&shell, page.controls().close);
+        }
+        // Escape closes what the merge opened, and the one after has nothing left to close.
+        assert!(shell.escape());
+        assert!(page.selected().is_none() && !shell.escape());
+        shell.window.destroy();
+    }
+}
+
+/// Working in a group: a narrower window does not close it over typed corrections or a change on its way, a group's add buttons
+/// are made once however often it is drawn again, and the focus of a parameter or a workload that leaves is kept. (Each window
+/// narrows once: libadwaita 1.5 logs a GTK critical on a second narrow, wide and narrow again, with no Learning change in play.)
+fn working_in_a_group(app: &adw::Application) {
+    // Typed and not saved: the window narrows and the group stays, with the text.
+    let (_scratch, shell) = page_over(app, "learning-typed");
+    let page = shell.learning();
+    let c = page.change_controls();
+    let id = page.detail().unwrap().profile.id.clone();
+    c.name.set_text("Typed and not saved");
+    narrow(&shell);
+    assert_eq!(page.selected().as_deref(), Some(id.as_str()));
+    assert!(page.widget.shows_sidebar());
+    assert_eq!(c.name.text(), "Typed and not saved");
+    shell.window.destroy();
+
+    // A change on its way: the group it is about stays open, and its result is shown.
+    let (scratch, shell) = page_over(app, "learning-mutating");
+    let page = shell.learning();
+    let c = page.change_controls();
+    scratch.answer("edit", &id, &after(&id, "Renamed tests", 4, "Group saved."));
+    let held = scratch.hold("edit");
+    c.name.set_text("Renamed tests");
+    c.save.emit_clicked();
+    narrow(&shell);
+    assert_eq!(page.selected().as_deref(), Some(id.as_str()));
+    scratch.release("edit", held);
+    settled(&shell, "a save while the window narrowed");
+    assert_eq!(page.selected().as_deref(), Some(id.as_str()));
+    until(&shell, "the result shown", || {
+        page.applied_shown().is_some()
+    });
+    assert_eq!(page.applied_shown().as_deref(), Some("Group saved."));
+    shell.window.destroy();
+
+    // A group asked for while a change runs (a row, a job's link) is not opened, and the person is told so.
+    let (scratch, shell) = page_over(app, "learning-after");
+    let page = shell.learning();
+    let c = page.change_controls();
+    let other = page.row_widgets()[1].0.clone();
+    scratch.put(
+        &format!("detail-{other}"),
+        &after(&other, "Other group", 3, ""),
+    );
+    scratch.answer("edit", &id, &after(&id, "Renamed tests", 4, "Group saved."));
+    let held = scratch.hold("edit");
+    c.name.set_text("Renamed tests");
+    c.save.emit_clicked();
+    shell.open_learning(&other);
+    assert_eq!(
+        page.selected().as_deref(),
+        Some(id.as_str()),
+        "the group the change is about stays until it is answered"
+    );
+    assert_eq!(
+        page.change_error_shown().as_deref(),
+        Some(copy::OPEN_WHEN_DONE)
+    );
+    scratch.release("edit", held);
+    settled(&shell, "a link followed during a change");
+    assert_eq!(page.selected().as_deref(), Some(id.as_str()));
+    assert_eq!(page.applied_shown().as_deref(), Some("Group saved."));
+    assert!(page.change_error_shown().is_none());
+    shell.window.destroy();
+
+    // Once the person has worked in a group it is theirs: a narrow window does not close it for them either.
+    let (scratch, shell) = page_over(app, "learning-worked");
+    let page = shell.learning();
+    let c = page.change_controls();
+    scratch.answer("edit", &id, &after(&id, "Renamed tests", 4, "Group saved."));
+    c.name.set_text("Renamed tests");
+    c.save.emit_clicked();
+    settled(&shell, "a save");
+    narrow(&shell);
+    assert_eq!(page.selected().as_deref(), Some(id.as_str()));
+    shell.window.destroy();
+
+    let (scratch, shell) = page_over(app, "learning-working");
+    let page = shell.learning();
+    let c = page.change_controls();
+    // The add buttons: as many as the group has workloads, however often it is drawn again.
+    let members = page.detail().unwrap().members.len();
+    assert!(members > 0);
+    assert_eq!(page.member_toggle_count(), members);
+    for round in 0..6 {
+        page.controls().reload.emit_clicked();
+        settled(&shell, "Reload Group");
+        assert_eq!(page.member_toggle_count(), members, "draw {round}");
+    }
+    scratch.answer("edit", &id, &after(&id, "Again", 4, "Group saved."));
+    c.name.set_text("Again");
+    c.save.emit_clicked();
+    settled(&shell, "a second save");
+    assert_eq!(page.member_toggle_count(), members, "after a change");
+
+    // A list read that was on its way when a change was applied does not use up what the change said: the read after it, which
+    // fails, says the correction was saved. An add button works while the list is being read.
+    let held = scratch.hold("list");
+    page.reload();
+    let first = page.row_widgets()[0].0.clone();
+    page.toggle_of(&first).unwrap().emit_clicked();
+    assert!(c.bar.is_visible(), "a list being read does not stop a pick");
+    c.clear.emit_clicked();
+    scratch.answer("edit", &id, &after(&id, "While reading", 5, "Group saved."));
+    c.name.set_text("While reading");
+    c.save.emit_clicked();
+    std::fs::write(scratch.0.join("fail-list"), "Learning is locked.").unwrap();
+    scratch.release("list", held);
+    settled(&shell, "a save while the list was read");
+    assert_eq!(
+        page.error_shown().as_deref(),
+        Some("The correction was saved, but the list could not refresh. Learning is locked.")
+    );
+    std::fs::remove_file(scratch.0.join("fail-list")).unwrap();
+    page.reload();
+    settled(&shell, "the list again");
+
+    // A minimum that would read as a thousand if it were typed (1152 MiB is "1.125" GiB) is shown so that the page can read it
+    // back; the unit switch converts the number Go sent, and a save sends that number whatever was edited beside it.
+    let mut found = json_of("learning-detail.json");
+    found["profile"]["id"] = json!(id);
+    found["profile"]["memoryFloorBytes"] = json!(1152 * 1_048_576_i64);
+    found["profile"]["cpuFloorCores"] = json!(2.125);
+    scratch.put("detail", &found);
+    scratch.put("revision", &json!(3));
+    page.controls().reload.emit_clicked();
+    settled(&shell, "a group with minimums");
+    assert_eq!(
+        (c.memory.text().as_str(), c.cpu.text().as_str()),
+        ("1.1250", "2.1250")
+    );
+    c.unit.set_selected(1);
+    assert_eq!(c.memory.text(), "1152");
+    c.unit.set_selected(0);
+    assert_eq!(c.memory.text(), "1.1250");
+    assert!(
+        !page.has_unsaved_corrections(),
+        "what the page shows is not an edit"
+    );
+    c.name.set_text("Renamed again");
+    assert!(page.has_unsaved_corrections());
+    scratch.answer("edit", &id, &after(&id, "Renamed again", 4, "Group saved."));
+    c.save.emit_clicked();
+    settled(&shell, "a save with minimums");
+    let sent: Value =
+        serde_json::from_slice(&std::fs::read(scratch.0.join("stdin-edit")).unwrap()).unwrap();
+    assert_eq!(
+        sent,
+        json!({"revision": 3, "label": "Renamed again", "memoryFloorBytes": 1152 * 1_048_576_i64, "cpuFloorCores": 2.125})
     );
     shell.window.destroy();
 }
@@ -1692,10 +2067,7 @@ fn pending_changes(app: &adw::Application) {
 
     // A save that Go will refuse is held; everything that would replace the page waits for it.
     scratch.put("revision", &json!(9));
-    scratch.put(
-        "answer-edit",
-        &after(&id, "Never shown", 10, "Not applied."),
-    );
+    scratch.answer("edit", &id, &after(&id, "Never shown", 10, "Not applied."));
     let held = scratch.hold("edit");
     c.save.grab_focus();
     wait_for_focus(&shell, c.save);
@@ -1774,7 +2146,7 @@ fn pending_changes(app: &adw::Application) {
     // After one that was applied it says what the Mac says.
     std::fs::remove_file(scratch.0.join("fail-list")).unwrap();
     scratch.put("revision", &json!(3));
-    scratch.put("answer-edit", &after(&id, "Another try", 4, "Group saved."));
+    scratch.answer("edit", &id, &after(&id, "Another try", 4, "Group saved."));
     c.save.emit_clicked();
     std::fs::write(scratch.0.join("fail-list"), "Learning is locked.").unwrap();
     settled(&shell, "an applied change and a failed list");
