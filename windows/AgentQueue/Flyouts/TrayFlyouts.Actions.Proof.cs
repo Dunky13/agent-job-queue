@@ -217,6 +217,8 @@ internal sealed partial class TrayFlyouts
         tray.Deliver(NativeMethods.NIN_KEYSELECT);
         tray.Deliver(NativeMethods.WM_CONTEXTMENU, at.Item1, at.Item2);
         check("once the app is quitting the icon's clicks open neither the panel nor the menu, and answer without opening the window", !Panel.IsOpen && !Menu.IsOpen && !main.IsShown && (Panel.Opens, Menu.Opens) == before);
+        // The window was hidden for that check; the launch check captures it next.
+        main.Reveal();
     }
 }
 #endif
