@@ -360,6 +360,9 @@ fn main() -> ExitCode {
             if options.hide_page {
                 window.hide_page_for_debug();
             }
+            if matches!(source, Source::Fixture(..)) {
+                window.preselect(&options.pick);
+            }
             if options.probe {
                 window.probe_inspector();
             }

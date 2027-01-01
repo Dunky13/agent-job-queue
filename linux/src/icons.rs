@@ -3,7 +3,7 @@
 //! what it needs in its GResource instead of trusting the system theme (GNOME HIG). The host theme wins when it has a name
 //! (GTK treats resource paths as a fallback), so the platform's own icon shows where there is one.
 //!
-//! Provenance: the nine SVGs under `data/icons` were drawn for this project on the 16 px grid, under the repository's MIT
+//! Provenance: the ten SVGs under `data/icons` were drawn for this project on the 16 px grid, under the repository's MIT
 //! licence. They are not copied or derived from Adwaita's or GNOME's icon sets (CC-BY-SA 3.0 / LGPL-3.0), whose licences
 //! are not this repository's.
 
@@ -12,13 +12,14 @@ use gtk::gio;
 use gtk::glib;
 
 /// Every themed icon name the app puts on screen (the tray's own mark icons are written by `tray`).
-pub const USED: [&str; 25] = [
+pub const USED: [&str; 26] = [
     "computer-symbolic",
     "dialog-error-symbolic",
     "dialog-warning-symbolic",
     "document-open-symbolic",
     "document-properties-symbolic",
     "edit-copy-symbolic",
+    "go-bottom-symbolic",
     "go-next-symbolic",
     "go-previous-symbolic",
     "go-top-symbolic",
@@ -41,9 +42,10 @@ pub const USED: [&str; 25] = [
 ];
 
 /// The names the app brings itself (`data/icons.gresource.xml`): a test checks each is served from the resource.
-pub const BUNDLED: [&str; 9] = [
+pub const BUNDLED: [&str; 10] = [
     "computer-symbolic",
     "document-properties-symbolic",
+    "go-bottom-symbolic",
     "go-top-symbolic",
     "help-about-symbolic",
     "phone-symbolic",
