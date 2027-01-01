@@ -186,8 +186,9 @@ function Test-PartsDrawn($Bitmap, $Parts) {
   return $true
 }
 
-# Polls frames from $Grab (which returns a bitmap the caller disposes) until one has settled, saves it, and says how many it took.
-function Save-Settled([string]$Name, [scriptblock]$Grab, $Parts = @()) {
+# Polls frames from $Grab (which returns a bitmap the caller disposes) until one has settled, saves it, and says how many it took. $CapturedBy names the case
+# whose picture this one's end state is on purpose: the frame must still be drawn and unchanging, and is then neither saved nor compared with the saved ones.
+function Save-Settled([string]$Name, [scriptblock]$Grab, $Parts = @(), [string]$CapturedBy = '') {
   # An `if` that finds no parts hands back $null, not an empty list: a missing part is no part.
   $Parts = @($Parts | Where-Object { $null -ne $_ })
   $deadline = (Get-Date).AddSeconds(30)
@@ -203,7 +204,11 @@ function Save-Settled([string]$Name, [scriptblock]$Grab, $Parts = @()) {
         $share = [Frames]::DominantShare($bitmap)
         $frames++
         $partsDrawn = Test-PartsDrawn $bitmap $Parts
-        if (Test-Settled $share $hash $previous $savedFrames $partsDrawn) {
+        if (Test-Settled $share $hash $previous $(if ($CapturedBy) { @{} } else { $savedFrames }) $partsDrawn) {
+          if ($CapturedBy) {
+            Write-Host "${Name}: drawn; the page in this state is captured by '$CapturedBy'."
+            return
+          }
           $savedFrames[$hash] = $Name
           $bitmap.Save((Join-Path $Output "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
           Write-Host ('{0}: saved after {1} frames, dominant colour {2:P1}' -f $Name, $frames, $share)
@@ -226,7 +231,7 @@ function Save-Settled([string]$Name, [scriptblock]$Grab, $Parts = @()) {
 }
 
 # The app's window, its bounds read again on every poll.
-function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process, $Parts = @()) {
+function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process, $Parts = @(), [string]$CapturedBy = '') {
   Save-Settled $Name {
     $rect = New-Object Native+RECT
     $status = [Native]::DwmGetWindowAttribute($Process.MainWindowHandle, 9, [ref]$rect, [System.Runtime.InteropServices.Marshal]::SizeOf($rect))
@@ -238,7 +243,7 @@ function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process,
     $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
     try { $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size) } finally { $graphics.Dispose() }
     return $bitmap
-  } $Parts
+  } $Parts $CapturedBy
 }
 
 # The whole primary screen, where an open notification-area menu stands over the taskbar.
@@ -294,7 +299,7 @@ $finishingLine = 'Waiting for the helpers to finish…'
 
 # $Prove is the page proof the case asserts: 'system' (the System page's), 'scheduling', 'general' and 'agents' (theirs, with a UI Automation read of the controls), 'agent-rows' (the Agents page over the answer in $AgentsFile: its rows and switches read in the process and from outside it), 'agents-unavailable' (its first read failing with the injected sentence in $AgentsFile), 'agents-input' and 'agents-input-refused' (the same page driven by real key presses, read from the journal the app writes), 'meters' (the Queue page's meters and notes), 'hint' (its advice hint), 'queue-input' (picking waiting jobs with real keys and clicks, read from the journal) or 'login' (a recorded sign-in state, which $Login describes: the switch, whether it can be used, whether Startup apps is offered and the sentence). $FixturePath and $Now
 # replace the Mac's recorded queue and its clock pin; $Jobs and $Rows are what that recording holds.
-function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false, [string]$Prove = '', [string]$FixturePath = '', [string]$Now = '', [int]$Jobs = 3, [int]$Rows = 3, [hashtable]$Login = @{}, [string]$AgentsFile = '') {
+function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false, [string]$Prove = '', [string]$FixturePath = '', [string]$Now = '', [int]$Jobs = 3, [int]$Rows = 3, [hashtable]$Login = @{}, [string]$AgentsFile = '', [string]$CapturedBy = '') {
   $report = Join-Path $Output "$Name.json"
   # The side files a case writes beside its report (the journal, the release of a held change) go with it, so a rerun into the same directory starts clean.
   Remove-Item -ErrorAction SilentlyContinue $report, "$report.journal", "$report.release"
@@ -1009,7 +1014,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Write-Host "${Name}: proved; the page in this state is captured by the case without the proof."
       return
     }
-    Save-SettledWindow $Name $process $parts
+    Save-SettledWindow $Name $process $parts $CapturedBy
   } catch {
     Save-Screen $Name
     throw
@@ -1650,10 +1655,11 @@ Invoke-Case 'panel-proof' @('--prove-panel', '--window-state', $keptPlace) $fals
 $kept = (Get-Content -Raw (Join-Path $Output 'panel-proof.json') | ConvertFrom-Json).frame
 if (-not (Test-Path $keptPlace) -or (Get-Content -Raw $keptPlace) -ne $kept) { throw "closing the window kept '$(Get-Content -Raw -ErrorAction SilentlyContinue $keptPlace)', not its size and place '$kept'." }
 # The kept place is put back where a monitor is, one no monitor has is not, and a maximized window comes back maximized over its place.
-foreach ($case in @(@{ name = 'window-place-restored'; place = '24 16 940 620'; restored = $true; maximized = $false }, @{ name = 'window-place-off-screen'; place = '-30000 -30000 940 620'; restored = $false; maximized = $false }, @{ name = 'window-place-maximized'; place = '24 16 940 620 maximized'; restored = $false; maximized = $true })) {
+foreach ($case in @(@{ name = 'window-place-restored'; place = '24 16 940 620'; restored = $true; maximized = $false }, @{ name = 'window-place-off-screen'; place = '-30000 -30000 940 620'; restored = $false; maximized = $false; capturedBy = 'queue-light' }, @{ name = 'window-place-maximized'; place = '24 16 940 620 maximized'; restored = $false; maximized = $true })) {
   $state = Join-Path $Output "$($case.name).txt"
   Set-Content -NoNewline -Path $state -Value $case.place
-  Invoke-Case $case.name @('--window-state', $state) $false
+  # A window that is not put back is the queue page as every launch shows it.
+  Invoke-Case $case.name @('--window-state', $state) $false -CapturedBy "$($case['capturedBy'])"
   $report = Get-Content -Raw (Join-Path $Output "$($case.name).json") | ConvertFrom-Json
   if (($report.frame -eq $case.place) -ne $case.restored -or $report.frame -like '-30000 *' -or [bool]$report.maximized -ne $case.maximized) { throw "$($case.name): the window is at '$($report.frame)', maximized $($report.maximized), for the kept place '$($case.place)'." }
 }
