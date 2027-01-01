@@ -7,13 +7,18 @@ namespace AgentQueue.Flyouts;
 /// </summary>
 internal static class PanelJournal
 {
+    private static readonly Lock Writing = new();
     private static string? path;
 
     public static void Open(string file) => path = file;
 
+    // Locked: the slow supervise writes from the thread that stops the helpers.
     public static void Write(string line)
     {
-        if (path is not null) File.AppendAllText(path, line + Environment.NewLine);
+        lock (Writing)
+        {
+            if (path is not null) File.AppendAllText(path, line + Environment.NewLine);
+        }
     }
 }
 #endif

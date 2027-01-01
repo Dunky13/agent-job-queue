@@ -222,7 +222,8 @@ internal sealed partial class QuickPanel
         // Closing it with Alt+F4 hides it as Escape does; the app keeps running.
         window.AppWindow.Closing += (_, closing) =>
         {
-            if (stopped) return; // the app is quitting and closes this window for good
+            // The app is quitting and closes this window for good (CloseWindow hides it first). A panel shown again while the quit waits for the helpers still only hides.
+            if (stopped && !state.IsOpen) return;
             closing.Cancel = true;
             CloseFor(PanelClosed.Escape);
         };

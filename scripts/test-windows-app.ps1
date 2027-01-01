@@ -1541,14 +1541,15 @@ Invoke-MenuKeysCase 'click'
 # Quit from the menu by the keyboard (Down to Quit, Enter), as a person does after Win+B and the menu key: the app must end on its own, whatever the window shows, and the next launch
 # must be the only app (a half quit once left the process alive without its lock, and the next launch ran beside it). plain: the window behind the menu; setup: the setup page is up;
 # dialog: the Ask agent dialog is open; panelmenu: the quick panel was opened first and the menu after it, the order of that run on a real PC; panel: the panel is open when the
-# installer's `--quit` arrives. A quit that only its fallback ended fails: the fallback says so in crash.log ("Quit: ..."). These runs have no helpers (a fixture has none); the
+# installer's `--quit` arrives; stopwait and waited: a helper is slow to stop (--slow-helpers), the panel opens from the icon during the wait, and Stop waiting is pressed in it, or
+# not, so the app ends the helpers at their grace. A quit that only its fallback ended fails: the fallback says so in crash.log ("Quit: ..."). The first five have no helpers (a fixture has none); the
 # quit with real helpers, held while a second quit arrives, is in test-windows-app-supervise.ps1.
 function Invoke-MenuQuitCase([string]$Variant) {
   $name = "menu-quit-$Variant"
   $report = Join-Path $Output "$name.json"
   $nextReport = Join-Path $Output "$name-next.json"
   $crashLog = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'AgentQueue/app/crash.log'
-  Remove-Item -ErrorAction SilentlyContinue $report, "$report.panel", "$report.flyout", $nextReport, $crashLog
+  Remove-Item -ErrorAction SilentlyContinue $report, "$report.panel", "$report.flyout", "$report.quit", $nextReport, $crashLog
   $waiters = @((New-Object FileWaiter $report), (New-Object FileWaiter "$report.panel"), (New-Object FileWaiter "$report.flyout"), (New-Object FileWaiter $nextReport))
   $reports, $journal, $described, $nextReports = $waiters
   $process = $null
@@ -1562,6 +1563,8 @@ function Invoke-MenuQuitCase([string]$Variant) {
       'dialog' { @('--open-tray-menu', '--page', 'System', '--advice-fixture', $advice, '--assist-fixture', (Join-Path $fixtures 'assist-prepared.json'), '--assist-open') }
       'panelmenu' { @('--open-panel', '--open-tray-menu') }
       'panel' { @('--open-panel') }
+      'stopwait' { @('--slow-helpers') }
+      'waited' { @('--slow-helpers') }
       default { @('--open-tray-menu') }
     }
     $process = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
@@ -1571,6 +1574,16 @@ function Invoke-MenuQuitCase([string]$Variant) {
       Wait-Until { Journal-Has 'panel opened mouse' } 30 "${name}: the panel did not open"
       # The installer's own quit, with the panel open.
       $asking = Start-Process -FilePath $exe -ArgumentList @('--quit', '--wait-seconds', '60') -PassThru
+      if (-not $asking.WaitForExit(90000)) { Stop-Process -Id $asking.Id -Force; throw "${name}: the quit command did not end within 90 seconds." }
+      if ($asking.ExitCode -ne 0) { throw "${name}: the quit command ended with $($asking.ExitCode), expected 0 (gone)." }
+    } elseif (@('stopwait', 'waited') -contains $Variant) {
+      $asking = Start-Process -FilePath $exe -ArgumentList @('--quit', '--wait-seconds', '60') -PassThru
+      # The panel opening is the proof that the app still follows the helpers once it quits: its icon answers only while Stop waiting is offered.
+      Wait-Until { Journal-Has 'panel opened mouse' } 30 "${name}: the panel did not open while the quit waited for the helpers"
+      if ($Variant -eq 'stopwait') {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Invoke 'Stop waiting' | Write-Host
+        if ($LASTEXITCODE -ne 0) { throw "${name}: Stop waiting could not be pressed in the panel." }
+      }
       if (-not $asking.WaitForExit(90000)) { Stop-Process -Id $asking.Id -Force; throw "${name}: the quit command did not end within 90 seconds." }
       if ($asking.ExitCode -ne 0) { throw "${name}: the quit command ended with $($asking.ExitCode), expected 0 (gone)." }
     } else {
@@ -1590,6 +1603,13 @@ function Invoke-MenuQuitCase([string]$Variant) {
     # The app ends on its own: the process is gone, not merely its window or its icon.
     if (-not $process.WaitForExit(90000)) { throw "${name}: the app was still running 90 seconds after Quit ($(if ($process.Responding) { 'its window answers' } else { 'its window does not answer' }))." }
     if ($process.ExitCode -ne 0) { throw "${name}: the app ended with exit code $($process.ExitCode), expected 0." }
+    if (@('stopwait', 'waited') -contains $Variant) {
+      $ended = (Get-Content -Raw "$report.quit" | ConvertFrom-Json).Path
+      $expected = if ($Variant -eq 'stopwait') { 'graceful' } else { 'forced' }
+      if ($ended -ne $expected) { throw "${name}: the helpers' stop was '$ended', expected '$expected'." }
+      $sent = @(Get-Content "$report.panel" | Where-Object { $_ -eq 'supervise {"command":"stop-waiting"}' }).Count
+      if ($sent -ne $(if ($Variant -eq 'stopwait') { 1 } else { 0 })) { throw "${name}: supervise got stop-waiting $sent times." }
+    }
     $fallback = @(if (Test-Path $crashLog) { Get-Content $crashLog | Where-Object { $_ -match 'Quit:' } })
     if ($fallback.Count -ne 0) { throw "${name}: the quit needed its fallback: $($fallback -join ' | ')" }
     $left = @(Get-Process -Name AgentQueue -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
@@ -1610,7 +1630,7 @@ function Invoke-MenuQuitCase([string]$Variant) {
     foreach ($left in @($process, $next)) { if ($null -ne $left -and -not $left.HasExited) { Stop-Process -Id $left.Id -Force; $left.WaitForExit() } }
   }
 }
-foreach ($variant in 'plain', 'setup', 'dialog', 'panelmenu', 'panel') { Invoke-MenuQuitCase $variant }
+foreach ($variant in 'plain', 'setup', 'dialog', 'panelmenu', 'panel', 'stopwait', 'waited') { Invoke-MenuQuitCase $variant }
 # The proof in the process: a hidden panel does no work, how it is placed, what it shows, the keyboard's way through it, the menu's rows and when it closes.
 Invoke-Case 'panel-proof' @('--prove-panel') $false $false '' $false $false 'panel' $windowsShifted $windowsNow 4 4
 

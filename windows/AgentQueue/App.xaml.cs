@@ -137,6 +137,15 @@ public partial class App : Application, IDisposable
             supervisor.Changed += () => queue.TryEnqueue(OnSupervisorChanged);
             Fault.Run(() => supervisor.StartAsync()); // off the UI thread inside: the restore, the build probe and the setup question start processes and read files
         }
+#if TEST_HOOKS
+        if (options.SlowHelpers)
+        {
+            var slow = new SlowStopSupervise();
+            supervisor = new HelperSupervisor(AppContext.BaseDirectory, AppBuild.Number, slow, slow);
+            supervisor.Changed += () => queue.TryEnqueue(OnSupervisorChanged);
+            Fault.Run(() => supervisor.StartAsync());
+        }
+#endif
         // With helpers to supervise, the first read waits for supervise to report Ready or Failed: before that no daemon
         // answers, and the read would only show a "Cannot load the queue" error under the Starting bar.
         if (supervisor is null) StartMonitor();
@@ -293,6 +302,9 @@ public partial class App : Application, IDisposable
         // The wait is over: a panel or menu opened for Stop waiting has nothing left to offer.
         if (Volatile.Read(ref quitting) == 1 && !line.CanStopWaiting) flyouts?.Stop();
         window?.ShowStartup(line, helpers.RetryAsync, helpers.StopWaitingAsync);
+#if TEST_HOOKS
+        if (line.CanStopWaiting) OpenPanelDuringTheWait();
+#endif
         window?.ShowSetup(helpers.Setup, helpers.CheckAgainAsync, helpers.SuperviseProcessId != 0);
         if (helpers.Startup is Startup.Ready or Startup.Failed) StartMonitor();
         OnQueueChanged();
