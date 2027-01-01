@@ -23,7 +23,7 @@ func runPackageManagerBound(t *testing.T, body string) (int, string, string) {
 	logs := t.TempDir()
 	script := "fail() { echo \"FAILED: $*\" >&2; exit 1; }\nsource " + lib + "\n" + body
 	command := exec.Command("/bin/bash", "-c", script)
-	command.Env = append(os.Environ(), "PM_LOG_DIR="+logs)
+	command.Env = append(os.Environ(), "PM_LOG_DIR="+logs, "PM_KILL_AFTER=1")
 	output, err := command.CombinedOutput()
 	code := 0
 	if err != nil {
@@ -57,18 +57,26 @@ func TestAStalledPackageManagerFailsNamingWhatStalled(t *testing.T) {
 	}
 }
 
+func TestAPackageManagerThatIgnoresTermIsKilledAndNamedAsStalled(t *testing.T) {
+	code, output, _ := runPackageManagerBound(t, `pm 'downloading build 7 (rpm)' 1 bash -c 'trap "" TERM; echo "Downloading packages"; while :; do tail -f /dev/null; done'`)
+	if code == 0 || !strings.Contains(output, "gave up after 1s on: downloading build 7 (rpm)") || !strings.Contains(output, "Downloading packages") {
+		t.Fatalf("a command that ignores TERM must end named as stalled, with its output shown, got status %d and %q", code, output)
+	}
+}
+
 func TestEveryPackageManagerCallInThePackageTestIsBoundedAndKeepsItsOutput(t *testing.T) {
 	body, err := os.ReadFile("../../scripts/test-linux-package-inner.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
 	managers := regexp.MustCompile(`\b(apt-get|dnf|pacman)\b`)
+	bounded := regexp.MustCompile(`\bpm ['"]`)
 	for number, line := range strings.Split(string(body), "\n") {
 		code, _, _ := strings.Cut(line, "#")
 		if !managers.MatchString(code) || strings.Contains(code, "apt_bound=") || strings.Contains(code, "dnf_bound=") {
 			continue
 		}
-		if !strings.Contains(code, "pm ") {
+		if !bounded.MatchString(code) {
 			t.Errorf("line %d runs a package manager outside pm, with no limit of its own: %s", number+1, strings.TrimSpace(line))
 		}
 		if strings.Contains(code, "/dev/null") {
