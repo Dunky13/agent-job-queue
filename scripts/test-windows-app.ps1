@@ -1478,10 +1478,14 @@ foreach ($theme in 'light', 'dark') {
 # The panel and the menu in High Contrast, which is turned on for these two captures and put back whatever happens. The contrast theme draws them in the system's own colors
 # (the panel is a solid window there, not Acrylic).
 if (-not [Flyouts]::HighContrast($true)) { throw 'Windows refused the High Contrast theme, so the panel and the menu cannot be captured in it.' }
+# On a contrast theme the desktop, the window and the panel are all black (or white): a drawn screen has one colour over more than the 90 % a page has elsewhere, while a screen that
+# has not drawn is still 99.5 % of one, so the limit is raised for these two captures only.
+$MaxDominantShare = 0.97
 try {
   Invoke-Case 'panel-high-contrast' @('--open-panel') $false $false '' $false $true '' $windowsShifted $windowsNow 4 4
   Invoke-Case 'panel-menu-high-contrast' @('--open-tray-menu') $false $false '' $false $true '' $windowsShifted $windowsNow 4 4
 } finally {
+  $MaxDominantShare = 0.9
   [void][Flyouts]::HighContrast($false)
 }
 

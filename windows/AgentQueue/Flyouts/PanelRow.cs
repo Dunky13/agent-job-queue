@@ -43,6 +43,9 @@ internal sealed class PanelRow : ListViewItem
         grid.Children.Add(text);
         Content = grid;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        // A list item has no vertical padding of its own: without it the focus ring cuts through the labels' last line.
+        Padding = new Thickness(Ui.Space(3), Ui.Space(2), Ui.Space(3), Ui.Space(2));
+        MinHeight = 0;
     }
 
     public Job? Job { get; private set; }
