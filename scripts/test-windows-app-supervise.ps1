@@ -15,7 +15,9 @@
 #                  once, and the page is watched for the whole recovery;
 #   setup-unsound  a missing program stops the start: the page says so (and is shown to be in the control view), supervise and the daemon never run, and once
 #                  the program is back the app asks again by itself and the helpers come up;
-#   setup-missing  the same with agent-heavy.exe itself gone: the page says so, with Download current release.
+#   setup-missing  the same with agent-heavy.exe itself gone: the page names the file, with Download current release and Show affected file, as for any missing program.
+#   menu-quit      Quit from the icon's menu by the keyboard over the real helpers (the setup page asked for, the panel opened, then the menu), supervise held
+#                  while the installer's --quit arrives as a second quit; the app ends on its own, the helpers are gone and the next launch is the only app (CI only).
 param(
   [Parameter(Mandatory)][string]$Publish,
   [Parameter(Mandatory)][string]$Output
@@ -298,7 +300,8 @@ function Invoke-SetupScenario([string]$Name, [string]$Kind) {
       Assert-That (-not [bool]$restarted.setup.everShown) 'the setup page came up when the app was started again at once.'
     } elseif ($Kind -eq 'unsound') {
       Assert-That ($result.startup -eq 'Failed') "the app started although a program is missing: $($result.startup) '$($result.startupMessage)'."
-      Assert-That ($result.startupMessage -like 'Setup needs attention: Agent Queue has a file that cannot be verified*') "the startup line says '$($result.startupMessage)'."
+      Assert-That ($result.startupMessage -like 'Setup needs attention: Agent Queue is missing a file*') "the startup line says '$($result.startupMessage)'."
+      Assert-That (@(@($result.setup.issues) -like '*agent-remote.exe is missing from the install folder*').Count -eq 1) "the page says '$(@($result.setup.issues) -join ' / ')', not that agent-remote.exe is missing."
       Assert-That ([bool]$result.setup.pageShown -and $result.setup.kind -eq 'Attention') "the setup page is not up for the requirement: $($result.setup | ConvertTo-Json -Compress)."
       Assert-That ((@($result.setup.buttons) -join '|') -eq 'Download current release|Show affected file|Quit|Check again') "the setup page's buttons are $(@($result.setup.buttons) -join '|')."
       Assert-That ($result.setup.focus -eq 'button Check again') "the keyboard is on '$($result.setup.focus)' when the page arrives ($($result.setup.focusWish))."
@@ -316,9 +319,9 @@ function Invoke-SetupScenario([string]$Name, [string]$Kind) {
       # agent-heavy.exe itself is gone (quarantined, say): the build cannot be read, and an ordinary start says so on the page with the one way out, not only in a line that is
       # hidden behind it. The program is put back and the helpers come up by themselves.
       Assert-That ($result.startup -eq 'Failed') "the app started although agent-heavy.exe is missing: $($result.startup) '$($result.startupMessage)'."
-      Assert-That ([bool]$result.setup.pageShown -and $result.setup.kind -eq 'Unavailable') "the setup page is not up for a missing agent-heavy.exe: $($result.setup | ConvertTo-Json -Compress)."
-      Assert-That ((@($result.setup.buttons) -join '|') -eq 'Download current release|Quit|Check again') "the setup page's buttons are $(@($result.setup.buttons) -join '|')."
-      Assert-That ($result.setup.note -like 'The build of the helpers on disk cannot be read*') "the page says '$($result.setup.note)'."
+      Assert-That ([bool]$result.setup.pageShown -and $result.setup.kind -eq 'Attention') "the setup page is not up for a missing agent-heavy.exe: $($result.setup | ConvertTo-Json -Compress)."
+      Assert-That ((@($result.setup.buttons) -join '|') -eq 'Download current release|Show affected file|Quit|Check again') "the setup page's buttons are $(@($result.setup.buttons) -join '|')."
+      Assert-That (@(@($result.setup.issues) -like '*agent-heavy.exe is missing from the install folder*').Count -eq 1) "the page says '$(@($result.setup.issues) -join ' / ')', not that agent-heavy.exe is missing."
       Assert-That (-not $result.superviseProcessId) 'supervise started although agent-heavy.exe is missing.'
       Copy-Item (Join-Path $published 'agent-heavy.exe') (Join-Path $directory 'agent-heavy.exe')
       Wait-Until { (Get-Process agent-heavy -ErrorAction SilentlyContinue) -and ($null -ne (& $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue)) } 180 'the helpers did not come up by themselves after agent-heavy.exe was put back'
@@ -329,6 +332,74 @@ function Invoke-SetupScenario([string]$Name, [string]$Kind) {
     Save-Diagnostics $Name
     if ($app) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
     Stop-Everything
+    $script:Current = $null
+  }
+}
+
+# Real key input to the foreground window (the menu holds it while it is open), and what the menu's keyboard focus is, read through UI Automation.
+Add-Type -Namespace Native -Name Keys -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);'
+function Press([byte]$Key) { [Native.Keys]::keybd_event($Key, 0, 0, [UIntPtr]::Zero); [Native.Keys]::keybd_event($Key, 0, 2, [UIntPtr]::Zero) }
+function Read-MenuFocus([int]$ProcessId) {
+  $flyout = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts/test-windows-app-uia.ps1') -ProcessId $ProcessId -Flyout) | ConvertFrom-Json
+  return $flyout.focused.name
+}
+
+# Quit from the icon's menu by the keyboard over the real helpers, in the order of a run on a real PC: the setup page asked for, the quick panel opened, then the menu. supervise is
+# suspended, so the helpers' stop lasts its whole grace, and the installer's `--quit` arrives meanwhile as a second quit. The app must end on its own (a quit that only its fallback
+# ended says so in crash.log, "Quit: ..."), no helper may remain, and the next launch must be the only app. CI only: it runs from the installer's folder.
+function Invoke-MenuQuitScenario {
+  $name = 'menu-quit'
+  Write-Host "=== $name"
+  if (-not $ci) { Write-Host "$name runs from the installer's folder, which is only for a CI runner: skipped."; return }
+  Stop-Everything
+  if (Test-Path $state) { Remove-Item -Recurse -Force $state }
+  $report = Join-Path $Output "$name.json"
+  $nextReport = Join-Path $Output "$name-next.json"
+  $journal = "$report.panel"
+  Remove-Item -ErrorAction SilentlyContinue $report, $journal, $nextReport, $crashLog
+  $app = $null
+  $next = $null
+  try {
+    $app = Start-Process -FilePath $exe -ArgumentList @('--smoke-report', $report, '--await-startup', '--setup', '--open-panel', '--open-tray-menu') -PassThru
+    $script:Current = @{ App = $app; Client = $null; ClientOut = (Join-Path $Output "$name-client.out.txt"); ClientErr = (Join-Path $Output "$name-client.err.txt") }
+    Wait-Until { (Test-Path $report) -or $app.HasExited } 180 'the app wrote no startup report'
+    Assert-That (Test-Path $report) "the app exited with code $($app.ExitCode) before it reported."
+    $result = Get-Content -Raw $report | ConvertFrom-Json
+    Assert-That ($result.startup -eq 'Ready') "the helpers did not come up: $($result.startup) '$($result.startupMessage)'."
+    $superviseId = [int]$result.superviseProcessId
+    $supervise = [pscustomobject]@{ Id = $superviseId; Created = (Started $superviseId) }
+    $helperIds = @(Children $superviseId)
+    Assert-That ($helperIds.Count -ge 1) 'supervise has no helpers right before the quit.'
+    Wait-Until { (Test-Path $journal) -and (@(Get-Content $journal -ErrorAction SilentlyContinue) -contains 'menu opened') } 60 'the menu did not open after the panel'
+    for ($press = 0; $press -lt 4; $press++) {
+      $held = Read-MenuFocus $app.Id
+      if ($held -eq 'Quit Agent Queue') { break }
+      Press 0x28 # Down
+      Wait-Until { (Read-MenuFocus $app.Id) -ne $held } 20 "Down did not move the keyboard off '$held'"
+    }
+    Assert-That ((Read-MenuFocus $app.Id) -eq 'Quit Agent Queue') 'the keyboard did not reach Quit Agent Queue.'
+    Suspend-NativeProcess $superviseId
+    Press 0x0D # Enter
+    $second = Start-Process -FilePath $exe -ArgumentList @('--quit', '--wait-seconds', '90') -PassThru
+    Assert-That $second.WaitForExit(150000) 'the second quit did not end within 150 seconds.'
+    Assert-That (@(0, 13) -contains $second.ExitCode) "the second quit ended with $($second.ExitCode), expected 0 (gone) or 13 (already quitting)."
+    Assert-That $app.WaitForExit(120000) 'the app was still running two minutes after Quit.'
+    Assert-That ($app.ExitCode -eq 0) "the app quit with exit code $($app.ExitCode), not 0."
+    $fallback = @(if (Test-Path $crashLog) { Get-Content $crashLog | Where-Object { $_ -match 'Quit:' } })
+    Assert-That ($fallback.Count -eq 0) "the quit needed its fallback: $($fallback -join ' | ')"
+    $everyHelper = @($supervise) + $helperIds
+    Wait-Until { -not (Alive $everyHelper) } 60 { "a helper survived the app: $((Alive $everyHelper | ForEach-Object { (Get-Process -Id $_.Id -ErrorAction SilentlyContinue).ProcessName + ' ' + $_.Id }) -join ', ')" }
+    Assert-That (@(Get-Process AgentQueue -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }).Count -eq 0) 'an AgentQueue process remains after Quit.'
+    $next = Start-Process -FilePath $exe -ArgumentList @('--smoke-report', $nextReport, '--await-startup') -PassThru
+    $script:Current = @{ App = $next; Client = $null; ClientOut = (Join-Path $Output "$name-client.out.txt"); ClientErr = (Join-Path $Output "$name-client.err.txt") }
+    Wait-Until { (Test-Path $nextReport) -or $next.HasExited } 180 'the next launch wrote no startup report'
+    Assert-That (Test-Path $nextReport) "the next launch exited with code $($next.ExitCode) before it reported."
+    $running = @(Get-Process AgentQueue -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
+    Assert-That ($running.Count -eq 1 -and $running[0].Id -eq $next.Id) "after the next launch these AgentQueue processes run: $(($running | ForEach-Object { $_.Id }) -join ', '), expected only $($next.Id)."
+    Write-Host 'Quit by the keyboard ended the app and its helpers, and the next launch is the only one.'
+  } finally {
+    Save-Diagnostics $name
+    foreach ($left in @($app, $next)) { if ($left) { Stop-Process -Id $left.Id -Force -ErrorAction SilentlyContinue } }
     $script:Current = $null
   }
 }
@@ -345,6 +416,7 @@ try {
   Invoke-SetupScenario 'setup-sound' 'sound'
   Invoke-SetupScenario 'setup-unsound' 'unsound'
   Invoke-SetupScenario 'setup-missing' 'missing'
+  Invoke-MenuQuitScenario
   Write-Host 'Supervisor acceptance passed.'
 } finally {
   Stop-Everything
