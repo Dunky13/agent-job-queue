@@ -842,16 +842,13 @@ impl Shell {
             .child(&queue_page)
             .height_request(MINIMUM_HEIGHT)
             .build();
-        {
-            let queue_bin = queue_bin.clone();
-            style::follow_text_scale(move || {
-                queue_bin.set_width_request(style::scaled(MINIMUM_WIDTH))
-            });
-        }
+        style::follow_text_scale(&queue_bin, |bin| {
+            bin.set_width_request(style::scaled(MINIMUM_WIDTH))
+        });
         let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             f64::from(LABELLED_ACTIONS_WIDTH),
-            adw::LengthUnit::Px,
+            adw::LengthUnit::Sp,
         ));
         queue_bin.add_breakpoint(compact.clone());
         stack.add_named(&queue_bin, Some(Page::Queue.title()));
@@ -975,12 +972,9 @@ impl Shell {
             .build();
         // A window states its least size: on libadwaita 1.5 a breakpoint window with no request reports none, and logs a
         // warning on every size change.
-        {
-            let window = window.clone();
-            style::follow_text_scale(move || {
-                window.set_width_request(style::scaled(MINIMUM_WIDTH))
-            });
-        }
+        style::follow_text_scale(&window, |window| {
+            window.set_width_request(style::scaled(MINIMUM_WIDTH))
+        });
         window.set_height_request(MINIMUM_HEIGHT);
         // libadwaita applies the last of the breakpoints whose condition holds (adw-breakpoint-bin.c), never several. So the
         // wider condition is added first and the narrower one after it carries everything that holds below it too: below
@@ -1432,7 +1426,7 @@ impl Shell {
         let wanted = page == Page::Queue && self.selected.get().is_some();
         if self.inspector.shows_sidebar() != wanted {
             self.hiding_inspector.set(true);
-            self.inspector.set_show_sidebar(wanted);
+            crate::overlay::set_pane_shown(&self.inspector, wanted);
             self.hiding_inspector.set(false);
         }
     }
@@ -2052,7 +2046,7 @@ impl Shell {
         {
             self.detail.show(job);
         }
-        self.inspector.set_show_sidebar(true);
+        crate::overlay::set_pane_shown(&self.inspector, true);
         self.apply_selection();
         // Focus moves into the inspector, to Done, which Return activates; closing it brings focus back to the row.
         self.window
@@ -4191,8 +4185,9 @@ const NAVIGATION_COLLAPSES_BELOW: f64 = 560.0;
 /// The window width, in sp, below which the inspector overlays the page instead of sitting beside it.
 const INSPECTOR_OVERLAY_BELOW: f64 = 1100.0;
 
-/// The queue page's width, in pixels, below which the rows' buttons drop their words (the Mac's
-/// `ClickableRow.labelledActionsWidth`).
+/// The queue page's width, in sp (pixels at the default text size), below which the rows' buttons drop their words (the Mac's
+/// `ClickableRow.labelledActionsWidth`). In pixels the page's least width, which grows with the text, would pass it at a text scale
+/// of about 1.5, and the icons would never come when room is tightest.
 const LABELLED_ACTIONS_WIDTH: i32 = 560;
 
 /// The window's least size: libadwaita recommends 360 px wide and 294 px high so an adaptive window fits a phone. The width is

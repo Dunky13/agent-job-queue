@@ -771,6 +771,10 @@ fn narrow_layout(app: &adw::Application) {
     assert!(row.has_css_class("aq-selected"));
     // The list under the pane takes no focus, on libadwaita 1.5 and 1.6 as on 1.7 (the Queue's inspector does the same).
     assert!(!page.content_can_focus(), "the covered list is inert");
+    assert!(
+        page.widget.sidebar().is_some_and(|pane| pane.can_focus()),
+        "an open pane takes focus"
+    );
     // The group fits the window, and the Close button is on screen.
     allocated(&shell, controls.close);
     assert!(
@@ -809,6 +813,10 @@ fn narrow_layout(app: &adw::Application) {
     pump();
     assert!(page.selected().is_none(), "the group closed with its pane");
     assert!(page.content_can_focus());
+    assert!(
+        page.widget.sidebar().is_some_and(|pane| !pane.can_focus()),
+        "a closed pane takes no focus"
+    );
     assert!(!row.has_css_class("aq-selected"));
     wait_for_focus(&shell, &row);
     assert!(!shell.escape(), "the next Escape is not swallowed");

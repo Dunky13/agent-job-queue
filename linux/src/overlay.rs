@@ -21,6 +21,15 @@ pub fn sync_pane_inert(split: &adw::OverlaySplitView) {
     }
 }
 
+/// Opens or closes the pane. Opening makes it focusable first: libadwaita 1.7 and later move focus into a pane as it opens, before
+/// the notification `keep_pane_inert` answers, and a pane that still refused focus then would leave it where it was.
+pub fn set_pane_shown(split: &adw::OverlaySplitView, shown: bool) {
+    if shown && let Some(pane) = split.sidebar() {
+        pane.set_can_focus(true);
+    }
+    split.set_show_sidebar(shown);
+}
+
 /// `sync_pane_inert` now and whenever the pane opens or closes, or is replaced.
 pub fn keep_pane_inert(split: &adw::OverlaySplitView) {
     sync_pane_inert(split);

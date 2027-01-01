@@ -1394,13 +1394,20 @@ fn nothing_is_cut_off(app: &adw::Application) {
     for (scale, asked) in [(1.0_f64, 360), (1.5, 500), (2.0, 500)] {
         settings.set_gtk_xft_dpi((scale * 96.0 * 1024.0) as i32);
         shell.window.set_default_size(asked, 700);
-        frames(&shell.window, 30);
-        // The window's own width leaves out what the window manager or the shadow takes (`decoration`).
-        assert!(
-            f64::from(shell.window.width() + decoration) >= 360.0 * scale - 1.0,
-            "at a text scale of {scale} the window is {} px wide, under its least of {} px",
+        // The window is as wide as it was asked or as its least allows, which grows with the text (`decoration` is what the window
+        // manager or the shadow takes): waited for by what it is, not by a count of frames.
+        let expected = asked.max(style::scaled(360)) - decoration;
+        for _ in 0..240 {
+            if shell.window.width() == expected {
+                break;
+            }
+            frames(&shell.window, 1);
+        }
+        assert_eq!(
             shell.window.width(),
-            360.0 * scale
+            expected,
+            "at a text scale of {scale} the window asked for {asked} px is {} px wide, not {expected}",
+            shell.window.width()
         );
         for page in Page::all() {
             shell.show(page);
@@ -1970,6 +1977,9 @@ fn queue_review(shell: &Rc<Shell>) {
     }
     shell.set_compact(false);
     assert_eq!(shell.row_button_states(first), labelled);
+    // Setting a button's label again puts back the relation that names it by that label, over the name the row gave it: after the
+    // words come back the names are still the row's.
+    assert_no_competing_names(shell.window.upcast_ref(), "the rows after compact and back");
 
     // Actions Go shows but refuses send nothing, from the menu or the buttons.
     let mut refused = fresh();

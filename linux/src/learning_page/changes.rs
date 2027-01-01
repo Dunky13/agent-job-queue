@@ -1284,7 +1284,7 @@ impl LearningPage {
         // pane takes focus and the result is told there.
         let opened = shown.is_some() && !self.widget.shows_sidebar();
         if opened {
-            self.widget.set_show_sidebar(true);
+            crate::overlay::set_pane_shown(&self.widget, true);
             *self.opener.borrow_mut() = Some(change.id.clone());
         }
         if let Some(detail) = shown {

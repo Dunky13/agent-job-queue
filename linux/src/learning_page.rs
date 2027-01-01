@@ -1309,7 +1309,7 @@ impl LearningPage {
             state.ungrouped_from = None;
         }
         self.member_search.set_text("");
-        self.widget.set_show_sidebar(true);
+        crate::overlay::set_pane_shown(&self.widget, true);
         self.focus_close(focus);
         self.render_list();
         self.render_detail();
@@ -1438,7 +1438,7 @@ impl LearningPage {
         // The group a change is about stays until the change is answered (the Mac's Close does nothing then); a pane that
         // libadwaita hid on a click on the list comes back.
         if mutating {
-            self.widget.set_show_sidebar(true);
+            crate::overlay::set_pane_shown(&self.widget, true);
             return true;
         }
         let opener = self.opener.borrow().clone();

@@ -362,11 +362,10 @@ impl SetupWindow {
             .default_height(520)
             .content(&toasts)
             .build();
-        {
-            // The least width is for the default text size, and grows with it (`style::scaled`).
-            let window = window.clone();
-            style::follow_text_scale(move || window.set_width_request(style::scaled(360)));
-        }
+        // The least width is for the default text size, and grows with it (`style::scaled`).
+        style::follow_text_scale(&window, |window| {
+            window.set_width_request(style::scaled(360))
+        });
         style::follow_appearance(&window);
         let this = Rc::new(Self {
             window,

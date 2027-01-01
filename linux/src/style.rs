@@ -112,12 +112,29 @@ pub fn scaled(px: i32) -> i32 {
     (f64::from(px) * text_scale()).ceil() as i32
 }
 
-/// Calls `apply` now and whenever the desktop changes the text size.
-pub fn follow_text_scale(apply: impl Fn() + 'static) {
-    apply();
-    if let Some(settings) = gtk::Settings::default() {
-        settings.connect_gtk_xft_dpi_notify(move |_| apply());
-    }
+/// Calls `apply` on the widget now and whenever the desktop changes the text size, for as long as the widget lives: the handler holds
+/// it weakly and lets go of the settings at the first change after it is gone.
+pub fn follow_text_scale<W: IsA<gtk::Widget>>(widget: &W, apply: impl Fn(&W) + 'static) {
+    apply(widget);
+    let Some(settings) = gtk::Settings::default() else {
+        return;
+    };
+    let weak = widget.downgrade();
+    let connected = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let handler = {
+        let (connected, settings) = (connected.clone(), settings.downgrade());
+        move |_: &gtk::Settings| match weak.upgrade() {
+            Some(widget) => apply(&widget),
+            None => {
+                if let (Some(settings), Some(id)) =
+                    (settings.upgrade(), connected.borrow_mut().take())
+                {
+                    settings.disconnect(id);
+                }
+            }
+        }
+    };
+    *connected.borrow_mut() = Some(settings.connect_gtk_xft_dpi_notify(handler));
 }
 
 /// Gives a widget the class of one Go tone and none of the others.

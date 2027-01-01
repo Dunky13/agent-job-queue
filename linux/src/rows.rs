@@ -52,6 +52,9 @@ pub type Confirmation = (String, String, String, String);
 
 pub struct ActionButton {
     pub button: gtk::Button,
+    /// What a screen reader is told for the button ("Cancel job 7"); setting a label on the button again puts back the relation that
+    /// names it by that label, so the name is set again whenever the button's face changes.
+    pub name: String,
     pub enabled: Cell<bool>,
     pub confirm: RefCell<Option<Confirmation>>,
 }
@@ -76,6 +79,7 @@ pub struct JobRow {
     tone: Cell<Tone>,
     pub actions: Vec<ActionButton>,
     pub open_log: gtk::Button,
+    open_log_name: String,
     pub menu: gtk::PopoverMenu,
     /// The context menu's actions (`job.details`, `job.next`, ...), which the window connects.
     pub menu_actions: gtk::gio::SimpleActionGroup,
@@ -151,7 +155,8 @@ impl JobRow {
                 .label(label)
                 .css_classes(["flat"])
                 .build();
-            button.accessible_name(&spoken.replace("{}", &job.id.to_string()));
+            let name = spoken.replace("{}", &job.id.to_string());
+            button.accessible_name(&name);
             // Cancel is the destructive action: its text takes the critical tone, as the Mac's role does.
             if command == "cancel" {
                 button.add_css_class(&style::tone_class(Tone::Critical));
@@ -159,6 +164,7 @@ impl JobRow {
             buttons.append(&button);
             actions.push(ActionButton {
                 button,
+                name,
                 enabled: Cell::new(false),
                 confirm: RefCell::new(None),
             });
@@ -168,7 +174,8 @@ impl JobRow {
             .css_classes(["flat"])
             .visible(false)
             .build();
-        open_log.accessible_name(&format!("Open the log of job {}", job.id));
+        let open_log_name = format!("Open the log of job {}", job.id);
+        open_log.accessible_name(&open_log_name);
         buttons.append(&open_log);
         // The chevron says the row opens something. It is decoration: no focus, and a screen reader skips it.
         let chevron = gtk::Image::builder()
@@ -217,6 +224,7 @@ impl JobRow {
             tone: Cell::new(Tone::Neutral),
             actions,
             open_log,
+            open_log_name,
             menu,
             menu_actions,
         }
@@ -340,6 +348,7 @@ impl JobRow {
             } else {
                 entry.button.set_label(label);
             }
+            entry.button.accessible_name(&entry.name);
             entry
                 .button
                 .set_tooltip_text(reasons[index].as_deref().or(compact.then_some(label)));
@@ -349,6 +358,7 @@ impl JobRow {
         } else {
             self.open_log.set_label(OPEN_LOG_LABEL);
         }
+        self.open_log.accessible_name(&self.open_log_name);
         self.open_log
             .set_tooltip_text(reasons[5].as_deref().or(compact.then_some(OPEN_LOG_LABEL)));
     }
