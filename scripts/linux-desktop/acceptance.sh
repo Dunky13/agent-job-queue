@@ -11,7 +11,7 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 status=0
 "$here/apptests.sh" "$distro" || status=$?
 sessions=(gnome x11)
-[[ $distro == fedora ]] && sessions=(gnome kde x11)
+[[ $distro == fedora ]] && sessions=(gnome kde kde-shots x11)
 for session in "${sessions[@]}"; do
   case $session in gnome) bound=2700 ;; *) bound=900 ;; esac
   BOUND=$bound "$here/job.sh" "$distro" "$session" "$distro-$session" || status=$?

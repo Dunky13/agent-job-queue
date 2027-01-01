@@ -9,11 +9,14 @@ from gi.repository import GdkPixbuf, GLib  # noqa: E402
 out, columns, cell = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 def load(path):
     # An image the loader cannot read (a capture that failed) is a gap in the sheet, not the end of it.
-    try:
-        return GdkPixbuf.Pixbuf.new_from_file(path)
-    except GLib.Error as error:
-        print(f"{path}: {error.message.splitlines()[0]}", file=sys.stderr)
-        return GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 16, 10)
+    for attempt in range(6):
+        try:
+            return GdkPixbuf.Pixbuf.new_from_file(path)
+        except GLib.Error as error:
+            # Fedora's loader (glycin) sometimes exits early where it cannot sandbox itself: the same file loads the next time.
+            if attempt == 5:
+                print(f"{path}: {error.message.splitlines()[0]}", file=sys.stderr)
+    return GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 16, 10)
 
 
 pictures = [load(path) for path in sys.argv[4:]]
@@ -25,4 +28,10 @@ sheet.fill(0x808080FF)
 for index, p in enumerate(scaled):
     x, y = (index % columns) * (cell + 4), sum(h + 4 for h in row_heights[: index // columns])
     p.copy_area(0, 0, p.get_width(), p.get_height(), sheet, x, y)
-sheet.savev(out, "png", [], [])
+for attempt in range(6):
+    try:
+        sheet.savev(out, "png", [], [])
+        break
+    except GLib.Error:
+        if attempt == 5:
+            raise

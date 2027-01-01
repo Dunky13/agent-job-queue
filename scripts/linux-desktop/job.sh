@@ -2,7 +2,8 @@
 # On the host: ONE finite step for the shared queue (agent-heavy run -- scripts/linux-desktop/job.sh DISTRO SESSION [TAG]): start the
 # container, start the session, run that session's checks as a script, leave the evidence in CACHE/shots, stop the container. A bound
 # ends it whatever happens; nothing stays open in between.
-#   SESSION: gnome-appindicator (checks.sh), gnome (checks-background.sh, then the appearance matrix), kde (checks-kde.sh), x11 (checks-x11.sh)
+#   SESSION: gnome-appindicator (checks.sh), gnome (checks-background.sh, then the appearance matrix), kde (checks-kde.sh), kde-shots (its
+#   pictures, a run of their own), x11 (checks-x11.sh)
 set -euo pipefail
 distro=$1 session=$2 tag=${3:-$2}
 export CACHE=${CACHE:-$HOME/.cache/aq-desktop}
@@ -12,11 +13,12 @@ trap 'docker exec "$name" pkill -u 1000 >/dev/null 2>&1 || true; docker stop -t 
 docker start "$name" >/dev/null
 docker exec "$name" bash -c 'rm -rf /opt/aq && mkdir -p /opt/aq && cp -a /code/scripts/linux-desktop/. /opt/aq/'
 docker exec "$name" /opt/aq/session.sh stop >/dev/null 2>&1 || true
-docker exec "$name" /opt/aq/session.sh start "$session"
+docker exec "$name" /opt/aq/session.sh start "${session%-shots}"
 case $session in
   gnome-appindicator) script=/opt/aq/checks.sh ;;
   gnome) script="/opt/aq/checks-background.sh && /opt/aq/matrix.sh $tag" ;;
   kde) script=/opt/aq/checks-kde.sh ;;
+  kde-shots) script=/opt/aq/checks-kde-shots.sh ;;
   x11) script=/opt/aq/checks-x11.sh ;;
   *) echo "unknown session $session" >&2; exit 2 ;;
 esac

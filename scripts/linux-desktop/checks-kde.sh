@@ -40,7 +40,6 @@ echo "== the tray: registered, the mark of the state, the menu"
 check "the StatusNotifierItem appears" until_true 60 $session as python3 /opt/aq/tray_check.py
 check "the icon and the menu are the spec's" $session as python3 /opt/aq/tray_check.py agent-queue-running-symbolic
 alive
-picture /shots/kde-01-session.png
 alive
 echo "== closing the window leaves the app running (a tray host is there)"
 $session as python3 -W ignore /opt/aq/atspi.py "do" Close >/dev/null
@@ -51,14 +50,13 @@ echo "== a primary click on the icon (Activate, as Plasma sends it) opens the wi
 name=$(item_name)
 check "Activate opens the window" bash -c "$session as gdbus call --session --dest '$name' --object-path /StatusNotifierItem --method org.kde.StatusNotifierItem.Activate 0 0 >/dev/null && true"
 check "the window is shown" until_true 30 shown
-picture /shots/kde-02-activated.png
 alive
 echo "== the menu: Settings… acts, then Quit ends the app"
 check "Settings… is clicked" menu_event "Settings…"
 sleep 2
-picture /shots/kde-03-settings.png
 echo "== accessibility: the same audit as on GNOME"
 check "AT-SPI audit" $session as python3 -W ignore /opt/aq/atspi.py audit
 check "Quit is clicked" menu_event "Quit"
-check "the app ends" until_true 30 bash -c "! pgrep -f 'agent-queue --fixture'"
+# The bracket keeps the pattern from matching the command line of the shell that runs it.
+check "the app ends" until_true 30 bash -c "! pgrep -f '[a]gent-queue --fixture'"
 exit "$failed"
