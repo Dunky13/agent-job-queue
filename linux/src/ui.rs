@@ -257,6 +257,8 @@ pub struct Shell {
     crash_store: RefCell<report::Store>,
     /// How the report is copied, when a test or capture replaces the clipboard.
     crash_copy: RefCell<Option<CopyHook>>,
+    /// A capture waits for the prompt.
+    crash_wanted: Cell<bool>,
     selection: SelectionBar,
     /// The waiting jobs picked to move together.
     picked: RefCell<HashSet<i64>>,
@@ -1071,6 +1073,7 @@ impl Shell {
                 Source::Fixture(..) => report::Store::none(),
             }),
             crash_copy: RefCell::default(),
+            crash_wanted: Cell::new(false),
             selection,
 
             picked: RefCell::default(),
@@ -3882,6 +3885,17 @@ impl Shell {
             }
         });
         dialog.present(Some(&self.window));
+        self.crash_wanted.set(false);
+    }
+
+    /// Offers the crash in `store` and has a capture wait for the prompt.
+    pub fn capture_crash(&self, store: report::Store) {
+        self.crash_wanted.set(true);
+        self.use_crash_store(store);
+    }
+
+    pub fn crash_in_flight(&self) -> bool {
+        self.crash_wanted.get()
     }
 
     fn report_crash(self: &Rc<Self>, crash: &report::Crash, computer: &Computer) {

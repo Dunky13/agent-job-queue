@@ -93,7 +93,11 @@ pub fn the_crash_prompt(app: &adw::Application) {
     let dialog = until_prompt(copy::TITLE);
     assert!(!waiting(), "offered once");
     assert_eq!(dialog.body(), copy::EXPLANATION);
-    dialog.response("report");
+    dialog.emit_by_name_with_details::<()>(
+        "response",
+        glib::Quark::from_str("report"),
+        &[&"report"],
+    );
     assert!(copied.borrow()[0].contains("<agent_queue::ui::Shell>::render"));
     let url = opened.borrow_mut().pop().expect("the form opens");
     assert!(url.starts_with(ISSUES_URL) && url.contains("&signature=%60panic"));
@@ -104,13 +108,17 @@ pub fn the_crash_prompt(app: &adw::Application) {
     works.set(false);
     shell.window.set_visible(false);
     shell.window.present();
-    until_prompt(copy::TITLE).response("report");
+    until_prompt(copy::TITLE).emit_by_name_with_details::<()>(
+        "response",
+        glib::Quark::from_str("report"),
+        &[&"report"],
+    );
     let warning = until_prompt(copy::NOT_COPIED);
     assert!(
         opened.borrow().is_empty(),
         "nothing opens before it is said"
     );
-    warning.response("open");
+    warning.emit_by_name_with_details::<()>("response", glib::Quark::from_str("open"), &[&"open"]);
     assert_eq!(opened.borrow().len(), 1);
     closed();
 

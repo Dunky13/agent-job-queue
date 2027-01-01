@@ -368,7 +368,7 @@ fn main() -> ExitCode {
                 window.probe_inspector();
             }
             if let (Some(folder), Source::Fixture(..)) = (&options.crash, &source) {
-                window.use_crash_store(agent_queue::report::Store::at(folder.into()));
+                window.capture_crash(agent_queue::report::Store::at(folder.into()));
             }
             if let Some(message) = options.panic.clone() {
                 glib::idle_add_local_once(move || panic!("{message}"));

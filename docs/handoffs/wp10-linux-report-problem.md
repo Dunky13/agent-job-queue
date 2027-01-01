@@ -33,3 +33,5 @@ The GTK app's side of [the Mac's](crash-report-prompt.md).
 - A setup window that appears after the prompt is already open lies over it.
 - The real clipboard failing, a real browser, and the form on GitHub after merge (open a link once to confirm it fills).
 - A distribution package that strips the binary reports the place only.
+- The function names of a release build: the test reads them from a debug build.
+- libadwaita 1.5 logs one GTK width warning while it measures the prompt's long heading; the heading wraps as it should.
