@@ -263,6 +263,10 @@ internal sealed partial class LearningPage
         bench.OnTapped(bench, control: true);
         Check("a second Ctrl+click puts it back, and says so", !bench.IsPicked && session.Merge.IsEmpty && Announce.Log.Skip(spoken).Count(m => m == SelectionWords.Cleared) == 1);
         Check("a Learning row has the chevron and is drawn differently under the pointer, as a Queue row", bench.ShowsChevron && QueuePage.HoverShows(bench, bench.Card, bench.PointerOver));
+        // The split above took the one listed workload of this group: it is recorded anew and read again (opening the group that is open reads nothing).
+        recorded.UseParameters();
+        Press(inspector.ReloadButton);
+        await IdleAsync();
         var member = session.Detail!.Members[0];
         FrameworkElement MemberItem() => inspector.MemberItems[0];
         List<MenuFlyoutItem> MemberMenu() => MemberItem().ContextFlyout is MenuFlyout flyout ? flyout.Items.OfType<MenuFlyoutItem>().ToList() : [];
