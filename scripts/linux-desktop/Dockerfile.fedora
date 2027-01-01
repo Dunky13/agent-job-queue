@@ -1,5 +1,5 @@
-# Fedora (current): the build tools for the app, GNOME Shell (stock, no tray), KDE Plasma 6 and Xorg with a window manager,
-# for scripts/linux-desktop.sh. Sessions run headless in a container; see docs/linux-desktop-acceptance.md.
+# Fedora 45 (GNOME Shell 51, GTK 4.24, libadwaita 1.10, Plasma 6.8): the build tools for the app, GNOME Shell (stock, no tray), KDE Plasma 6 and Xorg with a window manager,
+# for scripts/linux-desktop.sh. Sessions run headless in a container; see README.md.
 # syntax=docker/dockerfile:1
 ARG BASE=fedora:45
 FROM ${BASE}
@@ -11,5 +11,6 @@ RUN --mount=type=cache,target=/var/cache/libdnf5 dnf install -y -q --setopt=inst
       gnome-shell mutter xdg-desktop-portal-gnome \
       plasma-workspace plasma-desktop kwin xdg-desktop-portal-kde spectacle \
       xorg-x11-server-Xvfb openbox xdotool ImageMagick xdpyinfo xrandr \
+      xorg-x11-server-Xwayland xkbcomp mesa-dri-drivers xdg-utils dex-autostart \
  && dnf clean all
 ENV LANG=en_US.UTF-8

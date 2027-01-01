@@ -32,8 +32,8 @@ capture() { # NAME SIZE ARGS
   local pid=$!
   # The window is up when the shell has a window of the app; a bound, not a guess.
   local end=$((SECONDS + 30))
-  until $session as gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.gnome.Shell.Eval \
-      "global.get_window_actors().some(a=>a.meta_window.get_gtk_application_id()=='io.went.AgentQueue' && a.meta_window.get_title()!='')" 2>/dev/null | grep -q "'true'"; do
+  until [[ $($session as gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.gnome.Shell.Eval \
+      "global.get_window_actors().some(a=>a.meta_window.get_gtk_application_id()=='io.went.AgentQueue' && a.meta_window.get_title()!='')" 2>/dev/null) == *"'true'"* ]]; do
     ((SECONDS < end)) || { echo "no window for $name" >&2; break; }
     sleep 0.5
   done
@@ -49,5 +49,7 @@ for entry in "${scenarios[@]}"; do
   capture "$name" "500x700" "$args"
 done
 for size in $wide 500; do
-  $session as python3 /opt/aq/sheet.py "/shots/$tag-sheet-$size.png" 4 480 $(for entry in "${scenarios[@]}"; do echo "/shots/$tag-${entry%%|*}-$size.png"; done)
+  files=()
+  for entry in "${scenarios[@]}"; do files+=("/shots/$tag-${entry%%|*}-$size.png"); done
+  $session as python3 /opt/aq/sheet.py "/shots/$tag-sheet-$size.png" 4 480 "${files[@]}"
 done

@@ -412,6 +412,11 @@ impl Phone {
         let word = gtk::Label::builder()
             .css_classes(["caption-heading"])
             .valign(gtk::Align::Center)
+            // "Available over HTTPS on your home LAN" beside the title is wider than a 360 px window: it is what wraps.
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .xalign(1.0)
+            .justify(gtk::Justification::Right)
             .build();
         switch.add_suffix(&word);
         access.add(&switch);

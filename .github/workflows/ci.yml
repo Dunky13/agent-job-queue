@@ -515,7 +515,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: cache
+      - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -537,13 +537,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       - name: Save the Cargo cache from main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/aq-desktop/cargo
             ~/.cache/aq-desktop/target-ubuntu
-          key: ${{ steps.cache.outputs.cache-primary-key }}
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   linux-app-deny:
     name: Linux app dependencies (cargo deny)

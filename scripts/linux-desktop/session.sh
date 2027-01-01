@@ -75,7 +75,7 @@ case ${1:-} in
         rmdir /run/systemd/seats 2>/dev/null || true
         if [[ $2 == gnome-appindicator ]]; then
           # Ubuntu's session enables this extension; a vanilla shell has to be told.
-          extension=$(ls /usr/share/gnome-shell/extensions | grep -m1 appindicator)
+          extension=$(basename -a /usr/share/gnome-shell/extensions/*appindicator* | head -1)
           in_session gsettings set org.gnome.shell enabled-extensions "['$extension']"
         else
           # Stock GNOME: no tray host (the setting outlives a session, so an earlier one's choice is cleared).
