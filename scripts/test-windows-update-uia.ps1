@@ -8,18 +8,20 @@ $automation = [System.Windows.Automation.AutomationElement]
 $buttons = New-Object System.Windows.Automation.PropertyCondition($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
 $deadline = (Get-Date).AddSeconds($Seconds)
 $seen = @()
+$texts = @()
 while ($true) {
   $handle = (Get-Process -Id $ProcessId -ErrorAction Stop).MainWindowHandle
   if ($handle -ne [IntPtr]::Zero) {
     $window = $automation::FromHandle($handle)
     $found = @($window.FindAll('Descendants', $buttons) | Where-Object { $_.Current.Name -like $Name -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen })
     $seen = @($window.FindAll('Descendants', $buttons) | ForEach-Object { $_.Current.Name })
+    $texts = @($window.FindAll('Descendants', (New-Object System.Windows.Automation.PropertyCondition($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text))) | ForEach-Object { $_.Current.Name } | Where-Object { $_ })
     if ($found.Count -ge 1) {
       if ($Invoke) { $found[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
       Write-Output $found[0].Current.Name
       exit 0
     }
   }
-  if ((Get-Date) -gt $deadline) { Write-Error "No usable button named '$Name' within $Seconds seconds. Buttons seen: $($seen -join ' | ')"; exit 1 }
+  if ((Get-Date) -gt $deadline) { Write-Error "No usable button named '$Name' within $Seconds seconds. Buttons seen: $($seen -join ' | '). Text seen: $($texts -join ' | ')"; exit 1 }
   Start-Sleep -Milliseconds 250 # polling for a button, with a deadline
 }

@@ -38,7 +38,7 @@ public sealed class NetSparkleSource(UpdateBuild build, string folder, Func<Http
         if (!Uri.TryCreate(build.FeedUrl, UriKind.Absolute, out var feedUrl) || feedUrl.Scheme != Uri.UriSchemeHttps) return UpdateCheck.Failed(UpdateWords.NotHttps);
         using var http = Http();
         var feed = new FeedDownloader(http, cancellation);
-        var helper = new StrictAppCastHelper(build.Build, feedUrl.Host);
+        var helper = new StrictAppCastHelper(build.Build, feedUrl);
         using var updater = new AgentUpdater(build, verifier, feed, helper);
         UpdateInfo info;
         try
@@ -63,7 +63,7 @@ public sealed class NetSparkleSource(UpdateBuild build, string folder, Func<Http
         if (Verifier(build) is not { } verifier) throw new UpdateRefusal(UpdateWords.NoKey);
         // A feed that moved to another host between the check and now is not followed: the offer was checked against this host.
         var feedUrl = new Uri(build.FeedUrl);
-        if (!StrictAppCastHelper.AllowedLink(offer.DownloadUrl, feedUrl.Host)) throw new UpdateRefusal("The installer's address is not one this build trusts.");
+        if (!StrictAppCastHelper.AllowedLink(offer.DownloadUrl, feedUrl)) throw new UpdateRefusal("The installer's address is not one this build trusts.");
         var directory = UpdateFolder.Prepare(folder);
         var path = Path.Combine(directory, UpdateFolder.InstallerName(offer.Build));
         UpdateFolder.Remove(path);
@@ -223,17 +223,17 @@ internal sealed class StrictAppCastGenerator : IAppCastGenerator
 }
 
 /// <summary>NetSparkle's filter replaced by ours: every field of the one item is checked, and only a strictly newer build for Windows is an update.</summary>
-internal sealed class StrictAppCastHelper(int installed, string feedHost) : AppCastHelper
+internal sealed class StrictAppCastHelper(int installed, Uri feed) : AppCastHelper
 {
     private const string Releases = "https://github.com/Dunky13/agent-job-queue/releases/";
 
     /// <summary>Why the feed was refused, when it was.</summary>
     public string? Refusal { get; private set; }
 
-    /// <summary>A link the feed may carry: HTTPS, no credentials, and this repository's releases or the feed's own host.</summary>
-    public static bool AllowedLink(string? link, string feedHost) =>
-        Uri.TryCreate(link, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(uri.UserInfo) && uri.IsDefaultPort && uri.Fragment.Length == 0 && uri.Query.Length == 0
-        && (uri.AbsoluteUri.StartsWith(Releases, StringComparison.Ordinal) || string.Equals(uri.Host, feedHost, StringComparison.OrdinalIgnoreCase));
+    /// <summary>A link the feed may carry: HTTPS, no credentials, no query, and this repository's releases (on the usual port) or the feed's own host and port.</summary>
+    public static bool AllowedLink(string? link, Uri feed) =>
+        Uri.TryCreate(link, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(uri.UserInfo) && uri.Fragment.Length == 0 && uri.Query.Length == 0
+        && ((uri.IsDefaultPort && uri.AbsoluteUri.StartsWith(Releases, StringComparison.Ordinal)) || (string.Equals(uri.Host, feed.Host, StringComparison.OrdinalIgnoreCase) && uri.Port == feed.Port));
 
     private UpdateRefusal Refuse(string reason)
     {
@@ -247,11 +247,11 @@ internal sealed class StrictAppCastHelper(int installed, string feedHost) : AppC
         var item = items[0];
         if (!UpdateFormats.TryBuild(item.Version, out var build) || !UpdateFormats.IsVersion(item.ShortVersion)) throw Refuse("The update feed names a version this app does not understand.");
         if (!string.Equals(item.OperatingSystem, "windows", StringComparison.Ordinal)) throw Refuse("The update feed's item is not for Windows.");
-        if (!AllowedLink(item.DownloadLink, feedHost) || !item.DownloadLink!.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw Refuse("The update feed names an installer address this build does not trust.");
+        if (!AllowedLink(item.DownloadLink, feed) || !item.DownloadLink!.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw Refuse("The update feed names an installer address this build does not trust.");
         if (!UpdateFormats.IsSignature(item.DownloadSignature)) throw Refuse("The update feed's installer signature is not in the expected form.");
         if (item.UpdateSize < 1 || item.UpdateSize > UpdateHttp.InstallerLimit) throw Refuse("The update feed states an installer size this build does not accept.");
         var notes = item.ReleaseNotesLink;
-        if (!AllowedLink(notes, feedHost) || (notes!.StartsWith(Releases, StringComparison.Ordinal) && UpdateFormats.ReleaseBuild(notes) != build)) throw Refuse("The update feed's release page is not the release's own.");
+        if (!AllowedLink(notes, feed) || (notes!.StartsWith(Releases, StringComparison.Ordinal) && UpdateFormats.ReleaseBuild(notes) != build)) throw Refuse("The update feed's release page is not the release's own.");
         // No downgrade, and no sideways move: a build that is not strictly newer than the one running is not an update, however the feed came to carry it.
         return build > installed ? [item] : [];
     }

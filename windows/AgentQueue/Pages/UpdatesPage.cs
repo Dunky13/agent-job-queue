@@ -36,6 +36,10 @@ internal sealed partial class UpdatesPage : UserControl
     private readonly TextBlock automaticNote = Ui.Secondary(UpdateWords.AutomaticNote);
     private readonly NoticeLine failure = new(), lastInstall = new();
     private readonly ScrollViewer scroller;
+#if TEST_HOOKS
+    /// <summary>A frame cannot settle around a bar that keeps moving, so a run that is captured draws it still.</summary>
+    internal static bool StillBar { get; set; }
+#endif
     private string? offerLink;
     private bool updating;
     private string lastAnnounced = "";
@@ -139,6 +143,9 @@ internal sealed partial class UpdatesPage : UserControl
         line.Visibility = view.Line.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         bar.Visibility = view.Progress is not null || view.Indeterminate ? Visibility.Visible : Visibility.Collapsed;
         bar.IsIndeterminate = view.Indeterminate;
+#if TEST_HOOKS
+        bar.ShowPaused = StillBar;
+#endif
         bar.Value = (view.Progress ?? 0) * 100;
         notes.Text = view.Notes ?? "";
         notes.Visibility = view.Notes is null ? Visibility.Collapsed : Visibility.Visible;

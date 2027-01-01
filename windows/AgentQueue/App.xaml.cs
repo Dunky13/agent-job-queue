@@ -91,6 +91,7 @@ public partial class App : Application, IDisposable
         {
             // A frame cannot settle around a spinner that turns, so a run that is captured draws it still.
             Pages.AgentsPage.StillSpinner = true;
+            Pages.UpdatesPage.StillBar = true;
             // The Phone access page's poll would read between a proof's steps; the proof reads by hand and checks the poll on its own.
             Pages.PhonePage.PollEnabled = false;
             if (options.AgentsJournal) TestJournal.Open(smoke + ".journal");

@@ -318,4 +318,17 @@ public sealed class UpdateSourceTests
             Directory.Delete(directory, recursive: true);
         }
     }
+
+    [Fact]
+    public void ALinkMayBeTheReleasesOrTheFeedsOwnHostAndPortAndNothingElse()
+    {
+        var local = new Uri("https://localhost:55618/appcast-windows.xml");
+        Assert.True(StrictAppCastHelper.AllowedLink("https://localhost:55618/releases/download/build-12-0000000/Agent-Queue-Setup-7.0.0-x64.exe", local));
+        Assert.False(StrictAppCastHelper.AllowedLink("https://localhost:55619/x.exe", local));
+        Assert.False(StrictAppCastHelper.AllowedLink("https://localhost/x.exe", local));
+        var production = new Uri(UpdateBuild.ProductionFeed);
+        Assert.True(StrictAppCastHelper.AllowedLink(Scenario.Download, production));
+        Assert.False(StrictAppCastHelper.AllowedLink(Scenario.Download.Replace("github.com", "github.com:8443", StringComparison.Ordinal), production));
+        Assert.False(StrictAppCastHelper.AllowedLink(null, production));
+    }
 }
