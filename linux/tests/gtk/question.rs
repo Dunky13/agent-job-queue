@@ -126,6 +126,7 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
         glib::MainContext::default().iteration(true);
     }
 
+    step("question: the Start question");
     // The Start question follows its job in the same way.
     render(&waiting);
     shell.menu_action("start", id);
@@ -146,7 +147,7 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
         glib::MainContext::default().iteration(true);
     }
     let sent = shell.actions_sent();
-    old.response("accept");
+    old.emit_by_name::<()>("response", &[&"accept"]);
     assert_eq!(shell.actions_sent(), sent);
     shell.window.destroy();
 }

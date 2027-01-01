@@ -565,18 +565,28 @@ fn the_menu_of_the_real_app_says_and_does_what_it_should() {
     say(r#"{"type":"startup","state":"ready"}"#);
     menu.shows("ready again", &whole(&[]));
 
+    // The request log also says the notifications sent, whenever their checks end: they are kept aside.
+    let notified = RefCell::new(Vec::new());
+    let request = |what: &str| loop {
+        let line = next(&said, what);
+        if !line.starts_with("request: notification ") {
+            break line;
+        }
+        notified.borrow_mut().push(line);
+    };
+
     // What the login launch itself asked for.
-    assert_eq!(next(&said, "the launch"), "request: background");
+    assert_eq!(request("the launch"), "request: background");
     menu.click("Open window");
-    assert_eq!(next(&said, "the window"), "request: present");
+    assert_eq!(request("the window"), "request: present");
     menu.click("Settings…");
-    assert_eq!(next(&said, "the settings"), "request: settings General");
+    assert_eq!(request("the settings"), "request: settings General");
 
     // A running job opens its detail, and a pressure note the System page.
     menu.click("Fixture validation · Running");
-    assert_eq!(next(&said, "the job"), "request: job 1");
+    assert_eq!(request("the job"), "request: job 1");
     menu.click("Swap brake");
-    assert_eq!(next(&said, "the note"), "request: page System");
+    assert_eq!(request("the note"), "request: page System");
 
     // The icon and the tooltip follow the Mac's rule: attention under pressure, else the queue's own mark.
     assert_eq!(menu.icon(), "agent-queue-attention-symbolic");
@@ -605,7 +615,7 @@ fn the_menu_of_the_real_app_says_and_does_what_it_should() {
     assert_eq!(menu.icon(), "agent-queue-paused-symbolic");
     assert_eq!(menu.tooltip(), "Agent Queue, paused, 2 running, 1 waiting");
     menu.click("2 failed recently");
-    assert_eq!(next(&said, "the failures"), "request: finished");
+    assert_eq!(request("the failures"), "request: finished");
     menu.click("Resume queue");
     assert_eq!(next(&heard, "the resume"), "resume --json");
 
@@ -641,7 +651,14 @@ fn the_menu_of_the_real_app_says_and_does_what_it_should() {
     );
     say(r#"{"type":"stopped"}"#);
     // The app's output closes when it ends.
-    while glib::MainContext::default().block_on(said.recv()).is_ok() {}
+    while let Ok(line) = glib::MainContext::default().block_on(said.recv()) {
+        notified.borrow_mut().push(line);
+    }
+    // The update notification, once, with About and updates behind its click.
+    assert_eq!(
+        *notified.borrow(),
+        ["request: notification update-available opens page About and updates"]
+    );
     assert!(app.child.wait().expect("the app ends").success());
     owner.leave();
 }

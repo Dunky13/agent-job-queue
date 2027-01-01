@@ -49,7 +49,9 @@ impl App {
     /// Pushes the current summary to the tray, which renders it as its menu.
     fn publish(&self) {
         if let Some(tray) = self.tray.borrow().as_ref() {
-            let _ = tray.send(TrayCommand::Summary(self.summary.borrow().clone()));
+            let _ = tray.send(TrayCommand::Summary(Box::new(
+                self.summary.borrow().clone(),
+            )));
         }
     }
 
@@ -668,7 +670,7 @@ enum TrayState {
 }
 
 enum TrayCommand {
-    Summary(Summary),
+    Summary(Box<Summary>),
     Shutdown,
 }
 
@@ -713,7 +715,7 @@ fn start_tray(
                             }
                         }
                     }
-                    handle.update(|t| t.summary = summary);
+                    handle.update(|t| t.summary = *summary);
                 }
                 TrayCommand::Shutdown => break,
             }
