@@ -536,7 +536,8 @@ fn a_panic_writes_one_entry_without_its_message() {
         "ghp_0123456789abcdef",
     ];
     let message = planted.join(" ");
-    let mut app = Running::start(&bus, &["--debug-panic", &message]);
+    // Live, so that it keeps a crash: a recording's run does not. There is no `agent-heavy` beside a test build.
+    let mut app = Running::start_live(&bus, &["--debug-panic", &message]);
     // The output closes when the app ends.
     loop {
         match app.lines.recv_timeout(WATCHDOG) {
@@ -558,7 +559,7 @@ fn a_panic_writes_one_entry_without_its_message() {
     }
     // The real backtrace of this build, and the place in this crate that panicked.
     let crash = agent_queue::report::Store::at(state.clone())
-        .take()
+        .pending()
         .expect("a crash to offer");
     assert!(
         crash

@@ -114,10 +114,14 @@ Measurements are sampled estimates, not enforced CPU or memory quotas. Workers a
 
 ## Report a problem or a crash
 
+### macOS
+
 **Help, Report a Problem…** opens a prefilled GitHub issue form with the app version and build, macOS version and hardware model. You read and edit it before posting; sign in to GitHub to submit.
 
 If Agent Queue quit unexpectedly, the next time its window opens it finds the newest `AgentQueue-*.ips` report it has not offered before in `~/Library/Logs/DiagnosticReports` (only reports from the last 7 days the first time) and asks "Agent Queue quit unexpectedly. Report it?". A launch that stays in the menu bar waits until you open the window. The alert shows the summary that would be shared: exception, termination, the top stack frames and a one-line signature used in the issue title. **Report…** opens the issue form with that summary and replaces the clipboard with the full redacted report, to paste into the issue. **Not Now** does nothing. A crash is offered once, whichever you choose.
 
 The report is rebuilt from a fixed list of fields: app version and build, macOS, hardware model, exception, termination, stack frames of every thread, and the names, versions and build ids of the loaded libraries. Process and library paths, parent and responsible process names, user and session ids and the rest of the file are left out. In the free text that remains (the exception reason and thread names), your home folder becomes `~`, other user folders, volumes and temporary folders are shortened, your host name is replaced and UUIDs are removed. Nothing is sent automatically; the report leaves the Mac only if you post the issue.
 
-On Linux, **Report a Problem…** is in the window's menu and fills in the app version and build, the distribution and the hardware model. If the app quit on a panic of its own, the next time its window opens it offers a report once (a crash of the last 7 days): the version and build, the place in the app's code and the names of its functions, never the panic's message. **Report…** copies those details and opens the form; if copying failed, the app says so first. The message and backtrace stay on your computer in `~/.local/state/agent-queue/crash.log`. A crash outside the app's own code, such as a GTK abort, is not noticed.
+### Linux
+
+**Report a Problem…** is in the window's menu and fills in the app version and build, the distribution and the hardware model. If the app quit on a panic of its own, the next time its window opens it offers a report (a crash of the last 7 days) until you decline it or the form has opened: the version and build, the place in the app's code and the names of its functions, never the panic's message. **Report…** copies those details and opens the form; if copying failed, the app says so first. The message and backtrace stay on your computer in `~/.local/state/agent-queue/crash.log`. A crash outside the app's own code, such as a GTK abort, is not noticed.

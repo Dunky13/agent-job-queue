@@ -10,14 +10,19 @@ The GTK app's side of [the Mac's](crash-report-prompt.md).
   - `crash.json`, the only thing a report is made from: time, version, build, the place under `src/` and this crate's
     function names. No message.
   - `crash.log`, the message and backtrace, for the person. It is never read back.
-- The next time the window is on screen, never over the setup window or another dialog, the entry is removed and then
-  offered, in the Mac's words with "computer". Entries older than 7 days are dropped. A background start shows no
-  window, so it asks nothing until the window is opened.
-- **Report…** copies the details in a `text` fence and opens the form. A failed copy is said first. The signature field
-  is in backticks, so `<...>` in a Rust name shows on GitHub. The link stays under 2,000 characters.
+- The next time the window is on screen, never over another dialog, the crash is offered in the Mac's words with
+  "computer". It stays on offer until the person declines it or the form has opened. The setup window and the prompt
+  never cover each other: a setup window that opens takes the prompt away, and closing it brings it back. A background
+  start shows no window, so it asks nothing until one is opened. Entries older than 7 days are dropped. Only a regular
+  file of this user's is read, up to 16 KiB, never through a link or from a pipe.
+- **Report…** copies the details in a `text` fence and opens the form. A failed copy is said first. With no browser the
+  app says why and shows the form's address.
+- The signature, also the title, is the place under `src/` and the innermost of this crate's functions. It is in
+  backticks, so `<...>` in a Rust name shows on GitHub. The link stays under 2,000 characters.
 - The app sends nothing.
-- Release builds keep their symbol names (`strip = "debuginfo"`, `!strip` in the PKGBUILD): without them a report has
-  no function names. The app's version reaches it as `AGENT_QUEUE_VERSION` from `build-linux.sh`.
+- Release builds keep their symbol names (`strip = "debuginfo"`, `!strip` in the PKGBUILD), and `build-linux.sh` fails
+  without them. The Arch job's namcap and any rpmlint or lintian run warn that the binary is unstripped. The app's
+  version reaches it as `AGENT_QUEUE_VERSION` from `build-linux.sh`, which `build.rs` checks.
 
 ## Tests
 
@@ -30,8 +35,9 @@ The GTK app's side of [the Mac's](crash-report-prompt.md).
 
 - Native crashes outside Rust, such as a GTK abort or a segfault: nothing is recorded.
 - A panic on another thread: the app goes on, so it is not offered.
-- A setup window that appears after the prompt is already open lies over it.
+- A crash that cannot be removed from the state folder is offered again at each start.
 - The real clipboard failing, a real browser, and the form on GitHub after merge (open a link once to confirm it fills).
 - A distribution package that strips the binary reports the place only.
-- The function names of a release build: the test reads them from a debug build.
+- Which functions an optimized build still names in a real crash: inlining leaves some out, and the tests read a
+  debug build. The place in the code does not depend on it.
 - libadwaita 1.5 logs one GTK width warning while it measures the prompt's long heading; the heading wraps as it should.

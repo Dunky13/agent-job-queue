@@ -44,6 +44,8 @@ for command in agent-heavy agent-remote; do
 done
 (cd "$root/linux" && AGENT_QUEUE_BUILD=$build AGENT_QUEUE_VERSION=$version cargo build -j 2 --release --locked)
 install -m 0755 "$root/linux/target/release/agent-queue" "$tree/usr/bin/agent-queue"
+# A crash report names the app's functions from these symbols (linux/src/report.rs): stripping them fails here.
+grep -q 'agent_queue' < <(nm "$tree/usr/bin/agent-queue") || { echo "agent-queue has no symbol names: a crash report would name no function" >&2; exit 1; }
 for binary in "$tree"/usr/bin/*; do hardened "$binary"; done
 
 install -m 0644 "$root/linux/data/io.went.AgentQueue.desktop" "$tree/usr/share/applications/"

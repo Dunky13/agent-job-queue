@@ -3,32 +3,37 @@
 
 use super::{fixture, pump, settle_first_layout};
 use adw::prelude::*;
-use agent_queue::desktop::Request;
 use agent_queue::report::{Crash, ISSUES_URL, Store, copy};
 use agent_queue::ui::{Shell, Source};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+/// Presses the dialog's button with these words, as a person does: the dialog closes and answers.
+fn press(dialog: &adw::AlertDialog, words: &str) {
+    fn find(widget: &gtk::Widget, words: &str) -> Option<gtk::Button> {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>()
+            && button.label().as_deref() == Some(words)
+        {
+            return Some(button.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            if let Some(found) = find(&c, words) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+    find(dialog.upcast_ref(), words)
+        .unwrap_or_else(|| panic!("no button {words}"))
+        .emit_clicked();
+    pump();
+}
+
 pub fn the_crash_prompt(app: &adw::Application) {
     let shell = Shell::new(app, Source::Fixture(fixture(), None, None));
-    shell.window.present();
-    settle_first_layout(&shell);
-    let opened: Rc<RefCell<Vec<String>>> = Rc::default();
-    let seen = opened.clone();
-    shell.set_desktop(Box::new(move |request| {
-        if let Request::OpenUri(uri) = request {
-            seen.borrow_mut().push(uri);
-        }
-    }));
-    let copied: Rc<RefCell<Vec<String>>> = Rc::default();
-    let works = Rc::new(Cell::new(true));
-    let (kept, working) = (copied.clone(), works.clone());
-    shell.set_crash_copy(Box::new(move |text| {
-        kept.borrow_mut().push(text.to_string());
-        working.get()
-    }));
-
     let directory = std::env::temp_dir().join(format!("agent-queue-prompt-{}", std::process::id()));
     let store = Store::at(directory.clone());
     let waiting = || directory.join("crash.json").exists();
@@ -44,6 +49,32 @@ pub fn the_crash_prompt(app: &adw::Application) {
             .expect("a crash");
     };
     shell.use_crash_store(store.clone());
+    // A background start shows no window: nothing is asked and the crash stays.
+    crashed();
+    shell.offer_crash();
+    assert!(waiting() && shell.window.visible_dialog().is_none());
+    store.settle();
+
+    shell.window.present();
+    settle_first_layout(&shell);
+    let opened: Rc<RefCell<Vec<String>>> = Rc::default();
+    let browser: Rc<Cell<bool>> = Rc::new(Cell::new(true));
+    let (seen, there) = (opened.clone(), browser.clone());
+    shell.set_form_opener(Box::new(move |url| {
+        if !there.get() {
+            return Err("No application is registered for https.".into());
+        }
+        seen.borrow_mut().push(url.to_string());
+        Ok(())
+    }));
+    let copied: Rc<RefCell<Vec<String>>> = Rc::default();
+    let works = Rc::new(Cell::new(true));
+    let (kept, working) = (copied.clone(), works.clone());
+    shell.set_crash_copy(Box::new(move |text| {
+        kept.borrow_mut().push(text.to_string());
+        working.get()
+    }));
+
     let prompt = || {
         shell
             .window
@@ -58,11 +89,20 @@ pub fn the_crash_prompt(app: &adw::Application) {
             }
         }
     };
+    let until_none = || {
+        while shell.window.visible_dialog().is_some() {
+            glib::MainContext::default().iteration(true);
+        }
+    };
     let closed = || {
         while let Some(dialog) = shell.window.visible_dialog() {
             dialog.force_close();
             pump();
         }
+    };
+    let reopen = || {
+        shell.window.set_visible(false);
+        shell.window.present();
     };
 
     // The menu's item opens the form, with no crash in it.
@@ -85,41 +125,107 @@ pub fn the_crash_prompt(app: &adw::Application) {
     closed();
 
     // Nor over the setup window; closing that offers it.
-    shell.setup_window().window.present();
+    let setup = shell.setup_window().window.clone();
+    setup.present();
     pump();
     shell.offer_crash();
     assert!(waiting() && prompt().is_none());
-    shell.setup_window().window.set_visible(false);
+    setup.set_visible(false);
+    until_prompt(copy::TITLE);
+
+    // A setup window that opens later takes the prompt away, and closing it gives it back.
+    setup.present();
+    until_none();
+    assert!(waiting());
+    setup.set_visible(false);
     let dialog = until_prompt(copy::TITLE);
-    assert!(!waiting(), "offered once");
     assert_eq!(dialog.body(), copy::EXPLANATION);
-    dialog.emit_by_name_with_details::<()>(
-        "response",
-        glib::Quark::from_str("report"),
-        &[&"report"],
+
+    // With no browser the reason is said first, and the crash stays on offer.
+    browser.set(false);
+    press(&dialog, copy::REPORT);
+    let failed = until_prompt(copy::NOT_OPENED);
+    assert!(
+        failed.body().starts_with("No application is registered"),
+        "{}",
+        failed.body()
     );
-    assert!(copied.borrow()[0].contains("<agent_queue::ui::Shell>::render"));
+    assert!(waiting());
+    press(&failed, copy::CLOSE);
+    until_none();
+
+    // Offered again at the next opening; once the form opens it is gone.
+    browser.set(true);
+    reopen();
+    press(&until_prompt(copy::TITLE), copy::REPORT);
+    until_none();
+    assert!(!waiting());
+    let report = copied.borrow().last().cloned().expect("copied");
+    assert!(report.contains("<agent_queue::ui::Shell>::render"));
     let url = opened.borrow_mut().pop().expect("the form opens");
     assert!(url.starts_with(ISSUES_URL) && url.contains("&signature=%60panic"));
-    closed();
 
-    // A copy that fails is said before the form opens.
+    // Declined is gone too.
+    let later = Shell::new(app, Source::Fixture(fixture(), None, None));
+    later.use_crash_store(store.clone());
     crashed();
-    works.set(false);
-    shell.window.set_visible(false);
-    shell.window.present();
-    until_prompt(copy::TITLE).emit_by_name_with_details::<()>(
-        "response",
-        glib::Quark::from_str("report"),
-        &[&"report"],
-    );
-    let warning = until_prompt(copy::NOT_COPIED);
+    later.window.present();
+    let declined = loop {
+        match later
+            .window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+        {
+            Some(dialog) => break dialog,
+            None => {
+                glib::MainContext::default().iteration(true);
+            }
+        }
+    };
+    press(&declined, copy::NOT_NOW);
+    assert!(!waiting());
+    later.window.destroy();
+
+    // A copy that fails is said before the form opens, with the keyboard on the safe button.
+    let last = Shell::new(app, Source::Fixture(fixture(), None, None));
+    last.use_crash_store(store.clone());
+    last.set_crash_copy(Box::new(|_| false));
+    let sent = opened.clone();
+    last.set_form_opener(Box::new(move |url| {
+        sent.borrow_mut().push(url.to_string());
+        Ok(())
+    }));
+    crashed();
+    last.window.present();
+    let until_last = |heading: &str| loop {
+        match last
+            .window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+        {
+            Some(dialog) if dialog.heading().as_deref() == Some(heading) => break dialog,
+            _ => {
+                glib::MainContext::default().iteration(true);
+            }
+        }
+    };
+    press(&until_last(copy::TITLE), copy::REPORT);
+    let warning = until_last(copy::NOT_COPIED);
     assert!(
         opened.borrow().is_empty(),
         "nothing opens before it is said"
     );
-    warning.emit_by_name_with_details::<()>("response", glib::Quark::from_str("open"), &[&"open"]);
+    assert_eq!(
+        gtk::prelude::GtkWindowExt::focus(&last.window)
+            .and_downcast::<gtk::Button>()
+            .and_then(|button| button.label())
+            .as_deref(),
+        Some(copy::NOT_NOW)
+    );
+    press(&warning, copy::OPEN_FORM);
     assert_eq!(opened.borrow().len(), 1);
+    assert!(!waiting());
+    last.window.destroy();
     closed();
 
     std::fs::remove_dir_all(directory).unwrap();

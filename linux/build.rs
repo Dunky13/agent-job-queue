@@ -21,4 +21,15 @@ fn main() {
             "AGENT_QUEUE_BUILD must be a positive decimal integer, not {value:?}"
         );
     }
+    // A crash entry with another version is dropped unread (`src/report.rs`).
+    if let Ok(value) = std::env::var("AGENT_QUEUE_VERSION") {
+        let valid = value.len() <= 32
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b));
+        assert!(
+            valid,
+            "AGENT_QUEUE_VERSION must be at most 32 of [0-9A-Za-z.+-], not {value:?}"
+        );
+    }
 }

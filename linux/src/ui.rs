@@ -252,11 +252,20 @@ pub type LineHook = Box<dyn Fn(Option<String>)>;
 /// Copies the crash report; `false` when it could not.
 pub type CopyHook = Box<dyn Fn(&str) -> bool>;
 
+/// Stands in for the browser: opens an address, or says why not.
+pub type OpenHook = Box<dyn Fn(&str) -> Result<(), String>>;
+
 pub struct Shell {
     /// Where a crash waits to be offered.
     crash_store: RefCell<report::Store>,
     /// How the report is copied, when a test or capture replaces the clipboard.
     crash_copy: RefCell<Option<CopyHook>>,
+    /// What opens the issue form, when a test replaces the browser.
+    form_opener: RefCell<Option<OpenHook>>,
+    /// The crash on disk has been put to the person in this run, and nothing has undone that.
+    crash_offered: Cell<bool>,
+    /// The prompt, or its failed-copy warning, while it is open.
+    crash_dialog: RefCell<Option<adw::AlertDialog>>,
     /// A capture waits for the prompt.
     crash_wanted: Cell<bool>,
     selection: SelectionBar,
@@ -1055,10 +1064,13 @@ impl Shell {
         });
         let setup_closed = me.clone();
         setup.window.connect_visible_notify(move |window| {
-            if !window.is_visible()
-                && let Some(shell) = setup_closed.borrow().upgrade()
-            {
-                shell.offer_crash();
+            if let Some(shell) = setup_closed.borrow().upgrade() {
+                // The two never cover each other: the setup window takes the prompt away, and gives it back.
+                if window.is_visible() {
+                    shell.withdraw_crash();
+                } else {
+                    shell.offer_crash();
+                }
             }
         });
         // Closing the window never stops the queue or the app: it hides (spec section 2, app presence).
@@ -1074,6 +1086,9 @@ impl Shell {
             }),
             crash_copy: RefCell::default(),
             crash_wanted: Cell::new(false),
+            form_opener: RefCell::default(),
+            crash_offered: Cell::new(false),
+            crash_dialog: RefCell::default(),
             selection,
 
             picked: RefCell::default(),
@@ -3842,21 +3857,66 @@ impl Shell {
 
     /// Report a Problem: GitHub's form in the browser, with what the app and this computer are.
     pub fn report_problem(self: &Rc<Self>) {
-        self.desktop(Request::OpenUri(report::problem_url(&Computer::this())));
+        self.open_form(report::problem_url(&Computer::this()), |_, _| {});
     }
 
-    /// Offers the last crash, once, on the open window: never in a background start, which shows none, and never over the
-    /// setup window or another dialog, which leave it for the next time.
+    /// Opens the issue form. A failure is said with the reason first and the plain address to copy, as the link itself is
+    /// too long to read.
+    fn open_form(self: &Rc<Self>, url: String, then: impl FnOnce(&Rc<Self>, bool) + 'static) {
+        let weak = Rc::downgrade(self);
+        let done = move |result: Result<(), String>| {
+            let Some(shell) = weak.upgrade() else { return };
+            then(&shell, result.is_ok());
+            let Err(why) = result else { return };
+            let dialog = adw::AlertDialog::new(
+                Some(report::copy::NOT_OPENED),
+                Some(&words::fill(
+                    report::copy::NOT_OPENED_BODY,
+                    &[why.trim_end_matches('.').to_string()],
+                )),
+            );
+            let address = gtk::Label::builder()
+                .label(report::ISSUES_URL)
+                .selectable(true)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .build();
+            address.update_property(&[gtk::accessible::Property::Label(report::copy::ADDRESS)]);
+            dialog.set_extra_child(Some(&address));
+            dialog.add_response("close", report::copy::CLOSE);
+            dialog.set_close_response("close");
+            shell.present_on_safe_button(&dialog, "close");
+        };
+        match self.form_opener.borrow().as_ref() {
+            Some(open) => done(open(&url)),
+            None => desktop::open_uri(self.window.upcast_ref(), &url, done),
+        }
+    }
+
+    /// An `AdwAlertDialog` gives no button the keyboard by itself: it starts on `safe`.
+    fn present_on_safe_button(&self, dialog: &adw::AlertDialog, safe: &str) {
+        dialog.set_default_response(Some(safe));
+        dialog.present(Some(&self.window));
+        if let Some(button) = dialog.default_widget() {
+            button.grab_focus();
+        }
+    }
+
+    /// Offers the last crash on the open window: never in a background start, which shows none, and never over the setup
+    /// window or another dialog, which leave it for the next time. It stays on offer until the person declines it or the
+    /// form has opened.
     pub fn offer_crash(self: &Rc<Self>) {
-        if !self.window.is_mapped()
+        if self.crash_offered.get()
+            || !self.window.is_mapped()
             || self.setup.window.is_visible()
             || self.window.visible_dialog().is_some()
         {
             return;
         }
-        let Some(crash) = self.crash_store.borrow().take() else {
+        let Some(crash) = self.crash_store.borrow().pending() else {
             return;
         };
+        self.crash_offered.set(true);
         let computer = Computer::this();
         let dialog =
             adw::AlertDialog::new(Some(report::copy::TITLE), Some(report::copy::EXPLANATION));
@@ -3879,13 +3939,40 @@ impl Shell {
         dialog.set_default_response(Some("report"));
         dialog.set_close_response("later");
         let shell = Rc::downgrade(self);
-        dialog.connect_response(Some("report"), move |_, _| {
-            if let Some(shell) = shell.upgrade() {
+        dialog.connect_response(None, move |dialog, response| {
+            // A dialog that was withdrawn no longer speaks for the person.
+            let Some(shell) = shell
+                .upgrade()
+                .filter(|shell| shell.take_crash_dialog(dialog))
+            else {
+                return;
+            };
+            if response == "report" {
                 shell.report_crash(&crash, &computer);
+            } else {
+                shell.crash_store.borrow().settle();
             }
         });
+        *self.crash_dialog.borrow_mut() = Some(dialog.clone());
         dialog.present(Some(&self.window));
         self.crash_wanted.set(false);
+    }
+
+    /// Whether `dialog` is the open crash dialog, which it then no longer is.
+    fn take_crash_dialog(&self, dialog: &adw::AlertDialog) -> bool {
+        let open = self.crash_dialog.borrow().as_ref() == Some(dialog);
+        if open {
+            self.crash_dialog.take();
+        }
+        open
+    }
+
+    /// Takes the prompt off the window without an answer: it is offered again.
+    fn withdraw_crash(&self) {
+        if let Some(dialog) = self.crash_dialog.take() {
+            self.crash_offered.set(false);
+            dialog.force_close();
+        }
     }
 
     /// Offers the crash in `store` and has a capture wait for the prompt.
@@ -3909,8 +3996,16 @@ impl Shell {
                 .is_ok(),
         };
         let url = crash.url(computer, copied);
+        // A form that did not open leaves the crash on offer, for the next time the window opens.
+        let opened = |shell: &Rc<Self>, opened: bool| {
+            if opened {
+                shell.crash_store.borrow().settle();
+            } else {
+                shell.crash_offered.set(false);
+            }
+        };
         if copied {
-            self.desktop(Request::OpenUri(url));
+            self.open_form(url, opened);
             return;
         }
         // Said before the form opens: a paste into it would otherwise post what the clipboard held before.
@@ -3920,21 +4015,35 @@ impl Shell {
         );
         dialog.add_response("later", report::copy::NOT_NOW);
         dialog.add_response("open", report::copy::OPEN_FORM);
-        dialog.set_default_response(Some("later"));
         dialog.set_close_response("later");
         let shell = Rc::downgrade(self);
-        dialog.connect_response(Some("open"), move |_, _| {
-            if let Some(shell) = shell.upgrade() {
-                shell.desktop(Request::OpenUri(url.clone()));
+        dialog.connect_response(None, move |dialog, response| {
+            // A dialog that was withdrawn no longer speaks for the person.
+            let Some(shell) = shell
+                .upgrade()
+                .filter(|shell| shell.take_crash_dialog(dialog))
+            else {
+                return;
+            };
+            if response == "open" {
+                shell.open_form(url.clone(), opened);
+            } else {
+                shell.crash_store.borrow().settle();
             }
         });
-        dialog.present(Some(&self.window));
+        *self.crash_dialog.borrow_mut() = Some(dialog.clone());
+        self.present_on_safe_button(&dialog, "later");
     }
 
     /// Reads the crash to offer from `store`, and copies with `copy`, for the tests and the captures.
     #[doc(hidden)]
     pub fn use_crash_store(&self, store: report::Store) {
         *self.crash_store.borrow_mut() = store;
+    }
+
+    #[doc(hidden)]
+    pub fn set_form_opener(&self, open: OpenHook) {
+        *self.form_opener.borrow_mut() = Some(open);
     }
 
     #[doc(hidden)]
