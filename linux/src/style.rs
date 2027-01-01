@@ -97,6 +97,28 @@ pub fn follow_appearance(window: &impl IsA<gtk::Widget>) {
     manager.connect_high_contrast_notify(apply);
 }
 
+/// The text size the desktop asks for, as libadwaita's `sp` unit reads it: `gtk-xft-dpi` against 96 dpi, and never under 1.
+pub fn text_scale() -> f64 {
+    gtk::Settings::default().map_or(1.0, |settings| {
+        (f64::from(settings.gtk_xft_dpi()) / 1024.0 / 96.0).max(1.0)
+    })
+}
+
+/// A width of `px` pixels at the default text size, as many pixels as it takes at this one. A window's least width is stated
+/// in pixels (libadwaita: 360, so it fits a phone), but what has to fit in it is text, so at a text scale of 2 the same layout
+/// needs twice the pixels; a declared minimum that stayed put let the page run on past the window's edge.
+pub fn scaled(px: i32) -> i32 {
+    (f64::from(px) * text_scale()).ceil() as i32
+}
+
+/// Calls `apply` now and whenever the desktop changes the text size.
+pub fn follow_text_scale(apply: impl Fn() + 'static) {
+    apply();
+    if let Some(settings) = gtk::Settings::default() {
+        settings.connect_gtk_xft_dpi_notify(move |_| apply());
+    }
+}
+
 /// Gives a widget the class of one Go tone and none of the others.
 pub fn set_tone(widget: &impl IsA<gtk::Widget>, tone: Tone) {
     for other in [Tone::Neutral, Tone::Positive, Tone::Caution, Tone::Critical] {

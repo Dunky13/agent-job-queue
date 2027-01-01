@@ -406,6 +406,9 @@ fn main() {
     // words with Go's requirements, and what it does as the answers change.
     setup::setup_page(&app);
 
+    // 26. Nothing is cut off: the narrowest window at the default text size, and the desktop's larger text sizes.
+    nothing_is_cut_off(&app);
+
     // Steps that count before and after assert their own span; this one is the whole run, so a warning in a step that does not
     // count (or between steps) fails too.
     assert_eq!(
@@ -415,7 +418,7 @@ fn main() {
         WARNED.lock().unwrap()
     );
 
-    println!("ok: 25 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    println!("ok: 26 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
 /// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,
@@ -1294,6 +1297,148 @@ fn install_warning_watchers() {
             WARNED.lock().unwrap().push(message.to_string());
         },
     );
+}
+
+/// The narrowest window and the desktop's text size at 1.5 and at 2, with every page holding what a real reading gives it (the
+/// Mac's capture fixture and Go's recorded answers): no page has a label or button that starts inside the window and ends past
+/// its right edge, and the window's least width grows with the text (360 px is for the default size). Seen on GNOME 46: at a text
+/// scale of 2 the window stayed at 500 px and "1 running · 1 lease · 1 waiting", the Pause buttons and the Phone access switch
+/// were cut off; and the System page ran past even the 360 px window at the default text size.
+fn nothing_is_cut_off(app: &adw::Application) {
+    watch_allocation_warnings();
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests/fixtures");
+    let read =
+        |name: &str| std::fs::read(fixtures.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let shell = Shell::new(app, Source::Fixture(read("status-linux.json"), None, None));
+    shell.set_agents_recording(read("agents-status-linux.json"));
+    shell.set_phone_recording(read("remote-status-ready-linux.json"));
+    shell.set_updates_recording(read("update-check-available-linux.json"));
+    shell.set_learning_recording(read("learning-catalog.json"), read("learning-detail.json"));
+    shell.set_permissions_recording(
+        agent_queue::permissions::Environment::recorded("gnome-no-tray")
+            .expect("a recorded session"),
+    );
+    shell.window.present();
+    settle_first_layout(&shell);
+    shell.render(parse_status(&read("status-linux.json")).expect("Go's status of a Linux host"));
+    let settings = gtk::Settings::default().expect("settings");
+    let original = settings.gtk_xft_dpi();
+    let decoration = shell.window.default_size().0 - shell.window.width();
+    let listed = WARNED.lock().unwrap().len();
+    for (scale, asked) in [(1.0_f64, 360), (1.5, 500), (2.0, 500)] {
+        settings.set_gtk_xft_dpi((scale * 96.0 * 1024.0) as i32);
+        shell.window.set_default_size(asked, 700);
+        frames(&shell.window, 30);
+        // The window's own width leaves out what the window manager or the shadow takes (`decoration`).
+        assert!(
+            f64::from(shell.window.width() + decoration) >= 360.0 * scale - 1.0,
+            "at a text scale of {scale} the window is {} px wide, under its least of {} px",
+            shell.window.width(),
+            360.0 * scale
+        );
+        for page in Page::all() {
+            shell.show(page);
+            frames(&shell.window, 20);
+            let mut cut = Vec::new();
+            reaches_past_the_edge(&shell.pages(), &shell.window, &mut cut);
+            let mut wide = Vec::new();
+            widest_minimums(&shell.pages(), shell.window.width() - 24, &mut wide);
+            assert!(
+                cut.is_empty(),
+                "at a text scale of {scale} the {} page reaches past the window's right edge ({} px): {cut:?}\nwhat cannot be narrower than that: {wide:?}",
+                page.title(),
+                shell.window.width()
+            );
+        }
+    }
+    settings.set_gtk_xft_dpi(original);
+    shell.window.destroy();
+    // Without a window manager the X11 window keeps 10 px for its shadow out of the request, so libadwaita says the page needs more
+    // than the window leaves it: the least the window asks for was right, and on Wayland (a real session) the window is exactly as
+    // wide as that and nothing is said. Those words are this step's, and only these.
+    let mut warned = WARNED.lock().unwrap();
+    let mut removed = 0;
+    for message in warned.split_off(listed) {
+        if message.contains("exceeds AdwApplicationWindow width") {
+            removed += 1;
+        } else {
+            warned.push(message);
+        }
+    }
+    WARNINGS.fetch_sub(removed, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The deepest shown widgets whose least width is over `limit`: what keeps a page from being narrower.
+fn widest_minimums(widget: &gtk::Widget, limit: i32, out: &mut Vec<String>) {
+    if !widget.is_mapped() {
+        return;
+    }
+    let least = widget.measure(gtk::Orientation::Horizontal, -1).0;
+    if least <= limit {
+        return;
+    }
+    let before = out.len();
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        widest_minimums(&c, limit, out);
+        child = c.next_sibling();
+    }
+    if out.len() == before {
+        let text = widget
+            .downcast_ref::<gtk::Label>()
+            .map(|l| l.text().to_string())
+            .unwrap_or_default();
+        let mut inside = Vec::new();
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            let label = c.downcast_ref::<gtk::Label>().map(|l| l.text().to_string());
+            inside.push(format!(
+                "{} {} px {label:?} wrap {:?}",
+                c.type_().name(),
+                c.measure(gtk::Orientation::Horizontal, -1).0,
+                c.downcast_ref::<gtk::Label>().map(|l| l.wraps())
+            ));
+            child = c.next_sibling();
+        }
+        out.push(format!(
+            "{} {least} px {text:?} {:?} in {:?}: {inside:?}",
+            widget.type_().name(),
+            widget.css_classes(),
+            widget.parent().map(|p| p.type_().name())
+        ));
+    }
+}
+
+/// The shown labels and buttons of the pages that run past the window's right edge: cut off.
+fn reaches_past_the_edge(
+    widget: &gtk::Widget,
+    window: &adw::ApplicationWindow,
+    out: &mut Vec<String>,
+) {
+    if !widget.is_mapped() {
+        return;
+    }
+    let text = widget
+        .downcast_ref::<gtk::Label>()
+        .map(|l| l.text().to_string())
+        .or_else(|| {
+            widget
+                .downcast_ref::<gtk::Button>()
+                .and_then(|b| b.label().map(|l| l.to_string()))
+        });
+    if let Some(text) = text.filter(|text| !text.is_empty())
+        && widget
+            .compute_bounds(window)
+            .is_some_and(|b| b.width() > 0.0 && b.x() + b.width() > window.width() as f32 + 1.0)
+    {
+        out.push(text);
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        reaches_past_the_edge(&c, window, out);
+        child = c.next_sibling();
+    }
 }
 
 /// Whether `widget` is shown and lies wholly inside `window`.

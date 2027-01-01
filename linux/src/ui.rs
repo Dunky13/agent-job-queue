@@ -840,9 +840,14 @@ impl Shell {
         queue_page.append(&clamped(&footer));
         let queue_bin = adw::BreakpointBin::builder()
             .child(&queue_page)
-            .width_request(MINIMUM_WIDTH)
             .height_request(MINIMUM_HEIGHT)
             .build();
+        {
+            let queue_bin = queue_bin.clone();
+            style::follow_text_scale(move || {
+                queue_bin.set_width_request(style::scaled(MINIMUM_WIDTH))
+            });
+        }
         let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             f64::from(LABELLED_ACTIONS_WIDTH),
@@ -970,7 +975,12 @@ impl Shell {
             .build();
         // A window states its least size: on libadwaita 1.5 a breakpoint window with no request reports none, and logs a
         // warning on every size change.
-        window.set_width_request(MINIMUM_WIDTH);
+        {
+            let window = window.clone();
+            style::follow_text_scale(move || {
+                window.set_width_request(style::scaled(MINIMUM_WIDTH))
+            });
+        }
         window.set_height_request(MINIMUM_HEIGHT);
         // libadwaita applies the last of the breakpoints whose condition holds (adw-breakpoint-bin.c), never several. So the
         // wider condition is added first and the narrower one after it carries everything that holds below it too: below
@@ -2093,6 +2103,12 @@ impl Shell {
                 self.split.is_collapsed()
             )
         })
+    }
+
+    /// The stack of pages, for the tests that look at what a page draws.
+    #[doc(hidden)]
+    pub fn pages(&self) -> gtk::Widget {
+        self.stack.clone().upcast()
     }
 
     /// The header bar and each widget above it up to the window: type, and bounds in the window's coordinates against the
@@ -4172,7 +4188,9 @@ const INSPECTOR_OVERLAY_BELOW: f64 = 1100.0;
 /// `ClickableRow.labelledActionsWidth`).
 const LABELLED_ACTIONS_WIDTH: i32 = 560;
 
-/// The window's least size: libadwaita recommends 360 px wide and 294 px high so an adaptive window fits a phone.
+/// The window's least size: libadwaita recommends 360 px wide and 294 px high so an adaptive window fits a phone. The width is
+/// for the default text size and grows with it (`style::scaled`): at a text scale of 2 the pages need 720 px for the layout that
+/// 360 px holds at 1.
 const MINIMUM_WIDTH: i32 = 360;
 const MINIMUM_HEIGHT: i32 = 294;
 
