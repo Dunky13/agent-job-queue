@@ -267,21 +267,27 @@ internal sealed partial class LearningPage
         FrameworkElement MemberItem() => inspector.MemberItems[0];
         List<MenuFlyoutItem> MemberMenu() => MemberItem().ContextFlyout is MenuFlyout flyout ? flyout.Items.OfType<MenuFlyoutItem>().ToList() : [];
         Check("a workload has the context menu with the Mac's items", MemberMenu().Select(i => i.Text).SequenceEqual(((string[])["Add to Merge Selection", "Split into Its Own Group…"]).Take(session.Detail.Profile.MemberCount > 1 ? 2 : 1)));
-        new MenuFlyoutItemAutomationPeer(MemberMenu()[0]).Invoke();
-        for (var pass = 0; pass < 1000 && session.Merge.IsEmpty; pass++) await Task.Yield();
-        UpdateLayout();
+        // The menu is opened, as a person would, and its first item invoked; the answer is there once the menu has closed.
+        async Task PickFromMenuAsync()
+        {
+            var menu = (MenuFlyout)MemberItem().ContextFlyout;
+            var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            menu.Opened += (_, _) => opened.TrySetResult();
+            menu.Closed += (_, _) => closed.TrySetResult();
+            menu.ShowAt(MemberItem());
+            await Bounded(opened.Task, "the workload's menu to open");
+            new MenuFlyoutItemAutomationPeer(MemberMenu()[0]).Invoke();
+            await Bounded(closed.Task, "the workload's menu to close");
+            await Task.Yield();
+            UpdateLayout();
+        }
+        await PickFromMenuAsync();
         Check("the menu picks the workload, and then offers to take it out", selectionText.Text == "To merge: 1 workload" && MemberMenu()[0].Text == "Remove from Merge Selection");
         inspector.MemberTapped(member.Family, MemberItem(), MemberItem(), control: true);
         UpdateLayout();
         Check("a Ctrl+click on a workload takes it out again", session.Merge.IsEmpty);
-        var menu = (MenuFlyout)MemberItem().ContextFlyout;
-        var closedMenu = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        menu.Closed += (_, _) => closedMenu.TrySetResult();
-        menu.ShowAt(MemberItem());
-        for (var pass = 0; pass < 50 && !MemberMenu()[0].IsLoaded; pass++) await Bounded(NextLayoutAsync(), "the workload's menu to open");
-        new MenuFlyoutItemAutomationPeer(MemberMenu()[0]).Invoke();
-        await Bounded(closedMenu.Task, "the workload's menu to close");
-        await Task.Yield();
+        await PickFromMenuAsync();
         Check("a pick from the open menu leaves the keyboard on that workload's button", ReferenceEquals(Held, inspector.Action($"add:{member.Family}")));
         Press(clearSelection);
         Press(bench.PickButton);

@@ -17,7 +17,7 @@ internal static class CrashReportDialog
     public const string OpenForm = "Open the Form";
 
     // WinUI can raise Opened before the dialog is loaded, when its buttons are not there to be found yet.
-    private static void WhenShown(ContentDialog dialog, Action act) => dialog.Opened += (_, _) =>
+    internal static void WhenShown(ContentDialog dialog, Action act) => dialog.Opened += (_, _) =>
     {
         if (dialog.IsLoaded) act();
         else dialog.Loaded += (_, _) => act();

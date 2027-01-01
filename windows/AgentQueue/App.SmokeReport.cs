@@ -114,7 +114,7 @@ public partial class App
             if (options.ProvePanel && !RunPageProof(ProvePanelAsync, ref panelStarted, panelProof, proof => panelProof = proof)) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
-            var waiting = bounds is null || (options.Confirm is not null && popups == 0) || (options.AssistOpen && popups == 0) || !window.DetailReady || window.SetupFocusPending
+            var waiting = bounds is null || (options.Confirm is not null && popups == 0) || (options.AssistOpen && popups == 0) || (options.CrashBehindQuestion && popups == 0) || !window.DetailReady || window.SetupFocusPending
                 || (options.CrashLog is not null && !window.CrashSettled)
                 || (options.PressReportProblem && (monitor.Backend.Desktop as RecordingDesktop)?.Requests.Count == 0);
             if (waiting && DateTime.UtcNow - started < TimeSpan.FromSeconds(20)) return;

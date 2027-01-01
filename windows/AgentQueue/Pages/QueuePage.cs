@@ -878,7 +878,9 @@ internal sealed partial class QueuePage : UserControl
     private void PlaceHead()
     {
         if (ActualHeight <= 0 || head.ActualHeight <= 0) return;
-        var scrolls = ActualHeight - head.ActualHeight - footer.ActualHeight - selectionBar.ActualHeight < SmallestLists;
+        // The head is measured without its own padding, which differs between its two places: measured with it, a page could send it back and forth forever.
+        var controlsHeight = head.ActualHeight - head.Padding.Top - head.Padding.Bottom + Ui.Space(5) + Ui.Space(2);
+        var scrolls = ActualHeight - controlsHeight - footer.ActualHeight - selectionBar.ActualHeight < SmallestLists;
         if (scrolls == body.Children.Contains(head)) return;
         // Taking the head out moves the keyboard, so it is put back where it was.
         var held = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot) as Control;

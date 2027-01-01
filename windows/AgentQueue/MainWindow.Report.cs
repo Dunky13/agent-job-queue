@@ -132,7 +132,7 @@ public sealed partial class MainWindow
 #if TEST_HOOKS
         CrashSummary = summary;
         if (options.PressReport) CrashReportDialog.Press(dialog, "PrimaryButton", CrashTrace.Add, CrashDone);
-        else dialog.Opened += (_, _) => CrashDone();
+        else CrashReportDialog.WhenShown(dialog, CrashDone);
 #endif
         if (await DialogGate.ShowAsync(dialog) != ContentDialogResult.Primary) return;
         var copied = true;
