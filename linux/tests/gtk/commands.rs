@@ -141,6 +141,10 @@ pub fn commands_and_shortcuts(shell: &Rc<Shell>, app: &adw::Application) {
                 commands::window_copy::TITLE.to_string(),
                 SHORTCUTS_ACTION.to_string()
             ),
+            (
+                agent_queue::report::copy::MENU.to_string(),
+                "app.report-problem".to_string()
+            ),
             (commands::copy::ABOUT.to_string(), "app.about".to_string()),
             (commands::copy::QUIT.to_string(), "app.quit".to_string()),
         ]

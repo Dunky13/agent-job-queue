@@ -80,9 +80,13 @@ pub struct Options {
     pub log_requests: bool,
     /// Opens the keyboard shortcuts window (for its capture).
     pub shortcuts: bool,
+    /// Panics with this message once the app is up, as a crash would (a test).
+    pub panic: Option<String>,
+    /// The folder of a recorded crash the window offers (a capture).
+    pub crash: Option<String>,
 }
 
-pub const USAGE: &str = "Options: --background (no window at start), --setup (the setup window, with a fresh answer), --open-window (show the window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --agents FILE (the recorded answer of `agents status` the Agents page shows), --updates FILE (the recorded answer of `update-check`), --phone FILE (the recorded answer of `agent-remote status` the Phone access page shows), --setup-answer FILE (the recorded answer of `setup next` the setup window shows), --assist-prepared FILE and --assist-answer FILE (the recorded answers of `assist prepare` and `assist parse` Ask agent shows over the System page), --permissions NAME (the recorded session the Permissions page shows: gnome-no-tray, gnome-tray, gnome-no-notifications, kde or other-no-tray), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)";
+pub const USAGE: &str = "Options: --background (no window at start), --setup (the setup window, with a fresh answer), --open-window (show the window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --agents FILE (the recorded answer of `agents status` the Agents page shows), --updates FILE (the recorded answer of `update-check`), --phone FILE (the recorded answer of `agent-remote status` the Phone access page shows), --setup-answer FILE (the recorded answer of `setup next` the setup window shows), --assist-prepared FILE and --assist-answer FILE (the recorded answers of `assist prepare` and `assist parse` Ask agent shows over the System page), --permissions NAME (the recorded session the Permissions page shows: gnome-no-tray, gnome-tray, gnome-no-notifications, kde or other-no-tray), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --crash FOLDER (a recorded crash the window offers), --icon-theme NAME (a theme without the icons shows the bundled ones)";
 
 impl Options {
     /// Reads a launch's arguments (without the program name). An option this app does not know, or one with no value, is an
@@ -148,6 +152,8 @@ impl Options {
                 ("--debug-hide-page", Some(_)) => options.hide_page = true,
                 ("--debug-placeholder", Some(_)) => options.placeholder = true,
                 ("--debug-probe", Some(_)) => options.probe = true,
+                ("--debug-panic", Some(value)) => options.panic = Some(value),
+                ("--crash", Some(value)) => options.crash = Some(value),
                 ("--select", Some(value)) => options.select = value.parse::<i64>().ok(),
                 ("--size", Some(value)) => {
                     options.size = value
@@ -210,6 +216,8 @@ impl Options {
             || self.probe
             || self.log_requests
             || self.shortcuts
+            || self.panic.is_some()
+            || self.crash.is_some()
     }
 
     /// The status to read: a recording with `--fixture`, else the `agent-heavy` beside the app. Only the running app needs it,

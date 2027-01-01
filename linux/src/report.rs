@@ -1,0 +1,572 @@
+//! Report a Problem and the crash prompt (`native/Reporting/` on the Mac). Nothing is sent by the app: it opens GitHub's
+//! issue form with the fields filled in, and can copy the details.
+//!
+//! When the app panics on its main thread, which ends it, the hook writes two private files in the app's state folder:
+//! `crash.log`, the message and backtrace for the person, and `crash.json`, the only thing a report is made from. It holds
+//! allowed fields only: the version and build, the place in this crate's code and the names of this crate's functions,
+//! never the message. The free text is never read back. A GTK abort or another crash outside Rust writes nothing.
+
+use serde::{Deserialize, Serialize};
+use std::backtrace::Backtrace;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The form's address; the fields are the ids of `.github/ISSUE_TEMPLATE/problem.yml`.
+pub const ISSUES_URL: &str = "https://github.com/Dunky13/agent-job-queue/issues/new";
+/// The link stays shorter than this: browsers and launchers cut longer ones.
+pub const MAXIMUM_URL: usize = 2_000;
+
+/// The prompt's words are the Mac's, with "computer" for "Mac".
+pub mod copy {
+    pub const MENU: &str = "Report a Problem…";
+    pub const TITLE: &str = "Agent Queue quit unexpectedly. Report it?";
+    pub const EXPLANATION: &str = "This summary was redacted on your computer. Report… replaces the clipboard with the full redacted report, to paste into the GitHub issue form that opens. You review the form before posting. Nothing is sent automatically.";
+    pub const REPORT: &str = "Report…";
+    pub const NOT_NOW: &str = "Not Now";
+    pub const SUMMARY: &str = "Crash summary";
+    pub const NOT_COPIED: &str = "The report could not be copied";
+    pub const NOT_COPIED_BODY: &str =
+        "The clipboard still holds what it held. The form opens with the summary only.";
+    pub const OPEN_FORM: &str = "Open the Form";
+    pub const WHAT_HAPPENED: &str = "Agent Queue quit unexpectedly.\n\nThe full redacted crash report is on my clipboard. Pasted below:\n\n";
+    pub const WHAT_HAPPENED_NOT_COPIED: &str = "Agent Queue quit unexpectedly.";
+}
+
+/// A crash older than this is not offered, as the Mac's first scan.
+const OFFER_SECONDS: u64 = 7 * 24 * 3600;
+/// `crash.json` is a few kilobytes at most; more than this is not ours.
+const ENTRY_LIMIT: u64 = 16 * 1024;
+const LOG_LIMIT: usize = 256 * 1024;
+const FRAMES: usize = 12;
+const SYMBOL_LIMIT: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Crash {
+    /// Seconds since the epoch.
+    pub at: u64,
+    pub version: String,
+    pub build: u32,
+    /// "src/ui.rs:10:5", only for a place in this crate.
+    #[serde(default)]
+    pub location: Option<String>,
+    /// This crate's functions, innermost first.
+    pub functions: Vec<String>,
+}
+
+/// The app's version, which a release build passes in; a development build has none.
+pub fn version() -> &'static str {
+    option_env!("AGENT_QUEUE_VERSION").unwrap_or("unknown")
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// A place in this crate: the compiler names this crate's files relative to it, and everything else in full.
+fn own_location(file: &str, line: u32, column: u32) -> Option<String> {
+    let location = format!("{file}:{line}:{column}");
+    allowed_location(&location).then_some(location)
+}
+
+fn allowed_location(text: &str) -> bool {
+    text.starts_with("src/")
+        && !text.contains("..")
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/_.:".contains(&b))
+}
+
+/// A function of this crate by name: the characters Rust's names are made of, and no path of a file.
+fn allowed_function(text: &str) -> bool {
+    (text.starts_with("agent_queue::") || text.starts_with("<agent_queue::"))
+        && text.len() <= SYMBOL_LIMIT
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_:<>{}()[]#&'*;,.+=- ".contains(&b))
+        && !text.contains("..")
+}
+
+/// This crate's frames of a backtrace as std prints it ("  4: agent_queue::ui::Shell::new"), without the hook's own.
+pub fn functions_of(backtrace: &str) -> Vec<String> {
+    backtrace
+        .lines()
+        .filter_map(|line| {
+            let (number, symbol) = line.trim_start().split_once(": ")?;
+            number.parse::<u32>().ok()?;
+            // A legacy symbol ends in a hash that differs between builds.
+            let symbol = match symbol.rsplit_once("::h") {
+                Some((name, hash))
+                    if hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                {
+                    name
+                }
+                _ => symbol,
+            };
+            (allowed_function(symbol) && !symbol.starts_with("agent_queue::report::"))
+                .then(|| symbol.to_string())
+        })
+        .take(FRAMES)
+        .collect()
+}
+
+/// `crash.json` and `crash.log`. A store with no folder keeps nothing, as a capture or a test does.
+#[derive(Debug, Clone, Default)]
+pub struct Store {
+    directory: Option<PathBuf>,
+}
+
+impl Store {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn at(directory: PathBuf) -> Self {
+        Self {
+            directory: Some(directory),
+        }
+    }
+
+    pub fn for_this_user() -> Self {
+        let state =
+            crate::updates::state_home(std::env::var_os("XDG_STATE_HOME"), &gtk::glib::home_dir());
+        Self::at(state.join("agent-queue"))
+    }
+
+    fn write(directory: &Path, name: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::autostart::write_atomically(directory, &directory.join(name), data)
+    }
+
+    pub fn save(&self, crash: &Crash) -> std::io::Result<()> {
+        let Some(directory) = &self.directory else {
+            return Ok(());
+        };
+        Self::write(directory, "crash.json", &serde_json::to_vec(crash)?)
+    }
+
+    /// The crash to offer, once: the entry is removed before it is returned, and one that cannot be removed is not
+    /// offered, so a prompt never comes back at every start.
+    pub fn take(&self) -> Option<Crash> {
+        self.take_at(now())
+    }
+
+    fn take_at(&self, now: u64) -> Option<Crash> {
+        use std::io::Read;
+        let path = self.directory.as_ref()?.join("crash.json");
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .ok()?
+            .take(ENTRY_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        std::fs::remove_file(&path).ok()?;
+        if bytes.len() as u64 > ENTRY_LIMIT {
+            return None;
+        }
+        let crash: Crash = serde_json::from_slice(&bytes).ok()?;
+        let clean = crash
+            .version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
+            && crash.version.len() <= 32
+            && crash.location.as_deref().is_none_or(allowed_location)
+            && crash.functions.len() <= FRAMES
+            && crash.functions.iter().all(|f| allowed_function(f));
+        (clean && now.saturating_sub(crash.at) <= OFFER_SECONDS).then_some(crash)
+    }
+}
+
+/// Records a panic: the entry from allowed fields, and the message with the backtrace as local text beside it.
+pub fn record(
+    store: &Store,
+    place: Option<(&str, u32, u32)>,
+    message: &str,
+    backtrace: &str,
+) -> std::io::Result<()> {
+    let Some(directory) = &store.directory else {
+        return Ok(());
+    };
+    store.save(&Crash {
+        at: now(),
+        version: version().to_string(),
+        build: crate::buildinfo::embedded(),
+        location: place.and_then(|(file, line, column)| own_location(file, line, column)),
+        functions: functions_of(backtrace),
+    })?;
+    let mut text = format!("{message}\n\n{backtrace}");
+    let mut end = text.len().min(LOG_LIMIT);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    Store::write(directory, "crash.log", text.as_bytes())
+}
+
+/// Adds the record to the panic hook, after the hook that prints. Only a panic on the main thread is a crash: the app
+/// survives one on another thread.
+pub fn install(store: Store) {
+    let previous = std::panic::take_hook();
+    static RECORDED: AtomicBool = AtomicBool::new(false);
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        if std::thread::current().name() != Some("main") {
+            return;
+        }
+        let place = info
+            .location()
+            .map(|at| (at.file(), at.line(), at.column()));
+        // A panic that cannot unwind through GTK panics again, from the standard library: the first entry says more.
+        let own = place.is_some_and(|(file, ..)| file.starts_with("src/"));
+        if RECORDED.swap(true, Ordering::SeqCst) && !own {
+            return;
+        }
+        let backtrace = Backtrace::force_capture().to_string();
+        if let Err(error) = record(&store, place, &info.to_string(), &backtrace) {
+            eprintln!("agent-queue: the crash could not be recorded: {error}");
+        }
+    }));
+}
+
+/// What a report says about this computer: nothing that names it or its owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Computer {
+    pub system: String,
+    pub hardware: String,
+}
+
+/// Printable, on one line and short.
+fn clean(text: &str, limit: usize) -> String {
+    text.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(limit)
+        .collect()
+}
+
+impl Computer {
+    /// The distribution's name from `os-release`, and the machine's maker and model from the firmware.
+    pub fn this() -> Self {
+        let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+        let release = ["/etc/os-release", "/usr/lib/os-release"]
+            .map(read)
+            .into_iter()
+            .find(|text| !text.is_empty())
+            .unwrap_or_default();
+        Self::of(
+            &release,
+            &read("/sys/class/dmi/id/sys_vendor"),
+            &read("/sys/class/dmi/id/product_name"),
+        )
+    }
+
+    pub fn of(release: &str, vendor: &str, product: &str) -> Self {
+        let system = release
+            .lines()
+            .find_map(|line| line.strip_prefix("PRETTY_NAME="))
+            .map(|name| clean(name.trim_matches(['"', '\'']), 40))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "Linux".to_string());
+        let model = clean(&format!("{} {}", vendor.trim(), product.trim()), 40);
+        let architecture = std::env::consts::ARCH;
+        let hardware = if model.is_empty() {
+            architecture.to_string()
+        } else {
+            format!("{model} ({architecture})")
+        };
+        Self { system, hardware }
+    }
+}
+
+fn app(version: &str, build: u32) -> String {
+    format!("{version} (build {build})")
+}
+
+impl Crash {
+    /// The same for everyone with this crash, to search the issues by.
+    pub fn signature(&self) -> String {
+        let named: Vec<&str> = self.functions.iter().take(3).map(String::as_str).collect();
+        let parts = if named.is_empty() {
+            vec![self.location.as_deref().unwrap_or("outside the app's code")]
+        } else {
+            named
+        };
+        let mut signature = format!("panic > {}", parts.join(" > "));
+        signature.truncate(160);
+        signature
+    }
+
+    pub fn summary(&self, computer: &Computer) -> String {
+        let mut lines = vec![
+            format!("Agent Queue {}", app(&self.version, self.build)),
+            computer.system.clone(),
+            format!("Hardware: {}", computer.hardware),
+            format!(
+                "Panic at {}",
+                self.location
+                    .as_deref()
+                    .unwrap_or("a place outside the app's code")
+            ),
+        ];
+        lines.extend(self.functions.iter().cloned());
+        lines.join("\n")
+    }
+
+    /// What goes on the clipboard: fenced, so GitHub shows `<` and `>` as they are.
+    pub fn report(&self, computer: &Computer) -> String {
+        format!("```text\n{}\n```\n", self.summary(computer))
+    }
+
+    /// The form with this crash. `copied` is whether the report is on the clipboard.
+    pub fn url(&self, computer: &Computer, copied: bool) -> String {
+        let signature = self.signature();
+        // The signature is a field GitHub reads as Markdown: in code, `<...>` in a name is not taken for a tag.
+        link(
+            &format!("Crash: {signature}"),
+            &[
+                (
+                    "what_happened",
+                    if copied {
+                        copy::WHAT_HAPPENED
+                    } else {
+                        copy::WHAT_HAPPENED_NOT_COPIED
+                    },
+                ),
+                ("app_version", &app(&self.version, self.build)),
+                ("macos", &computer.system),
+                ("hardware", &computer.hardware),
+                ("signature", &format!("`{signature}`")),
+            ],
+            &self.summary(computer),
+        )
+    }
+}
+
+/// The form for a problem the person describes.
+pub fn problem_url(computer: &Computer) -> String {
+    link(
+        "Problem: ",
+        &[
+            ("app_version", &app(version(), crate::buildinfo::embedded())),
+            ("macos", &computer.system),
+            ("hardware", &computer.hardware),
+        ],
+        "",
+    )
+}
+
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+/// The link, with the summary cut to what fits under `MAXIMUM_URL`. The title and the other fields are short by what
+/// they are made of.
+fn link(title: &str, fields: &[(&str, &str)], summary: &str) -> String {
+    let title: String = title.chars().take(80).collect();
+    let mut base = format!("{ISSUES_URL}?template=problem.yml&title={}", encode(&title));
+    for (name, value) in fields {
+        base.push_str(&format!("&{name}={}", encode(value)));
+    }
+    if summary.is_empty() {
+        return base;
+    }
+    let mut kept = summary.chars().count();
+    loop {
+        let text: String = summary.chars().take(kept).collect();
+        let cut = if kept < summary.chars().count() {
+            "\n[truncated]"
+        } else {
+            ""
+        };
+        let url = format!("{base}&summary={}", encode(&format!("{text}{cut}")));
+        if url.len() < MAXIMUM_URL {
+            return url;
+        }
+        if kept == 0 {
+            return base;
+        }
+        kept = kept.saturating_sub(((url.len() - MAXIMUM_URL) / 9).max(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLANTED: [&str; 5] = [
+        "jdoe",
+        "jdoe-laptop",
+        "/home/jdoe/secret",
+        "ghp_0123456789abcdef",
+        ".cargo",
+    ];
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            Self(
+                std::env::temp_dir()
+                    .join(format!("agent-queue-report-{name}-{}", std::process::id())),
+            )
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn backtrace() -> String {
+        "   0: agent_queue::report::install::{{closure}}\n\
+         \x20  1: core::panicking::panic_fmt\n\
+         \x20            at /home/jdoe/.cargo/registry/src/x.rs:1:1\n\
+         \x20  2: <agent_queue::tray::AgentTray as ksni::Tray>::menu::h0123456789abcdef\n\
+         \x20            at /home/jdoe/secret/linux/src/tray.rs:5:9\n\
+         \x20  3: agent_queue::ui::Shell::new::{{closure}}\n\
+         \x20  4: agent_queue::ghp_0123456789abcdef@jdoe-laptop\n\
+         \x20  5: /home/jdoe/secret/agent_queue::x\n"
+            .to_string()
+    }
+
+    fn computer() -> Computer {
+        Computer::of(
+            "NAME=x\nPRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\n",
+            "Maker\n",
+            "Model 1\n",
+        )
+    }
+
+    #[test]
+    fn nothing_of_the_message_or_a_path_reaches_the_entry_the_link_or_the_report() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("planted");
+        let store = Store::at(scratch.0.clone());
+        let message = PLANTED.join(" ");
+        record(&store, Some(("src/tray.rs", 5, 9)), &message, &backtrace()).expect("recorded");
+        let mode = |name: &str| {
+            std::fs::metadata(scratch.0.join(name))
+                .expect(name)
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!((mode("crash.json"), mode("crash.log")), (0o600, 0o600));
+        assert_eq!(
+            std::fs::metadata(&scratch.0).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        // The local text has the message, for the person; the entry and what is made from it have none of it.
+        let log = std::fs::read_to_string(scratch.0.join("crash.log")).unwrap();
+        assert!(log.contains(&message));
+        let entry = std::fs::read_to_string(scratch.0.join("crash.json")).unwrap();
+        let crash = store.take().expect("a crash to offer");
+        assert_eq!(crash.location.as_deref(), Some("src/tray.rs:5:9"));
+        assert_eq!(
+            crash.functions,
+            [
+                "<agent_queue::tray::AgentTray as ksni::Tray>::menu",
+                "agent_queue::ui::Shell::new::{{closure}}",
+            ]
+        );
+        for text in [
+            entry,
+            crash.report(&computer()),
+            crash.url(&computer(), true),
+        ] {
+            for planted in PLANTED {
+                assert!(!text.contains(planted), "{planted} in {text}");
+                assert!(!text.contains(&encode(planted)), "{planted} in {text}");
+            }
+        }
+        assert_eq!(store.take(), None, "offered once");
+    }
+
+    #[test]
+    fn a_place_outside_the_crate_is_not_named() {
+        assert_eq!(
+            own_location("/home/jdoe/.cargo/registry/src/a.rs", 1, 2),
+            None
+        );
+        assert_eq!(own_location("library/core/src/panicking.rs", 1, 2), None);
+        assert_eq!(
+            own_location("src/ui.rs", 1, 2).as_deref(),
+            Some("src/ui.rs:1:2")
+        );
+    }
+
+    #[test]
+    fn an_old_or_altered_entry_is_dropped() {
+        let scratch = Scratch::new("old");
+        let store = Store::at(scratch.0.clone());
+        let crash = Crash {
+            at: 1_000,
+            version: "0.1.0".into(),
+            build: 7,
+            location: None,
+            functions: vec![],
+        };
+        store.save(&crash).unwrap();
+        assert_eq!(store.take_at(1_000 + OFFER_SECONDS), Some(crash.clone()));
+        store.save(&crash).unwrap();
+        assert_eq!(store.take_at(1_001 + OFFER_SECONDS), None);
+        for altered in [
+            Crash {
+                functions: vec!["agent_queue::x /home/jdoe".into()],
+                ..crash.clone()
+            },
+            Crash {
+                location: Some("/home/jdoe/a.rs:1:1".into()),
+                ..crash.clone()
+            },
+        ] {
+            store.save(&altered).unwrap();
+            assert_eq!(store.take_at(1_000), None, "{altered:?}");
+        }
+        assert_eq!(store.take_at(1_000), None);
+    }
+
+    #[test]
+    fn the_link_stays_under_the_limit_and_names_keep_their_angle_brackets() {
+        let long = "<agent_queue::a::B<C> as agent_queue::D<E>>::f::{{closure}}".to_string();
+        let crash = Crash {
+            at: 0,
+            version: "0.1.0".into(),
+            build: 7,
+            location: Some("src/ui.rs:1:1".into()),
+            functions: vec![long.clone(); FRAMES],
+        };
+        let wide = Computer::of(
+            &format!("PRETTY_NAME={}", "é".repeat(200)),
+            &"é".repeat(200),
+            "",
+        );
+        let url = crash.url(&wide, true);
+        assert!(url.len() < MAXIMUM_URL, "{}", url.len());
+        assert!(url.contains("%5Btruncated%5D"));
+        assert!(url.contains(&format!("&signature={}", encode("`panic > <"))));
+        let report = crash.report(&wide);
+        assert!(report.starts_with("```text\n") && report.ends_with("\n```\n"));
+        assert!(report.contains(&long));
+    }
+
+    #[test]
+    fn a_problem_link_says_the_app_and_the_computer() {
+        let url = problem_url(&computer());
+        assert!(url.starts_with(&format!(
+            "{ISSUES_URL}?template=problem.yml&title=Problem%3A%20&app_version="
+        )));
+        assert!(url.contains("&macos=Debian%20GNU%2FLinux%2013%20%28trixie%29"));
+        assert!(url.contains("&hardware=Maker%20Model%201%20%28"));
+    }
+}

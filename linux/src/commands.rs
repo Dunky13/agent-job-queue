@@ -66,7 +66,7 @@ pub struct Command {
 
 pub const SHORTCUTS_ACTION: &str = "app.shortcuts";
 
-pub const COMMANDS: [Command; 8] = [
+pub const COMMANDS: [Command; 9] = [
     Command {
         action: Some("app.open-window"),
         title: copy::OPEN_WINDOW,
@@ -98,6 +98,12 @@ pub const COMMANDS: [Command; 8] = [
         group: Group::General,
     },
     Command {
+        action: Some("app.report-problem"),
+        title: crate::report::copy::MENU,
+        accels: &[],
+        group: Group::General,
+    },
+    Command {
         action: Some("window.close"),
         title: copy::CLOSE,
         accels: &["<Control>w"],
@@ -121,7 +127,12 @@ pub const COMMANDS: [Command; 8] = [
 pub fn primary_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     let top = gio::Menu::new();
-    for action in ["app.settings", SHORTCUTS_ACTION, "app.about"] {
+    for action in [
+        "app.settings",
+        SHORTCUTS_ACTION,
+        "app.report-problem",
+        "app.about",
+    ] {
         top.append(Some(title_of(action)), Some(action));
     }
     menu.append_section(None, &top);
@@ -202,6 +213,15 @@ pub fn install(
         open.borrow().set(Some(&window));
     });
     app.add_action(&shortcuts);
+
+    let reporting = shell.clone();
+    let report = gio::SimpleAction::new("report-problem", None);
+    report.connect_activate(move |_, _| {
+        if let Some(shell) = reporting() {
+            shell.report_problem();
+        }
+    });
+    app.add_action(&report);
 
     let quit_action = gio::SimpleAction::new("quit", None);
     quit_action.connect_activate(move |_, _| quit());

@@ -68,6 +68,7 @@ fn command(bus_address: &str, dir: &Path, args: &[&str]) -> Command {
         .env("DBUS_SESSION_BUS_ADDRESS", bus_address)
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("XDG_RUNTIME_DIR", dir)
+        .env("XDG_STATE_HOME", dir.join("state"))
         .env("GSK_RENDERER", "cairo")
         .env("GTK_A11Y", "none")
         // A debug build honors this; the live app must look only beside itself, where a test build has no `agent-heavy`.
@@ -522,4 +523,52 @@ fn a_launch_that_shows_the_window_sends_no_notification() {
     let (status, errors) = launch(&bus, &["--page", "Scheduling"]);
     assert!(status.success(), "{status:?}: {errors}");
     assert_eq!(app.next("--page Scheduling"), "request: page Scheduling");
+}
+
+#[test]
+fn a_panic_writes_one_entry_without_its_message() {
+    let _one = serial();
+    let bus = Bus::start("panic");
+    let planted = [
+        "jdoe",
+        "jdoe-laptop",
+        "/home/jdoe/secret",
+        "ghp_0123456789abcdef",
+    ];
+    let message = planted.join(" ");
+    let mut app = Running::start(&bus, &["--debug-panic", &message]);
+    // The output closes when the app ends.
+    loop {
+        match app.lines.recv_timeout(WATCHDOG) {
+            Ok(_) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => panic!("the app never crashed"),
+        }
+    }
+    assert!(!app.child.wait().expect("the app ends").success());
+    let state = bus.dir.join("state/agent-queue");
+    let read = |name: &str| std::fs::read_to_string(state.join(name)).expect(name);
+    assert!(
+        read("crash.log").contains(&message),
+        "the local text has it"
+    );
+    let entry = read("crash.json");
+    for secret in planted {
+        assert!(!entry.contains(secret), "{secret} in {entry}");
+    }
+    // The real backtrace of this build, and the place in this crate that panicked.
+    let crash = agent_queue::report::Store::at(state.clone())
+        .take()
+        .expect("a crash to offer");
+    assert!(
+        crash
+            .location
+            .as_deref()
+            .is_some_and(|at| at.starts_with("src/main.rs:")),
+        "{crash:?}"
+    );
+    assert!(
+        crash.functions.iter().any(|name| name.contains("::main")),
+        "{crash:?}"
+    );
 }

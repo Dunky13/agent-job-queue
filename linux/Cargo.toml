@@ -27,6 +27,7 @@ futures-lite = "2"
 name = "gtk"
 harness = false
 
-# The release binary the packages install carries no debug symbols.
+# The release binary the packages install carries no debug information. It keeps its symbol names, which are the
+# function names of a crash report (`src/report.rs`).
 [profile.release]
-strip = true
+strip = "debuginfo"

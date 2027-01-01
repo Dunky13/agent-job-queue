@@ -22,6 +22,7 @@ use crate::model::{Advice, Job, List, Settings, Snapshot, Tone};
 use crate::pages::{Page, SETTINGS_HEADING};
 use crate::permissions::{self, Permissions};
 use crate::phone::{self, Phone};
+use crate::report::{self, Computer};
 use crate::rows::{Confirmation, JobRow, PAUSE_MENU, RESUME_MENU, ROW_BUTTONS};
 use crate::scheduling::{self, Pickers, Scheduling};
 use crate::setup::Packager;
@@ -235,6 +236,10 @@ const SNIPPET: &str = "agent-heavy run -- <command>";
 pub const COMMAND_COPIED: &str = "Command copied";
 
 pub struct Shell {
+    /// Where a crash waits to be offered.
+    crash_store: RefCell<report::Store>,
+    /// How the report is copied, when a test or capture replaces the clipboard.
+    crash_copy: RefCell<Option<Box<dyn Fn(&str) -> bool>>>,
     pub window: adw::ApplicationWindow,
     pub sidebar: gtk::ListBox,
     pub split: adw::NavigationSplitView,
@@ -1004,12 +1009,36 @@ impl Shell {
         window.add_breakpoint(narrow);
         style::follow_appearance(&window);
         // Closing the window never stops the queue or the app: it hides (spec section 2, app presence).
+        // The last crash is offered when the window comes on screen, after what brought it there has also opened the setup
+        // window, if it does.
+        let mapped = me.clone();
+        window.connect_map(move |_| {
+            let me = mapped.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(shell) = me.borrow().upgrade() {
+                    shell.offer_crash();
+                }
+            });
+        });
+        let setup_closed = me.clone();
+        setup.window.connect_visible_notify(move |window| {
+            if !window.is_visible()
+                && let Some(shell) = setup_closed.borrow().upgrade()
+            {
+                shell.offer_crash();
+            }
+        });
         window.connect_close_request(|window| {
             window.set_visible(false);
             glib::Propagation::Stop
         });
 
         let shell = Rc::new(Self {
+            crash_store: RefCell::new(match source {
+                Source::Live(_) => report::Store::for_this_user(),
+                Source::Fixture(..) => report::Store::none(),
+            }),
+            crash_copy: RefCell::default(),
             window,
             sidebar,
             split,
@@ -3525,6 +3554,97 @@ impl Shell {
     #[doc(hidden)]
     pub fn phone_in_flight(&self) -> bool {
         self.phone_reading.get() || self.phone_state.borrow().busy != phone::Busy::No
+    }
+
+    /// Report a Problem: GitHub's form in the browser, with what the app and this computer are.
+    pub fn report_problem(self: &Rc<Self>) {
+        self.desktop(Request::OpenUri(report::problem_url(&Computer::this())));
+    }
+
+    /// Offers the last crash, once, on the open window: never in a background start, which shows none, and never over the
+    /// setup window or another dialog, which leave it for the next time.
+    pub fn offer_crash(self: &Rc<Self>) {
+        if !self.window.is_mapped()
+            || self.setup.window.is_visible()
+            || self.window.visible_dialog().is_some()
+        {
+            return;
+        }
+        let Some(crash) = self.crash_store.borrow().take() else {
+            return;
+        };
+        let computer = Computer::this();
+        let dialog =
+            adw::AlertDialog::new(Some(report::copy::TITLE), Some(report::copy::EXPLANATION));
+        let text = gtk::TextView::builder()
+            .editable(false)
+            .monospace(true)
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .build();
+        text.buffer().set_text(&crash.summary(&computer));
+        text.update_property(&[gtk::accessible::Property::Label(report::copy::SUMMARY)]);
+        dialog.set_extra_child(Some(
+            &gtk::ScrolledWindow::builder()
+                .min_content_height(160)
+                .child(&text)
+                .build(),
+        ));
+        dialog.add_response("later", report::copy::NOT_NOW);
+        dialog.add_response("report", report::copy::REPORT);
+        dialog.set_response_appearance("report", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("report"));
+        dialog.set_close_response("later");
+        let shell = Rc::downgrade(self);
+        dialog.connect_response(Some("report"), move |_, _| {
+            if let Some(shell) = shell.upgrade() {
+                shell.report_crash(&crash, &computer);
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    fn report_crash(self: &Rc<Self>, crash: &report::Crash, computer: &Computer) {
+        let text = crash.report(computer);
+        let copied = match self.crash_copy.borrow().as_ref() {
+            Some(copy) => copy(&text),
+            None => self
+                .window
+                .clipboard()
+                .set_content(Some(&gdk::ContentProvider::for_value(&text.to_value())))
+                .is_ok(),
+        };
+        let url = crash.url(computer, copied);
+        if copied {
+            self.desktop(Request::OpenUri(url));
+            return;
+        }
+        // Said before the form opens: a paste into it would otherwise post what the clipboard held before.
+        let dialog = adw::AlertDialog::new(
+            Some(report::copy::NOT_COPIED),
+            Some(report::copy::NOT_COPIED_BODY),
+        );
+        dialog.add_response("later", report::copy::NOT_NOW);
+        dialog.add_response("open", report::copy::OPEN_FORM);
+        dialog.set_default_response(Some("later"));
+        dialog.set_close_response("later");
+        let shell = Rc::downgrade(self);
+        dialog.connect_response(Some("open"), move |_, _| {
+            if let Some(shell) = shell.upgrade() {
+                shell.desktop(Request::OpenUri(url.clone()));
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    /// Reads the crash to offer from `store`, and copies with `copy`, for the tests and the captures.
+    #[doc(hidden)]
+    pub fn use_crash_store(&self, store: report::Store) {
+        *self.crash_store.borrow_mut() = store;
+    }
+
+    #[doc(hidden)]
+    pub fn set_crash_copy(&self, copy: Box<dyn Fn(&str) -> bool>) {
+        *self.crash_copy.borrow_mut() = Some(copy);
     }
 
     /// The setup window (`--setup`, a standing refusal): the page of what is wrong with the installation.

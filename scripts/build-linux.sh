@@ -42,7 +42,7 @@ for command in agent-heavy agent-remote; do
   # A pure-Go build would look the home directory up in /etc/passwd only.
   grep -q 'CGO_ENABLED=1' < <(go version -m "$tree/usr/bin/$command") || { echo "$command was not built with cgo" >&2; exit 1; }
 done
-(cd "$root/linux" && AGENT_QUEUE_BUILD=$build cargo build -j 2 --release --locked)
+(cd "$root/linux" && AGENT_QUEUE_BUILD=$build AGENT_QUEUE_VERSION=$version cargo build -j 2 --release --locked)
 install -m 0755 "$root/linux/target/release/agent-queue" "$tree/usr/bin/agent-queue"
 for binary in "$tree"/usr/bin/*; do hardened "$binary"; done
 

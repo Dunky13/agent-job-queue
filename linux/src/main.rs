@@ -84,6 +84,7 @@ impl App {
 }
 
 fn main() -> ExitCode {
+    agent_queue::report::install(agent_queue::report::Store::for_this_user());
     // `--background` and `--setup` are what a launch can ask of the app; `--page TITLE` opens that page; `--fixture FILE` shows a
     // recorded status instead of asking agent-heavy (and starts no helpers) and `--appearance light|dark` forces the color
     // scheme. The rest exist for the screenshots and the tests; everything else is a normal launch (`instance.rs`).
@@ -355,6 +356,12 @@ fn main() -> ExitCode {
             }
             if options.probe {
                 window.probe_inspector();
+            }
+            if let (Some(folder), Source::Fixture(..)) = (&options.crash, &source) {
+                window.use_crash_store(agent_queue::report::Store::at(folder.into()));
+            }
+            if let Some(message) = options.panic.clone() {
+                glib::idle_add_local_once(move || panic!("{message}"));
             }
             if options.shortcuts {
                 app.activate_action("shortcuts", None);

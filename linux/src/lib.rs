@@ -25,6 +25,7 @@ pub mod overlay;
 pub mod pages;
 pub mod permissions;
 pub mod phone;
+pub mod report;
 pub mod rows;
 pub mod scheduling;
 pub mod setup;
