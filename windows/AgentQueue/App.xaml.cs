@@ -3,6 +3,7 @@ using AgentQueue.Core.Shell;
 using AgentQueue.Core.Supervision;
 using AgentQueue.Supervision;
 using AgentQueue.Status;
+using AgentQueue.Flyouts;
 using AgentQueue.Tray;
 using AgentQueue.Updates;
 using Microsoft.UI.Dispatching;
@@ -15,6 +16,7 @@ public partial class App : Application, IDisposable
     private readonly StartupOptions options;
     private MainWindow? window;
     private TrayIcon? tray;
+    private TrayFlyouts? flyouts;
     private QueueMonitor? monitor;
     private HelperSupervisor? supervisor;
     private bool disposed;
@@ -55,6 +57,9 @@ public partial class App : Application, IDisposable
             Environment.Exit(2);
             throw;
         }
+        // The installer or the uninstaller asks this app to quit, as its own Quit does (QuitCommand); the pipe answers only for the program installed beside it.
+        var ui = DispatcherQueue.GetForCurrentThread();
+        SingleInstance.AcceptQuit(() => ui.TryEnqueue(() => Fault.Run(() => QuitAsync(null))));
         Commands.LogPath = options.CommandLog;
         if (options.FixedNow is { } now) Clock.Now = () => now;
         // Captures pin the culture, so the dates and times of both platforms' screenshots read the same way.
@@ -123,6 +128,9 @@ public partial class App : Application, IDisposable
         tray = new TrayIcon(OnTrayCommand, () => window.RefreshIcon(), Fault.Report);
         tray.SetUpdate(updates.Lines);
         updates.Changed += () => tray?.SetUpdate(updates.Lines);
+        // A left click on the icon opens the quick panel and a right click the themed menu; the window and the helpers' Retry are reached through the same commands as the menu's.
+        flyouts = new TrayFlyouts(tray, monitor, new PanelActions(
+            () => window.Reveal(), () => window.ShowSettings(), id => window.ShowJob(id), () => window.ShowPage("queue"), () => window.ShowPage("system"), () => OnTrayCommand(TrayCommand.Retry)), OnTrayCommand);
         var queue = DispatcherQueue.GetForCurrentThread();
         // A later launch's request, and any that waited while this one started, are served on this thread; the launch ends once it was.
         SingleInstance.AcceptRequests(request => Serve(queue, request));
@@ -211,6 +219,7 @@ public partial class App : Application, IDisposable
                 if (Volatile.Read(ref quitting) == 1) { done.SetResult(LaunchReply.Quitting); return; }
                 if (request.Setup)
                 {
+                    flyouts?.Quiet(); // the setup page is the person's whole attention: the panel does not stay open over it
                     window!.RequestSetup();
                     if (supervisor is { } helpers) Fault.Run(helpers.CheckAgainAsync);
                 }
@@ -233,6 +242,7 @@ public partial class App : Application, IDisposable
     {
         if (Interlocked.Exchange(ref quitting, 1) == 1) return;
         SingleInstance.BeginQuitting(); // a launch from here on is told so, and does not start a second app beside this one
+        flyouts?.Stop(); // the panel and the menu close, and the icon opens nothing while the helpers stop
         // A harness that Ask agent started is ended with its whole tree and its private directory removed before anything else is: it is nobody's to keep.
         if (window is { } assisting) await assisting.QuitAssistAsync();
 #if TEST_HOOKS

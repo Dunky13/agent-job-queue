@@ -107,4 +107,20 @@
     <Setter Property="BorderBrush" Value="{ThemeResource DividerStrokeColorDefaultBrush}" />
     <Setter Property="BorderThickness" Value="0,1,0,0" />
   </Style>
+  <!-- The quick panel on Windows 10: the outline of a flyout, and with Solid the page's own color (Windows 10 has no Acrylic here, and neither has a contrast theme). -->
+  <Style x:Key="AqPanelStyle" TargetType="Border">
+    <Setter Property="BorderBrush" Value="{ThemeResource SurfaceStrokeColorFlyoutBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource AqRadiusM}" />
+  </Style>
+  <Style x:Key="AqPanelSolidStyle" TargetType="Border" BasedOn="{StaticResource AqPanelStyle}">
+    <Setter Property="Background" Value="{ThemeResource ApplicationPageBackgroundThemeBrush}" />
+  </Style>
+  <!-- Windows 11 draws a flyout's corner, border and shadow itself (DWM), so the panel draws none of them. -->
+  <Style x:Key="AqPanelBareStyle" TargetType="Border">
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+  <Style x:Key="AqPanelBareSolidStyle" TargetType="Border" BasedOn="{StaticResource AqPanelBareStyle}">
+    <Setter Property="Background" Value="{ThemeResource ApplicationPageBackgroundThemeBrush}" />
+  </Style>
 </ResourceDictionary>

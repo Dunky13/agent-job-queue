@@ -9,6 +9,8 @@ namespace AgentQueue.Core.Tests;
 /// Setup before <c>supervise</c> (ADR 0014, decision 6): Go's answer is read strictly, a sound install is asked once and shown nothing, and
 /// <c>supervise</c> starts only when Go says there is nothing to do.
 /// </summary>
+// Outside the "Process launch" collection, so no supervisor here may use the process-wide launch gate, which those tests hold in parallel: each one is
+// given a gate of its own that is free.
 public sealed class SetupTests
 {
     private const string None = """{"schemaVersion":1,"action":"none"}""";
@@ -201,7 +203,7 @@ public sealed class SetupTests
                     Delays.Enqueue(span);
                     return span == HelperSupervisor.SetupPoll ? Task.CompletedTask : throttle.WaitAsync(token);
                 },
-                setup: check.AskAsync, launchGate: launchGate, launchWait: launchWait ?? TimeSpan.FromSeconds(30));
+                setup: check.AskAsync, launchGate: launchGate ?? new SemaphoreSlim(1, 1), launchWait: launchWait ?? TimeSpan.FromSeconds(30));
         }
 
         /// <summary>The throttle's wait ends: the next automatic try runs.</summary>
@@ -246,7 +248,7 @@ public sealed class SetupTests
         // An older helper has no `setup next`: it would answer 125 for ever. The build check comes first, says what is wrong, and ends the attempt.
         var runner = new ScriptedRunner((125, "agent-heavy: setup next is not available on Windows yet"));
         var launcher = new Launcher();
-        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new BuildOf(runner, "6\n"), setup: new SetupCheck(runner, "agent-heavy.exe").AskAsync);
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new BuildOf(runner, "6\n"), setup: new SetupCheck(runner, "agent-heavy.exe").AskAsync, launchGate: new SemaphoreSlim(1, 1));
         await supervisor.StartAsync();
         Assert.Equal(Startup.Failed, supervisor.Startup);
         Assert.Contains("build 6 but this app is build 7", supervisor.Message, StringComparison.Ordinal);
@@ -338,7 +340,7 @@ public sealed class SetupTests
             await Task.Yield();
             Interlocked.Decrement(ref running);
             return SetupState.Ready;
-        });
+        }, launchGate: new SemaphoreSlim(1, 1));
         await supervisor.StartAsync();
         await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => supervisor.CheckAgainAsync()));
         Assert.Equal(1, most);
@@ -403,7 +405,7 @@ public sealed class SetupTests
         var runner = new ScriptedRunner((0, Wait));
         HelperSupervisor? supervisor = null;
         supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, runner,
-            delay: (_, _) => { _ = supervisor!.StopAsync(); return Task.CompletedTask; }, setup: new SetupCheck(runner, "agent-heavy.exe").AskAsync);
+            delay: (_, _) => { _ = supervisor!.StopAsync(); return Task.CompletedTask; }, setup: new SetupCheck(runner, "agent-heavy.exe").AskAsync, launchGate: new SemaphoreSlim(1, 1));
         await supervisor.StartAsync();
         Assert.Empty(launcher.Launched);
         Assert.Equal(1, runner.Asked);
@@ -420,7 +422,7 @@ public sealed class SetupTests
             asked.SetResult();
             await Task.Delay(Timeout.Infinite, token); // a question that never answers, as a stuck process does
             return SetupState.Ready;
-        });
+        }, launchGate: new SemaphoreSlim(1, 1));
         var starting = supervisor.StartAsync();
         await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
         _ = await supervisor.StopAsync();
@@ -475,7 +477,7 @@ public sealed class SetupTests
         var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, runner,
             delay: (span, token) => span == HelperSupervisor.SetupPoll ? Task.CompletedTask : Task.Delay(Timeout.Infinite, token),
             setup: check.AskAsync,
-            launchGate: ending == Ending.GateNotFree ? new SemaphoreSlim(0, 1) : null, launchWait: TimeSpan.FromMilliseconds(1));
+            launchGate: ending == Ending.GateNotFree ? new SemaphoreSlim(0, 1) : new SemaphoreSlim(1, 1), launchWait: TimeSpan.FromMilliseconds(1));
         return (supervisor, launcher);
     }
 
@@ -564,7 +566,7 @@ public sealed class SetupTests
             asked.TrySetResult();
             await hold.Task;
             return await check.AskAsync(token);
-        });
+        }, launchGate: new SemaphoreSlim(1, 1));
         var changes = 0;
         supervisor.Changed += () => Interlocked.Increment(ref changes);
         var starting = supervisor.StartAsync();
@@ -616,7 +618,7 @@ public sealed class SetupTests
     {
         var runner = new ScriptedRunner((0, None));
         var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, new Launcher(), new BuildOf(runner, build), delay: (_, token) => Task.Delay(Timeout.Infinite, token),
-            setup: new SetupCheck(runner, "agent-heavy.exe").AskAsync);
+            setup: new SetupCheck(runner, "agent-heavy.exe").AskAsync, launchGate: new SemaphoreSlim(1, 1));
         await supervisor.StartAsync();
         var first = supervisor.Setup!;
         Assert.Equal(kind, first.Kind);
@@ -640,7 +642,7 @@ public sealed class SetupTests
         // Check again with the helpers running asks outside an attempt: an error from ending a stuck question must not escape to the window's thread and end the app.
         var calls = 0;
         var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, new Launcher(), new ScriptedRunner((0, None)), setup: _ =>
-            Interlocked.Increment(ref calls) == 1 ? Task.FromResult(SetupState.Ready) : throw new System.ComponentModel.Win32Exception("Access is denied"));
+            Interlocked.Increment(ref calls) == 1 ? Task.FromResult(SetupState.Ready) : throw new System.ComponentModel.Win32Exception("Access is denied"), launchGate: new SemaphoreSlim(1, 1));
         await supervisor.StartAsync();
         await supervisor.CheckAgainAsync();
         Assert.Equal(SetupKind.Unavailable, supervisor.Setup!.Kind);
@@ -688,7 +690,7 @@ public sealed class SetupTests
             asking.SetResult();
             await Task.Delay(Timeout.Infinite, token); // a question that never answers
             return SetupState.Ready;
-        });
+        }, launchGate: new SemaphoreSlim(1, 1));
         await supervisor.StartAsync();
         var checking = supervisor.CheckAgainAsync();
         await asking.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -701,7 +703,7 @@ public sealed class SetupTests
     {
         var launcher = new Launcher();
         var runner = new ScriptedRunner((0, None));
-        await using var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, runner);
+        await using var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, runner, launchGate: new SemaphoreSlim(1, 1));
         await supervisor.StartAsync();
         Assert.Equal(["version --build"], runner.Calls);
         Assert.Single(launcher.Launched);

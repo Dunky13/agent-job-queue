@@ -2,6 +2,7 @@
 using System.Text.Json;
 using AgentQueue.Core.Shell;
 using AgentQueue.Core.Supervision;
+using AgentQueue.Flyouts;
 using AgentQueue.Status;
 using Microsoft.UI.Dispatching;
 
@@ -65,6 +66,7 @@ public partial class App
     private void StartSmokeReport(DispatcherQueue queue)
     {
         var started = DateTime.UtcNow;
+        StartPanelHooks();
         smokeTimer = queue.CreateTimer();
         smokeTimer.Interval = TimeSpan.FromMilliseconds(250);
         smokeTimer.Tick += (_, _) =>
@@ -112,6 +114,7 @@ public partial class App
             if (options.ProveUpdates && !RunPageProof(window.ProveUpdatesAsync, ref updatesStarted, updatesProof, proof => updatesProof = proof)) return;
             if (options.ProveSetup && !RunPageProof(window.ProveSetupAsync, ref setupStarted, setupProof, proof => setupProof = proof)) return;
             if (options.AwaitStartup && supervisor is not { Startup: Startup.Ready or Startup.Failed }) return;
+            if (options.ProvePanel && !RunPageProof(ProvePanelAsync, ref panelStarted, panelProof, proof => panelProof = proof)) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
             var waiting = bounds is null || (options.Confirm is not null && popups == 0) || (options.AssistOpen && popups == 0) || !window.DetailReady || window.SetupFocusPending;
@@ -180,10 +183,11 @@ public partial class App
                 ["statusLines"] = supervisor?.Lines,
                 ["helpers"] = supervisor?.Helpers.ToDictionary(h => h.Key, h => new { h.Value.Phase, h.Value.Pid, h.Value.Reason }),
                 ["error"] = monitor.Error,
+                ["panel"] = panelProof,
             };
             File.WriteAllText(options.SmokeReport!, JsonSerializer.Serialize(report));
             // The menu is modal: it opens after the report, so a capture taken from outside shows it open.
-            if (options.OpenTrayMenu) tray.ShowMenuAtIcon();
+            OpenFlyoutsForCapture(queue);
         };
         smokeTimer.Start();
         // A scenario that waits on the real queue leaves what the app saw of it, so a stall can be understood afterwards.

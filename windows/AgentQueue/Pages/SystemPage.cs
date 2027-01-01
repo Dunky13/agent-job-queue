@@ -182,7 +182,7 @@ internal sealed partial class SystemPage : UserControl
     // One dialog at a time; it asks Go for the report as it opens, and nothing is run until its Send.
     private void OpenAssist()
     {
-        if (assistDialog is not null || XamlRoot is null || DialogGate.IsOpen) return;
+        if (assistDialog is not null || XamlRoot is null || DialogGate.IsOpen(XamlRoot)) return;
         var opened = new AssistDialog(assist, XamlRoot);
         assistDialog = opened;
 #if TEST_HOOKS

@@ -46,7 +46,7 @@ internal static class MarkIcon
         return bitmap.GetHicon();
     }
 
-    private static IReadOnlyList<MarkShape> Load(string state)
+    internal static IReadOnlyList<MarkShape> Load(string state)
     {
         if (Shapes.TryGetValue(state, out var cached)) return cached;
         var name = $"mark.{state}.svg";

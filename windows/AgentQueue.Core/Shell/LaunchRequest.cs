@@ -7,10 +7,16 @@ namespace AgentQueue.Core.Shell;
 /// that starts the app, so <see cref="TryParse"/> has no case for them and refuses them: the running app parses what it is sent with
 /// this same method, which is why a forwarded request can never make it read a fixture or write a file.
 /// </summary>
-public sealed record LaunchRequest(string? Page, bool Setup, bool OpenWindow, bool Background)
+public sealed record LaunchRequest(string? Page, bool Setup, bool OpenWindow, bool Background, bool Quit = false)
 {
     // Page is the destination's id; a person types its title ("Phone access"), exactly as on the Linux port (same words, same case-sensitive match).
     public const string BackgroundFlag = LoginItem.Background, PageFlag = "--page", SetupFlag = "--setup", OpenWindowFlag = "--open-window";
+
+    /// <summary>
+    /// Asks the running app to quit as its own Quit does, which the installer and the uninstaller need before they replace or remove its files
+    /// (<see cref="QuitCommand"/>). Alone: it takes no page and no window. The running app answers it only for the copy installed beside it.
+    /// </summary>
+    public const string QuitFlag = "--quit";
 
     /// <summary>The most a request takes on the wire; a longer one is not a request.</summary>
     public const int MaxWireBytes = 512;
@@ -19,13 +25,13 @@ public sealed record LaunchRequest(string? Page, bool Setup, bool OpenWindow, bo
     /// Whether a window is asked for. A sign-in launch (<c>--background</c> alone) asks for none, and a launch that names a page, the setup
     /// window or <c>--open-window</c> does, with or without <c>--background</c>.
     /// </summary>
-    public bool WantsWindow => !Background || OpenWindow || Setup || Page is not null;
+    public bool WantsWindow => !Quit && (!Background || OpenWindow || Setup || Page is not null);
 
     /// <summary>Reads the request in a command line; <paramref name="refusal"/> says why it is not one, in a sentence for the person who typed it.</summary>
     public static bool TryParse(IReadOnlyList<string> args, out LaunchRequest request, out string refusal)
     {
         string? page = null;
-        bool setup = false, open = false, background = false;
+        bool setup = false, open = false, background = false, quit = false;
         request = new LaunchRequest(null, false, false, false);
         refusal = "";
         for (var i = 0; i < args.Count; i++)
@@ -35,6 +41,7 @@ public sealed record LaunchRequest(string? Page, bool Setup, bool OpenWindow, bo
                 case BackgroundFlag: background = true; break;
                 case OpenWindowFlag: open = true; break;
                 case SetupFlag: setup = true; break;
+                case QuitFlag: quit = true; break;
                 case PageFlag:
                     if (page is not null) { refusal = "--page is given twice."; return false; }
                     if (++i >= args.Count) { refusal = "--page needs a value."; return false; }
@@ -42,7 +49,7 @@ public sealed record LaunchRequest(string? Page, bool Setup, bool OpenWindow, bo
                     page = id;
                     break;
                 default:
-                    refusal = $"{args[i]} is not an option Agent Queue takes here ({PageFlag}, {SetupFlag}, {OpenWindowFlag} and {BackgroundFlag}).";
+                    refusal = $"{args[i]} is not an option Agent Queue takes here ({PageFlag}, {SetupFlag}, {OpenWindowFlag}, {BackgroundFlag} and {QuitFlag}).";
                     return false;
             }
         }
@@ -51,7 +58,12 @@ public sealed record LaunchRequest(string? Page, bool Setup, bool OpenWindow, bo
             refusal = $"{SetupFlag} and {PageFlag} ask for different windows.";
             return false;
         }
-        request = new LaunchRequest(page, setup, open, background);
+        if (quit && (setup || open || background || page is not null))
+        {
+            refusal = $"{QuitFlag} is asked alone.";
+            return false;
+        }
+        request = new LaunchRequest(page, setup, open, background, quit);
         return true;
     }
 
@@ -69,6 +81,7 @@ public sealed record LaunchRequest(string? Page, bool Setup, bool OpenWindow, bo
     public string ToWire()
     {
         var lines = new List<string> { WireVersion };
+        if (Quit) lines.Add(QuitFlag);
         if (Background) lines.Add(BackgroundFlag);
         if (OpenWindow) lines.Add(OpenWindowFlag);
         if (Setup) lines.Add(SetupFlag);
