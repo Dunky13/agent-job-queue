@@ -474,6 +474,16 @@ struct LearningTests {
         dutchStore.draftCPU = "2,5"
         let dutchTyped = try dutchStore.editPayload()
         try check(dutchTyped.memoryFloorBytes == 1_610_612_736 && dutchTyped.cpuFloorCores == 2.5, "A point or a comma is a decimal sign in any region")
+        // A stored minimum of one byte shows in MiB as a text that reads back as a little less than a byte: untouched, it is never read, so a rename still saves.
+        let oneByte = LearningStore(command: { _ in try JSONEncoder().encode(testDetail(memory: 1, cpu: 1e-20)) })
+        await oneByte.select(sourceID)?.value
+        oneByte.changeMemoryUnit(.mib)
+        oneByte.draftLabel = "Renamed with a one byte minimum"
+        let renamed = try oneByte.editPayload()
+        try check(renamed.memoryFloorBytes == 1 && renamed.cpuFloorCores == 1e-20 && renamed.label == "Renamed with a one byte minimum",
+            "An untouched minimum is sent back exactly and never blocks another correction")
+        oneByte.draftMemory = "0.0000001"
+        try check((try? oneByte.editPayload()) == nil, "A minimum the person edits is still read and range checked")
         let tiny = testDetail(memory: 1, cpu: 1e-20)
         let tinyData = try JSONEncoder().encode(tiny)
         let tinyStore = LearningStore(command: { _ in tinyData })

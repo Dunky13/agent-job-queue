@@ -601,20 +601,27 @@ final class LearningStore: ObservableObject {
         guard !label.isEmpty, label.count <= rules.maxLabelLength, !label.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
             throw ClientError.message(rules.labelInvalid)
         }
-        let memory = try parseNumber(draftMemory, invalid: rules.memoryNumberInvalid)
-        let cpu = try parseNumber(draftCPU, invalid: rules.cpuNumberInvalid)
-        let memoryBytes = memory.map { $0 * memoryUnit.bytes }
-        if let memoryBytes, memoryBytes < 1 || memoryBytes > Double(rules.maxMemoryBytes) { throw ClientError.message(rules.memoryInvalid) }
-        if let cpu, cpu > Double(rules.maxCpuCores) { throw ClientError.message(rules.cpuInvalid) }
+        // An untouched field is not read at all: the controller's exact number goes back, so a stored minimum the text cannot spell exactly (1 byte in MiB) never blocks another correction.
         let memoryUnchanged = detail.profile.memoryFloorBytes.map {
             draftMemory.trimmingCharacters(in: .whitespacesAndNewlines) == LearningNumbers.text(Double($0) / memoryUnit.bytes, sign: sign)
         } ?? false
         let cpuUnchanged = detail.profile.cpuFloorCores.map {
             draftCPU.trimmingCharacters(in: .whitespacesAndNewlines) == LearningNumbers.text($0, sign: sign)
         } ?? false
-        return LearningEdit(revision: detail.revision, label: label,
-            memoryFloorBytes: memoryUnchanged ? detail.profile.memoryFloorBytes : memoryBytes.map { Int64($0.rounded()) },
-            cpuFloorCores: cpuUnchanged ? detail.profile.cpuFloorCores : cpu)
+        var memoryFloor = detail.profile.memoryFloorBytes
+        if !memoryUnchanged {
+            let memory = try parseNumber(draftMemory, invalid: rules.memoryNumberInvalid)
+            let memoryBytes = memory.map { $0 * memoryUnit.bytes }
+            if let memoryBytes, memoryBytes < 1 || memoryBytes > Double(rules.maxMemoryBytes) { throw ClientError.message(rules.memoryInvalid) }
+            memoryFloor = memoryBytes.map { Int64($0.rounded()) }
+        }
+        var cpuFloor = detail.profile.cpuFloorCores
+        if !cpuUnchanged {
+            let cpu = try parseNumber(draftCPU, invalid: rules.cpuNumberInvalid)
+            if let cpu, cpu > Double(rules.maxCpuCores) { throw ClientError.message(rules.cpuInvalid) }
+            cpuFloor = cpu
+        }
+        return LearningEdit(revision: detail.revision, label: label, memoryFloorBytes: memoryFloor, cpuFloorCores: cpuFloor)
     }
 
     func confirm(sourceID: String, revision: Int, action: () -> Void) {
