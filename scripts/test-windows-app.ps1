@@ -314,7 +314,10 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     $result = Get-Content -Raw $report | ConvertFrom-Json
     Write-Host "$Name report: $(Get-Content -Raw $report)"
     function Assert-That([bool]$Condition, [string]$Message) { if (-not $Condition) { throw "${Name}: $Message`n$(Get-Content -Raw $report)" } }
-    Assert-That ($result.window -eq 'Agent Queue') "window title is '$($result.window)'."
+    # The title names the page the window is on (the taskbar and Alt+Tab show it): the page asked for, or any page where a proof moves about.
+    $titled = if ($Arguments -contains '--page') { $Arguments[[array]::IndexOf($Arguments, '--page') + 1] } else { 'Queue' }
+    if ($Prove) { Assert-That ($result.window -match '^(Queue|Learning|System|General|Scheduling|Agents|Phone access|About and updates|Permissions) - Agent Queue$') "window title is '$($result.window)'." }
+    else { Assert-That ($result.window -eq "$titled - Agent Queue") "window title is '$($result.window)', expected '$titled - Agent Queue'." }
     Assert-That ($result.pages -eq 9) "$($result.pages) pages, expected 9."
     Assert-That ($result.navigationItems -eq 9) "$($result.navigationItems) navigation items, expected 9."
     Assert-That ([bool]$result.trayIconAdded) 'Windows did not accept the notification-area icon.'
@@ -325,6 +328,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     }
     if (-not $NoFixture) {
       Assert-That ($result.queueStatusWord -eq 'Running' -and $result.jobs -eq $Jobs) 'the Queue page did not read the fixture.'
+      # The badge on Queue counts running plus waiting, and the item's name says both.
+      Assert-That ($result.queueBadge.Name -match '^Queue, (\d+) running, (\d+) waiting$' -and $result.queueBadge.Value -eq [int]$Matches[1] + [int]$Matches[2]) "the Queue item is named '$($result.queueBadge.Name)' with the badge '$($result.queueBadge.Value)'."
       Assert-That ($result.renderedRows -eq $Rows) "the Queue page drew $($result.renderedRows) job rows, expected $Rows."
       # No row's detail line is cut at the default window size (a narrowed window may shorten a part wider than the row).
       if ($Arguments -notcontains '--window-width') { Assert-That ($result.trimmedRowTexts -eq 0) "$($result.trimmedRowTexts) parts of the rows' detail lines are cut with an ellipsis at the default window size." }
@@ -425,6 +430,10 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           @('DisabledButtonHandsTheKeyboardToItsRow', 'a button disabled by an unreachable queue while it held the keyboard did not hand it to its row'),
           @('CopyHandsTheKeyboardToTheFirstJob', 'the first job arriving while Copy held the keyboard did not hand it to that job'),
           @('NarrowPageKeepsTheKeyboardFlow', 'in a narrow page the keyboard did not go to Done and back to the row'),
+          @('OpenQuestionFollowsItsJob', "an open Cancel question did not follow its job ($($detail.QuestionSeen))"),
+          @('ResumeSaysResuming', 'Resume did not have its help, or did not say Resuming while it was on its way'),
+          @('RowsShowChevronAndHover', 'a row has no chevron, or no pointer-over fill'),
+          @('ControlsStayInSight', 'the status, controls or meters scroll away with the lists'),
           @('RowsCompact', 'a row''s buttons do not follow its width: labels at 560 px and over, icons only below'),
           @('MenuEnabledAsGoSays', "the row menu is '$($detail.MenuItems)', expected '$($detail.ExpectedMenuItems)', each enabled as Go says"),
           @('NothingLeftOver', 'the proof left its inspector or a notice on screen for the captures'))) {
@@ -739,7 +748,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         throw "${Name}: the quick panel proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$($proof.Seen | ConvertTo-Json -Compress)"
       }
       # Exactly the checks the proof has (a count, so a check that silently does not run fails here): 72.
-      Assert-That ($checks.Count -eq 72) "the quick panel proof ran $($checks.Count) checks, expected 72."
+      Assert-That ($checks.Count -eq 76) "the quick panel proof ran $($checks.Count) checks, expected 76."
       $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
       if ($failed.Count -gt 0) { throw "${Name}: the quick panel failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)" }
     }
@@ -839,7 +848,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           throw "${Name}: the Learning page proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
         }
         # A proof that quietly checks nothing proves nothing: the page has this many named checks.
-        Assert-That ($checks.Count -ge 120) "the Learning page proof ran $($checks.Count) checks, expected at least 120."
+        Assert-That ($checks.Count -ge 127) "the Learning page proof ran $($checks.Count) checks, expected at least 127."
         $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
         if ($failed.Count -gt 0) { throw "${Name}: the Learning page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.learning | ConvertTo-Json -Compress)" }
       }
@@ -1204,7 +1213,8 @@ function Invoke-InstanceCase {
     if ([Chords]::GetForegroundWindow() -ne $window) { throw "${name}: $Step - the window is on screen but not in the foreground." }
   }
   function Assert-Page([string]$Page, [string]$Step) {
-    $selected = @(Read-Uia $process.Id 'Selected')
+    # The Queue item's name carries its counts after a comma.
+    $selected = @(Read-Uia $process.Id 'Selected' | ForEach-Object { $_ -replace ',.*$', '' })
     if ($selected -notcontains $Page) { throw "${name}: $Step - the window is on '$($selected -join ', ')', expected '$Page'." }
   }
   try {
@@ -1600,7 +1610,19 @@ function Invoke-MenuQuitCase([string]$Variant) {
 }
 foreach ($variant in 'plain', 'setup', 'dialog', 'twice') { Invoke-MenuQuitCase $variant }
 # The proof in the process: a hidden panel does no work, how it is placed, what it shows, the keyboard's way through it, the menu's rows and when it closes.
-Invoke-Case 'panel-proof' @('--prove-panel') $false $false '' $false $false 'panel' $windowsShifted $windowsNow 4 4
+# The proof closes the window many times, which keeps its place in the state file it was given.
+$keptPlace = Join-Path $Output 'window-place-kept.txt'
+Remove-Item -ErrorAction SilentlyContinue $keptPlace
+Invoke-Case 'panel-proof' @('--prove-panel', '--window-state', $keptPlace) $false $false '' $false $false 'panel' $windowsShifted $windowsNow 4 4
+if (-not (Test-Path $keptPlace) -or (Get-Content -Raw $keptPlace) -notmatch '^-?\d+ -?\d+ \d+ \d+$') { throw 'closing the window did not keep its size and place.' }
+# The kept place is put back where a monitor is, and one no monitor has is not.
+foreach ($case in @(@{ name = 'window-place-restored'; place = '24 16 940 620'; restored = $true }, @{ name = 'window-place-off-screen'; place = '-30000 -30000 940 620'; restored = $false })) {
+  $state = Join-Path $Output "$($case.name).txt"
+  Set-Content -NoNewline -Path $state -Value $case.place
+  Invoke-Case $case.name @('--window-state', $state) $false
+  $frame = (Get-Content -Raw (Join-Path $Output "$($case.name).json") | ConvertFrom-Json).frame
+  if (($frame -eq $case.place) -ne $case.restored -or $frame -like '-30000 *') { throw "$($case.name): the window is at '$frame' for the kept place '$($case.place)'." }
+}
 
 foreach ($theme in 'light', 'dark') {
   # The quick panel as a click on the icon opens it, the icon's menu as a right click does, and the panel while the helpers could not start (the menu's startup line, with Retry).

@@ -115,7 +115,7 @@ public partial class App : Application, IDisposable
         tray = new TrayIcon(OnTrayCommand, () => window.RefreshIcon(), Fault.Report);
         // A left click on the icon opens the quick panel and a right click the themed menu; the window and the helpers' Retry are reached through the same commands as the menu's.
         flyouts = new TrayFlyouts(tray, monitor, new PanelActions(
-            () => window.Reveal(), () => window.ShowSettings(), id => window.ShowJob(id), () => window.ShowPage("queue"), () => window.ShowPage("system"), () => OnTrayCommand(TrayCommand.Retry), () => OnTrayCommand(TrayCommand.StopWaiting)), OnTrayCommand);
+            () => window.Reveal(), () => window.ShowSettings(), id => window.ShowJob(id), () => window.ShowFinished(), () => window.ShowPage("system"), () => OnTrayCommand(TrayCommand.Retry), () => OnTrayCommand(TrayCommand.StopWaiting)), OnTrayCommand);
         var queue = DispatcherQueue.GetForCurrentThread();
         // A later launch's request, and any that waited while this one started, are served on this thread; the launch ends once it was.
         SingleInstance.AcceptRequests(request => Serve(queue, request));
@@ -296,15 +296,17 @@ public partial class App : Application, IDisposable
         monitor.Start();
     }
 
-    // The tooltip and the mark come from Go's words: the queue's mark, status word and count line.
+    // The tooltip and the mark come from Go's words: the queue's mark, its counts and the scheduler's notes.
     private void OnQueueChanged()
     {
         if (tray is null || monitor is null) return;
         if (supervisor is { Startup: Startup.Starting or Startup.Failed } starting)
             tray.Update(starting.Startup == Startup.Failed ? "attention" : "idle", $"Agent Queue, {starting.Message}");
-        else if (monitor.Latest is { } snapshot)
-            tray.Update(snapshot.Queue.Mark.ToString().ToLowerInvariant(), $"Agent Queue, {snapshot.Queue.StatusWord}. {snapshot.Queue.ActiveText}");
-        else if (monitor.Error is not null)
-            tray.Update("attention", "Agent Queue cannot reach the queue.");
+        else if (monitor.HasOutcome)
+        {
+            // The Mac's rule and words: what was last read, or that the queue cannot be read, and the scheduler's pressure notes.
+            var model = PanelModel.From(monitor.Latest, monitor.Error);
+            tray.Update(model.Icon.ToString().ToLowerInvariant(), model.Announcement);
+        }
     }
 }

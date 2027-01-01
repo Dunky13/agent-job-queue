@@ -56,7 +56,7 @@ public static class LearningWords
     public const string ResetBody = "Remove this group's measured runs and return it to cautious first-run estimates. Its name, grouping and minimums stay, and active jobs continue.";
     public const string Back = "Back to {}", PinWord = "Pin", Ignore = "Ignore", Unpin = "Unpin", StopIgnoring = "Stop Ignoring";
     public const string PinHelp = "Always estimate jobs with this parameter separately", IgnoreHelp = "Never estimate jobs with this parameter separately", UnpinHelp = "Let the measured runs decide again";
-    public const string ShowGroupItem = "Show Group", AddItem = "Add to Merge Selection", RemoveItem = "Remove from Merge Selection", MergeIntoItem = "Merge Selection into This Group…";
+    public const string ShowGroupItem = "Show Group", AddItem = "Add to Merge Selection", RemoveItem = "Remove from Merge Selection", MergeIntoItem = "Merge Selection into This Group…", SplitItem = "Split into Its Own Group…";
     public const string RamUnit = "RAM unit", MergeChoose = "Choose the group to keep and merge the rest of the selection into it";
     public const string ConfirmFailed = "Could not confirm the correction. {} Reload to check whether it was applied before retrying. Your edits are preserved.";
     public const string RefreshFailed = "The correction was saved, but the list could not refresh. {}";
@@ -64,11 +64,11 @@ public static class LearningWords
     // ---- Windows only: names and sentences the Mac does not have (pinned by the words test, kept out of ui-copy.json) ----
     public const string ListName = "Learned workload groups", Loading = "Loading learned workloads…", TryAgain = "Use Refresh to read the learned workloads again.";
 
-    /// <summary>Windows: the Mac's sentence names Command-click, which has no meaning here.</summary>
-    public const string MergeNeedsTarget = "Add the group to keep to the selection first: use its add button.";
+    /// <summary>Windows: the Mac's sentence with Ctrl+click for its Command-click.</summary>
+    public const string MergeNeedsTarget = "Add the group to keep to the selection first: use its add button or Ctrl+click it.";
 
-    /// <summary>Windows: the line under the list that says how a merge starts (the Mac's names Command-click and dragging).</summary>
-    public const string MergeHint = "Add groups to the selection to merge them.";
+    /// <summary>Windows: the line under the list that says how a merge starts (the Mac's also names dragging, which is not ported).</summary>
+    public const string MergeHint = "Ctrl+click groups to merge them.";
 
     /// <summary>Windows: what a confirmed question says when the page cannot act on it yet; it never closes without saying why.</summary>
     public const string Busy = "Agent Queue is still reading. Confirm again when it has finished.";

@@ -138,6 +138,20 @@ internal sealed partial class TrayFlyouts
         await SendAsync(original);
         check("the list is back to what it was", view.Rows.Count == model.Running.Count && view.MoreText.Length == 0);
 
+        // ---- The icon follows the truth, by the Mac's rule
+        var fixtureQueue = (FixtureBackend)monitor.Backend;
+        await SendAsync(Edit(root => root["scheduler"]!["notes"] = new JsonArray()));
+        var calm = PanelModel.From(monitor.Latest, null);
+        check("with no pressure note the icon is the queue's mark and its tip says the Mac's label", string.Equals(tray.Shown.Mark, monitor.Latest!.Queue.Mark.ToString(), StringComparison.OrdinalIgnoreCase) && tray.Shown.Tip == calm.Announcement);
+        await SendAsync(Edit(root => root["scheduler"]!["notes"] = JsonNode.Parse("""[{"detail":"The swap brake holds new jobs.","text":"Swap brake"}]""")));
+        check("under the swap brake the icon is attention and its tip names it", tray.Shown.Mark == "attention" && tray.Shown.Tip.EndsWith(", swap brake", StringComparison.Ordinal));
+        await SendAsync(Edit(root => root["scheduler"]!["notes"] = new JsonArray()));
+        fixtureQueue.FailNextStatus = true;
+        await monitor.RefreshAsync();
+        check("after a good read, a queue that cannot be reached turns the icon to attention and its tip says so", tray.Shown.Mark == "attention" && tray.Shown.Tip.EndsWith(", queue unavailable", StringComparison.Ordinal));
+        await monitor.RefreshAsync();
+        await SendAsync(original);
+
         // ---- Paused: Resume goes through Go's command
         await SendAsync(Edit(root =>
         {

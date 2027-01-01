@@ -82,9 +82,15 @@ internal sealed partial class TrayFlyouts
         view = await OpenedAsync();
         Invoke(view.NotesLink, "the notes");
         check("the notes close the panel and open System, where they are explained", !Panel.IsOpen && main.SelectedPageId == "system");
+        // A window too short for the lists, so that arriving at Finished is a scroll.
+        var size = main.AppWindow.Size;
+        main.AppWindow.Resize(new Windows.Graphics.SizeInt32(size.Width, 520));
         view = await OpenedAsync();
         Invoke(view.CountsList.Items.Cast<ListViewItem>().First(i => i.Tag is "failed"), "the failed row");
         check("the failed count closes the panel and opens the Queue page", !Panel.IsOpen && main.SelectedPageId == "queue");
+        check("and the lists are scrolled to Finished", await LaidOutAsync((FrameworkElement)main.Content, () => main.ListsOffset > 0 && main.FinishedAtTop));
+        seen["finished"] = $"offset {main.ListsOffset:0}, at top {main.FinishedAtTop}";
+        main.AppWindow.Resize(size);
 
         // ---- The icon's events, delivered as Explorer delivers them
         tray.Deliver(NativeMethods.NIN_KEYSELECT);

@@ -65,8 +65,7 @@ internal sealed partial class PhonePage : UserControl
         this.tellHelpers = tellHelpers;
         backend = monitor.Backend;
         desktop = backend.Desktop;
-        refresh = Ui.Refresh("Refresh");
-        refresh.Click += (_, _) => Fault.Run(RefreshNowAsync);
+        refresh = Ui.Refresh("Refresh", RefreshNowAsync);
 
         // Remote access: the switch with its state word beside it, what turning it on asks of Windows, the first-time note, then Go's failure and good news.
         word.Text = "";

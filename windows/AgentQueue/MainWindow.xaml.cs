@@ -52,12 +52,16 @@ public sealed partial class MainWindow : Window
         var scale = Math.Max(96, Tray.NativeMethods.GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this))) / 96.0;
         var work = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Primary).WorkArea;
         var size = new Windows.Graphics.SizeInt32(Math.Min((int)((options.WindowWidth ?? 1100) * scale), work.Width), Math.Min((int)(760 * scale), work.Height));
-        AppWindow.Resize(size);
-        AppWindow.Move(new Windows.Graphics.PointInt32(work.X + ((work.Width - size.Width) / 2), work.Y + ((work.Height - size.Height) / 2)));
+        if (!RestorePlacement())
+        {
+            AppWindow.Resize(size);
+            AppWindow.Move(new Windows.Graphics.PointInt32(work.X + ((work.Width - size.Width) / 2), work.Y + ((work.Height - size.Height) / 2)));
+        }
         // Section pages, then the Settings header and its pages. The built-in Settings item is hidden (spec section 2).
         foreach (var page in AppDestination.Sections) Navigation.MenuItems.Add(Item(page));
         Navigation.MenuItems.Add(new NavigationViewItemHeader { Content = "Settings" });
         foreach (var page in AppDestination.Settings) Navigation.MenuItems.Add(Item(page));
+        monitor.Changed += ShowQueueBadge;
         var initial = options.Page ?? "queue";
         Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => (string)i.Tag == initial)
             ?? throw new InvalidOperationException($"{initial} is not a page.");
@@ -108,6 +112,7 @@ public sealed partial class MainWindow : Window
     /// <summary>The app is quitting: the window closes for good, whatever page or dialog it shows.</summary>
     internal void CloseForQuit()
     {
+        SavePlacement();
         quitting = true;
         Close();
     }
@@ -252,6 +257,17 @@ public sealed partial class MainWindow : Window
         Commands.Record(AppCommands.Settings); // after the page is up, so whoever waits on the record sees its effect
     }
 
+    // Running plus waiting jobs on Queue, as the Mac's sidebar has; the item's name says both counts, since the badge itself is not read.
+    private void ShowQueueBadge()
+    {
+        var item = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == "queue");
+        var count = QueueBadge.Count(monitor.Latest);
+        if (count == 0) item.InfoBadge = null;
+        else if (item.InfoBadge is { } badge) badge.Value = count;
+        else item.InfoBadge = new InfoBadge { Value = count };
+        AutomationProperties.SetName(item, QueueBadge.Name(AppDestination.All[0].Title, monitor.Latest));
+    }
+
     private static NavigationViewItem Item(AppDestination page)
     {
         var item = new NavigationViewItem { Content = page.Title, Tag = page.Id, Icon = new FontIcon { Glyph = page.Glyph } };
@@ -262,6 +278,7 @@ public sealed partial class MainWindow : Window
     // What closing the window does, and what the launch check's hidden-timer proof does too.
     internal void HideToTray()
     {
+        SavePlacement();
         AppWindow.Hide();
         monitor.WindowVisible = false;
         Commands.Record(AppCommands.Close);
@@ -557,6 +574,8 @@ public sealed partial class MainWindow : Window
     {
         if (args.SelectedItemContainer?.Tag is not string id) return;
         var page = AppDestination.All.First(d => d.Id == id);
+        // The taskbar and Alt+Tab name the page (the Mac names its window after it).
+        Title = $"{page.Title} - Agent Queue";
         SetPaneForInspector((id == "queue" && queuePage?.InspectorIsOpen == true) || (id == "learning" && learningPage?.InspectorIsOpen == true));
         UIElement view = id switch
         {

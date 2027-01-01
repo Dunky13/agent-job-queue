@@ -202,6 +202,16 @@ internal sealed partial class LearningPage
         Check("what a change said is above the group when the group is the page", outcomeBanner.Visibility == Visibility.Visible && outcomeBanner.ActualHeight > 0 && Said() == lastSaid);
         session.SetNarrow(false);
         UpdateLayout();
+        var ring = (ProgressRing)((StackPanel)refresh.Content).Children[0];
+        var slowRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        recorded.HoldNext = slowRead;
+        Press(refresh);
+        await Task.Yield();
+        Check("Refresh shows it is working while it reads, and stays on", ring.IsActive && ring.Visibility == Visibility.Visible && refresh.IsEnabled);
+        slowRead.SetResult();
+        await IdleAsync();
+        for (var pass = 0; pass < 50 && ring.IsActive; pass++) await Bounded(NextLayoutAsync(), "the ring to stop");
+        Check("and stops when the read has ended", !ring.IsActive && ring.Visibility == Visibility.Collapsed);
         Press(inspector.ReloadButton);
         await IdleAsync();
         Check("Reload Group is the person starting again: the fields are the group's and the sentence is gone", inspector.NameBox.Text == "Parameters" && !session.HasUnsavedCorrections);
@@ -241,7 +251,25 @@ internal sealed partial class LearningPage
         Press(build.PickButton);
         Check("a second group joins it", selectionText.Text == "To merge: 2 groups");
         Press(clearSelection);
-        Check("Clear empties the selection and puts the way in back under the list", selectionBar.Visibility == Visibility.Collapsed && !bench.IsPicked && mergeHint.Visibility == Visibility.Visible && mergeHint.Text == "Add groups to the selection to merge them.");
+        Check("Clear empties the selection and puts the way in back under the list", selectionBar.Visibility == Visibility.Collapsed && !bench.IsPicked && mergeHint.Visibility == Visibility.Visible && mergeHint.Text == "Ctrl+click groups to merge them.");
+
+        // ---- Ctrl+click picks, and a workload has the group row's context menu ----
+        var spoken = Announce.Log.Count;
+        var openBefore = session.Selected;
+        bench.OnTapped(bench, control: true);
+        Check("a Ctrl+click picks a group for a merge, says what is picked and opens nothing", bench.IsPicked && session.Selected == openBefore && Announce.Log.Skip(spoken).Count(m => m == "To merge: 1 group") == 1);
+        bench.OnTapped(bench, control: true);
+        Check("a second Ctrl+click puts it back, and says so", !bench.IsPicked && session.Merge.IsEmpty && Announce.Log.Skip(spoken).Count(m => m == SelectionWords.Cleared) == 1);
+        var member = session.Detail!.Members[0];
+        FrameworkElement MemberItem() => inspector.MemberItems[0];
+        List<MenuFlyoutItem> MemberMenu() => MemberItem().ContextFlyout is MenuFlyout flyout ? flyout.Items.OfType<MenuFlyoutItem>().ToList() : [];
+        Check("a workload has the context menu with the Mac's items", MemberMenu().Select(i => i.Text).SequenceEqual(((string[])["Add to Merge Selection", "Split into Its Own Group…"]).Take(session.Detail.Profile.MemberCount > 1 ? 2 : 1)));
+        new MenuFlyoutItemAutomationPeer(MemberMenu()[0]).Invoke();
+        UpdateLayout();
+        Check("the menu picks the workload, and then offers to take it out", selectionText.Text == "To merge: 1 workload" && MemberMenu()[0].Text == "Remove from Merge Selection");
+        inspector.MemberTapped(member.Family, MemberItem(), MemberItem(), control: true);
+        UpdateLayout();
+        Check("a Ctrl+click on a workload takes it out again", session.Merge.IsEmpty);
         Press(bench.PickButton);
         Press(build.PickButton);
 

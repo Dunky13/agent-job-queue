@@ -21,6 +21,10 @@ internal static class ConfirmDialog
             content.Children.Add(Ui.Text($"Job #{job.Id} · {job.StatusWord}", tone: Ui.ToneStyle(job.Tone)));
         }
         content.Children.Add(Ui.Text(confirm.Body));
+        // Why the button is off, once the job has changed under the open question; last, and hidden until then.
+        var why = Ui.Secondary("", caption: false);
+        why.Visibility = Visibility.Collapsed;
+        content.Children.Add(why);
         var dialog = new ContentDialog
         {
             XamlRoot = root,
@@ -36,5 +40,22 @@ internal static class ConfirmDialog
             Ui.MakeDestructive(dialog);
         }
         return dialog;
+    }
+
+    /// <summary>
+    /// Follows the job while its question is open: <paramref name="unavailable"/> turns the action button off and says why (<see cref="AgentQueue.Core.Shell.OpenQuestion"/>);
+    /// null turns it on again. A button that held the keyboard hands it to the one that keeps the job first.
+    /// </summary>
+    public static void Follow(ContentDialog dialog, string? unavailable)
+    {
+        var why = (TextBlock)((StackPanel)dialog.Content).Children[^1];
+        var changed = dialog.IsPrimaryButtonEnabled == (unavailable is not null) || why.Text != (unavailable ?? "");
+        if (!changed) return;
+        if (unavailable is not null && dialog.XamlRoot is { } root && Ui.FindPart(dialog, "PrimaryButton") is Button primary && Ui.FindPart(dialog, "CloseButton") is Button keep)
+            _ = FocusHandoff.Hand(FocusHandoff.Held(root), primary, staysUsable: false, () => keep);
+        dialog.IsPrimaryButtonEnabled = unavailable is null;
+        why.Text = unavailable ?? "";
+        why.Visibility = why.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (why.Text.Length > 0 && dialog.IsLoaded) Announce.Say(why, why.Text, refusal: true);
     }
 }

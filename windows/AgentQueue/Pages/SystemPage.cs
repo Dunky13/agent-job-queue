@@ -80,8 +80,7 @@ internal sealed partial class SystemPage : UserControl
 #if TEST_HOOKS
         sendAssistOnOpen = sendAssist;
 #endif
-        refresh = Ui.Refresh("Refresh");
-        refresh.Click += (_, _) => Fault.Run(RefreshNowAsync);
+        refresh = Ui.Refresh("Refresh", RefreshNowAsync);
         // Ask agent sits in the System section's header, before Refresh (the Mac puts its button in the section's toolbar).
         askAgent = Ui.Named(new Button { Content = AssistWords.Title }, AssistWords.Title);
         ToolTipService.SetToolTip(askAgent, AssistWords.Help);

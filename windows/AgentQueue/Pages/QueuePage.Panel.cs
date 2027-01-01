@@ -24,7 +24,39 @@ internal sealed partial class QueuePage
         if (shown?.Jobs.FirstOrDefault(job => job.Id == id) is { } job) ShowDetails(job, moveFocus: true);
     }
 
+    /// <summary>Brings Finished to the top of the lists, as the Mac does for the panel's failed count.</summary>
+    internal void ShowFinished()
+    {
+        if (!IsLoaded)
+        {
+            RoutedEventHandler? once = null;
+            once = (_, _) =>
+            {
+                Loaded -= once;
+                ShowFinished();
+            };
+            Loaded += once;
+            return;
+        }
+        UpdateLayout();
+        var top = finished.Root.TransformToVisual(body).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+        _ = lists.ChangeView(null, top, null, disableAnimation: true);
+    }
+
 #if TEST_HOOKS
+    /// <summary>Whether Finished is at the top of the lists, or as near as the list's length lets it be.</summary>
+    internal bool FinishedAtTop
+    {
+        get
+        {
+            UpdateLayout();
+            var top = finished.Root.TransformToVisual(body).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            return Math.Abs(lists.VerticalOffset - Math.Min(top, lists.ScrollableHeight)) < 2;
+        }
+    }
+
+    internal double ListsOffset => lists.VerticalOffset;
+
     internal int? OpenDetailId => detailId;
 #endif
 }

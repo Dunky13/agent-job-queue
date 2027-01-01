@@ -33,7 +33,9 @@ internal sealed partial class QueuePage : UserControl
 
     private readonly QueueMonitor monitor;
     private readonly string? confirmationToShow;
-    private readonly StackPanel body = Ui.Column(Ui.Space(3));
+    // The status, the controls and the meters stay in sight (the head) while the lists (the body) scroll, as on the Mac.
+    private readonly StackPanel head = Ui.Column(Ui.Space(3)), body = Ui.Column(Ui.Space(3));
+    private readonly ScrollViewer headScroll, lists;
     // A failed change. Its result sentence goes to the footer instead, as on the Mac (see footerNotice).
     private static readonly (string Part, string Name)[] NoticeParts = [("CloseButton", NoticeWords.DismissNotice)];
     private readonly InfoBar notice = Ui.NameParts(new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = true, IsOpen = false, Visibility = Visibility.Collapsed }, NoticeParts);
@@ -108,7 +110,18 @@ internal sealed partial class QueuePage : UserControl
         waiting = new SectionView(RowWords.Waiting.Title, RowWords.Waiting.Subtitle, RowWords.NoWaiting.Title, RowWords.NoWaiting.Body);
         finished = new SectionView(RowWords.Finished.Title, RowWords.Finished.Subtitle, RowWords.NoFinished.Title, RowWords.NoFinished.Body);
         resume = Ui.Named(new Button { Content = "Resume queue", Style = Ui.Style("AccentButtonStyle"), Visibility = Visibility.Collapsed }, "Resume queue");
-        resume.Click += (_, _) => Fault.Run(() => ChangeAsync(QueueCommand.Resume, resumeState!));
+        resume.Click += (_, _) => Fault.Run(async () =>
+        {
+            resume.Content = "Resuming…";
+            try
+            {
+                await ChangeAsync(QueueCommand.Resume, resumeState!);
+            }
+            finally
+            {
+                resume.Content = "Resume queue";
+            }
+        });
         stopDraining = Ui.Named(new Button { Content = "Stop draining" }, "Stop draining");
         stopDraining.Click += (_, _) => Fault.Run(() => ChangeAsync(QueueCommand.UndrainKeepPaused, undrainState!));
         drainBar.ActionButton = stopDraining;
@@ -123,8 +136,7 @@ internal sealed partial class QueuePage : UserControl
         selectionBar = new Border { Child = barLine, Padding = new Thickness(Ui.Space(5), Ui.Space(2), Ui.Space(5), Ui.Space(2)), Style = Ui.Style("AqRowCardSelectedStyle"), Visibility = Visibility.Collapsed };
 
         running.CopySnippet.Click += (_, _) => RequestDesktop("copy the command", d => d.Copy(running.SnippetText));
-        refresh = Ui.Refresh("Refresh the queue");
-        refresh.Click += (_, _) => Fault.Run(async () =>
+        refresh = Ui.Refresh("Refresh the queue", async () =>
         {
             // The advice is read when the page opens and on Refresh, not with each poll.
             var reading = ReadAdviceAsync();
@@ -165,19 +177,28 @@ internal sealed partial class QueuePage : UserControl
         Grid.SetColumn(resume, 1);
         summary.Children.Add(resume);
 
-        body.Padding = new Thickness(Ui.Space(5));
-        foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination, refresh), notice, errorBar, connecting, summary, controls, controlsNote, hostMeters, resumeReason, pausedBar, drainBar, legacyNote, running.Root, waiting.Root, finished.Root })
+        head.Padding = new Thickness(Ui.Space(5), Ui.Space(5), Ui.Space(5), Ui.Space(2));
+        foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination, refresh), summary, controls, controlsNote, hostMeters, resumeReason })
+            head.Children.Add(item);
+        body.Padding = new Thickness(Ui.Space(5), Ui.Space(2), Ui.Space(5), Ui.Space(5));
+        foreach (UIElement item in new UIElement[] { notice, errorBar, connecting, pausedBar, drainBar, legacyNote, running.Root, waiting.Root, finished.Root })
             body.Children.Add(item);
+        // The head scrolls only in a window too short for it and the lists together.
+        headScroll = new ScrollViewer { Content = head, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, IsTabStop = false };
+        lists = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
         // The page, its footer and the inspector: the job's detail sits in a column beside the whole page, as on the Mac.
         pane = new Grid();
+        pane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         pane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         pane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         pane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        pane.Children.Add(new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
-        Grid.SetRow(selectionBar, 1);
+        pane.Children.Add(headScroll);
+        Grid.SetRow(lists, 1);
+        pane.Children.Add(lists);
+        Grid.SetRow(selectionBar, 2);
         pane.Children.Add(selectionBar);
-        Grid.SetRow(footer, 2);
+        Grid.SetRow(footer, 3);
         pane.Children.Add(footer);
         inspectorHost = new Border
         {
@@ -193,7 +214,11 @@ internal sealed partial class QueuePage : UserControl
         Grid.SetColumn(inspectorHost, 1);
         layout.Children.Add(inspectorHost);
         Content = layout;
-        SizeChanged += (_, _) => Arrange();
+        SizeChanged += (_, args) =>
+        {
+            headScroll.MaxHeight = args.NewSize.Height * 0.6;
+            Arrange();
+        };
 
         // A running job's elapsed time moves every second while the page is shown, as the Mac's row does.
         elapsed.Tick += (_, _) =>
@@ -289,7 +314,7 @@ internal sealed partial class QueuePage : UserControl
     {
         for (var node = element; node is not null; node = VisualTreeHelper.GetParent(node))
         {
-            if (ReferenceEquals(node, body) || ReferenceEquals(node, selectionBar)) return true;
+            if (ReferenceEquals(node, head) || ReferenceEquals(node, body) || ReferenceEquals(node, selectionBar)) return true;
         }
         return false;
     }
@@ -369,7 +394,7 @@ internal sealed partial class QueuePage : UserControl
         if (resumeState is { Visible: true } r)
         {
             resume.IsEnabled = enabled && r.Enabled;
-            ReasonFor(resume, r);
+            ReasonFor(resume, r, ResumeHelp);
         }
         // Go's reason the visible Resume is unavailable, printed where it can be read (a disabled button shows no tooltip).
         resumeReason.Text = resumeState is { Visible: true, Enabled: false, Reason: { Length: > 0 } why } ? why : "";
@@ -390,7 +415,7 @@ internal sealed partial class QueuePage : UserControl
         if (undrainState is { Visible: true } u)
         {
             stopDraining.IsEnabled = enabled && u.Enabled;
-            ReasonFor(stopDraining, u);
+            ReasonFor(stopDraining, u, StopDrainingHelp);
         }
         legacyNote.Visibility = queue.LegacyOccupied ? Visibility.Visible : Visibility.Collapsed;
         ApplyControls(snapshot, enabled);
@@ -452,6 +477,7 @@ internal sealed partial class QueuePage : UserControl
                 section.Rows.Visibility = section.Items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             }
         }
+        FollowQuestion();
         // An open detail follows its job through the lists and keeps the last facts when the job is no longer reported.
         if (detailId is { } open)
         {
@@ -877,23 +903,49 @@ internal sealed partial class QueuePage : UserControl
 
     // Go's reason a visible action is unavailable. A disabled button takes no focus and shows no tooltip, so the
     // reason is also its help text, and the row prints it where it can be read.
-    internal static void ReasonFor(Button button, ActionState state)
+    // The Mac's words on the two buttons of the banners.
+    private const string ResumeHelp = "Resume automatic starts for waiting jobs.", StopDrainingHelp = "Accept new jobs again now. A paused queue stays paused.";
+
+    // Go's reason while the button is off; else the button's own help, if it has one.
+    internal static void ReasonFor(Button button, ActionState state, string? help = null)
     {
-        var reason = !state.Enabled && state.Reason is { Length: > 0 } text ? text : null;
+        var reason = !state.Enabled && state.Reason is { Length: > 0 } text ? text : help;
         AutomationProperties.SetHelpText(button, reason ?? "");
         ToolTipService.SetToolTip(button, reason);
     }
 
     private Task<bool> RequestChangeAsync(Job job, string name, ActionState state, bool destructive) =>
-        ChangeAsync(QueueCommand.JobAction(name, job.Id), state, destructive, job);
+        ChangeAsync(QueueCommand.JobAction(name, job.Id), state, destructive, job, Question(name));
 
-    private async Task<bool> ChangeAsync(QueueCommand command, ActionState? state, bool destructive = false, Job? job = null)
+    // Which of the job's actions a question is about, by the command's name.
+    private static Func<JobActions, ActionState> Question(string name) => name switch
+    {
+        "next" => a => a.Next,
+        "last" => a => a.Last,
+        "start" => a => a.Start,
+        "cancel" => a => a.Cancel,
+        "pause-job" => a => a.Pause,
+        "resume-job" => a => a.Resume,
+        _ => throw new ContractException($"No job action is called {name}."),
+    };
+
+    // The open question about a job, which follows the job at every read.
+    private (ContentDialog Dialog, int Job, Func<JobActions, ActionState> Action)? asked;
+
+    // The button is off while the job is not what was asked about: it left, Go no longer allows the action, or the queue cannot be read.
+    private void FollowQuestion()
+    {
+        if (asked is not { } question || shown is null) return;
+        ConfirmDialog.Follow(question.Dialog, monitor.Error is not null ? monitor.Error : OpenQuestion.Unavailable(shown, question.Job, question.Action));
+    }
+
+    private async Task<bool> ChangeAsync(QueueCommand command, ActionState? state, bool destructive = false, Job? job = null, Func<JobActions, ActionState>? action = null)
     {
         if (changing) return false;
         var focus = CaptureFocus();
         if (state?.Confirm is { } confirm)
         {
-            var accepted = await ConfirmAsync(confirm, destructive, job);
+            var accepted = await ConfirmAsync(confirm, destructive, job, action);
 #if TEST_HOOKS
             confirmationFallback = DescribeFocus(FocusManager.GetFocusedElement(XamlRoot));
 #endif
@@ -932,13 +984,23 @@ internal sealed partial class QueuePage : UserControl
     // The Mac's confirmation names the job it is about: its title, project and branch, and "Job #102 · Waiting".
     private ContentDialog Dialog(Confirm confirm, bool destructive, Job? job) => ConfirmDialog.Create(XamlRoot, confirm, destructive, job);
 
-    private async Task<bool> ConfirmAsync(Confirm confirm, bool destructive, Job? job)
+    private async Task<bool> ConfirmAsync(Confirm confirm, bool destructive, Job? job, Func<JobActions, ActionState>? action)
     {
         var dialog = Dialog(confirm, destructive, job);
 #if TEST_HOOKS
         confirming = dialog;
 #endif
-        return await DialogGate.ShowAsync(dialog) == ContentDialogResult.Primary;
+        asked = job is not null && action is not null ? (dialog, job.Id, action) : null;
+        // A read between the press and this question may already have changed the job.
+        FollowQuestion();
+        try
+        {
+            return await DialogGate.ShowAsync(dialog) == ContentDialogResult.Primary;
+        }
+        finally
+        {
+            if (asked?.Dialog == dialog) asked = null;
+        }
     }
 
 #if TEST_HOOKS
@@ -957,7 +1019,9 @@ internal sealed partial class QueuePage : UserControl
             if (state is { Visible: true, Confirm: { } confirm })
             {
                 confirmationShown = true;
-                _ = DialogGate.ShowAsync(Dialog(confirm, confirmationToShow == "cancel", job));
+                var dialog = Dialog(confirm, confirmationToShow == "cancel", job);
+                asked = (dialog, job.Id, Question(confirmationToShow));
+                _ = DialogGate.ShowAsync(dialog);
                 return;
             }
         }
@@ -1209,7 +1273,7 @@ internal sealed partial class QueuePage : UserControl
         bool OpenLogRequested, bool RowFocusSurvivesARestore, bool NeighbourRowGetsTheKeyboard, string FocusAfterRemoval, bool FinishPreconditionHolds, bool TheLastRowOfAListGoingHandsTheKeyboardOn, bool FinishingIntoAnEmptyListKeepsTheKeyboard, bool StartingIntoAnEmptyListKeepsTheKeyboard, bool KeyboardFollowsAFinishedJob, string KeyboardAfterTheMove, bool ReorderKeepsTheKeyboardOnItsButton, bool FoldHandsTheKeyboardToItsToggle, bool NarrowPageKeepsTheKeyboardFlow, bool ClosingFindsTheMovedRow, bool LastChangeIgnoresRepeatsAndRecoveries,
         bool RefreshStaysEnabled, bool RefreshDropsAPressDuringARead, bool RefreshWorksAfterAJobWithoutALog, bool AStaleReadIsIgnored, bool RefreshKeepsFocus, bool RefreshKeepsTheOutput, bool ReopenReadsAgain, bool FinishedRowOpensItsLog, bool CopyRequested,
         bool DeclinedConfirmationKeepsTheKeyboard, string DeclinedFallback, bool AcceptedConfirmationKeepsTheKeyboard, string AcceptedFallback, bool OpenMenuHandsTheKeyboardToTheMovedJob, bool OpenMenuHandsTheKeyboardOnWhenTheJobLeaves, bool HiddenButtonHandsTheKeyboardToItsRow, bool DisabledButtonHandsTheKeyboardToItsRow, bool CopyHandsTheKeyboardToTheFirstJob,
-        bool RowsFitBesideTheInspector, string RowFit, bool RowsCompact, bool ANarrowPageShowsTheDetailAsAPage, string MenuItems, string ExpectedMenuItems, bool MenuEnabledAsGoSays, bool NothingLeftOver);
+        bool RowsFitBesideTheInspector, string RowFit, bool RowsCompact, bool ANarrowPageShowsTheDetailAsAPage, bool OpenQuestionFollowsItsJob, string QuestionSeen, bool ResumeSaysResuming, bool RowsShowChevronAndHover, bool ControlsStayInSight, string MenuItems, string ExpectedMenuItems, bool MenuEnabledAsGoSays, bool NothingLeftOver);
 
     // A finished job that kept its log, which the recorded queue does not have: added to the status for the proof. It is written
     // as Go publishes a finished job with a log, with every field the contract requires (`openLog`, `elapsedTone`, `statusInLine`, `countsAsFailure`).
@@ -1536,6 +1600,18 @@ internal sealed partial class QueuePage : UserControl
         var acceptedFallback = confirmationFallback;
         await SendAsync(edit, "detail status");
 
+        var question = await QuestionFollowsProofAsync(edit, finishEdit, id);
+        await SendAsync(edit, "detail status");
+        var resuming = await ResumingProofAsync(edit);
+        await SendAsync(edit, "detail status");
+        var chevronRow = rows[(JobList.Running, id)];
+        chevronRow.PointerOver(true);
+        var hovered = chevronRow.CardStyle == Ui.Style("AqRowCardPointerStyle");
+        chevronRow.PointerOver(false);
+        var chevronAndHover = chevronRow.ShowsChevron && hovered && chevronRow.CardStyle == Ui.Style("AqRowCardStyle");
+        // The status, the controls and the meters are not in what scrolls.
+        var inSight = !IsInside(statusWord, lists) && !IsInside(controls, lists) && !IsInside(hostMeters, lists) && IsInside(finished.Root, lists);
+
         // A row's open menu when the job finishes (the row moves) and when the job leaves the queue: the menu closes and the keyboard is on
         // the new row (the neighbour), read once the menu has said it closed.
         var menuRow = rows[(JobList.Running, id)];
@@ -1603,7 +1679,7 @@ internal sealed partial class QueuePage : UserControl
         await SendAsync(original, "put the recorded queue back");
         var clean = inspectorHost.Visibility == Visibility.Collapsed;
         return new DetailProof(tapOnButton, click, enter, space, buttonKeyLeftAlone, invoked, selectionItem, menuOpens, onDone, escaped, returned, rowsShown, link, output,
-            output == "Sample output. A fixture run reads no log file.", openedLog, rowFocusKept, neighbourFocus, focusAfterRemoval, preconditionHolds, lastRowGone, finishedFromEmpty, startedIntoEmpty, followed, moveReport, reorderKept, foldToggle, narrowFlow, closingFound, lastChangeStill, enabledWhileReading, oneRead, worksAfterNoLog, staleIgnored, refreshKeptFocus, keptOutput, reopenReads, finishedOpens, copied, declinedKept, declinedFallback, acceptedKept, acceptedFallback, menuMoved, menuGone, hiddenKept, disabledKept, copyHanded, fits, fitDetail, compact, asPage,
+            output == "Sample output. A fixture run reads no log file.", openedLog, rowFocusKept, neighbourFocus, focusAfterRemoval, preconditionHolds, lastRowGone, finishedFromEmpty, startedIntoEmpty, followed, moveReport, reorderKept, foldToggle, narrowFlow, closingFound, lastChangeStill, enabledWhileReading, oneRead, worksAfterNoLog, staleIgnored, refreshKeptFocus, keptOutput, reopenReads, finishedOpens, copied, declinedKept, declinedFallback, acceptedKept, acceptedFallback, menuMoved, menuGone, hiddenKept, disabledKept, copyHanded, fits, fitDetail, compact, asPage, question.Follows, question.Seen, resuming, chevronAndHover, inSight,
             string.Join(" | ", labels), string.Join(" | ", expected), menuEnabled && labels.SequenceEqual(expected), clean && !notice.IsOpen);
     }
 
@@ -1627,6 +1703,59 @@ internal sealed partial class QueuePage : UserControl
         }
         await Bounded(change, "the confirmation to finish");
         return held && open && rows.TryGetValue((JobList.Finished, id), out var after) && FocusIsIn(after);
+    }
+
+    // Cancel asks, and the job changes under the question: the button turns off with the reason, comes back with the job, and says the job left when it did.
+    private async Task<(bool Follows, string Seen)> QuestionFollowsProofAsync(System.Text.Json.Nodes.JsonObject before, System.Text.Json.Nodes.JsonObject finishedStatus, int id)
+    {
+        var change = RequestChangeAsync(rows[(JobList.Running, id)].Job, "cancel", rows[(JobList.Running, id)].Job.Actions.Cancel, true);
+        for (var pass = 0; pass < 50 && confirming is not { IsLoaded: true }; pass++) await Bounded(NextLayoutAsync(), "the confirmation to open");
+        if (confirming is not { IsLoaded: true } dialog) return (false, "no dialog");
+        var why = (TextBlock)((StackPanel)dialog.Content).Children[^1];
+        var on = dialog.IsPrimaryButtonEnabled && why.Visibility == Visibility.Collapsed;
+        await SendAsync(finishedStatus, "the job finishes under its question");
+        var off = !dialog.IsPrimaryButtonEnabled;
+        var reason = why.Text;
+        await SendAsync(before, "the job runs again under its question");
+        var back = dialog.IsPrimaryButtonEnabled && why.Visibility == Visibility.Collapsed;
+        var gone = System.Text.Json.Nodes.JsonNode.Parse(before.ToJsonString())!.AsObject();
+        gone["jobs"]!.AsArray().Remove(gone["jobs"]!.AsArray().First(j => (int)j!["id"]! == id));
+        await SendAsync(gone, "the job leaves under its question");
+        var left = !dialog.IsPrimaryButtonEnabled && why.Text == OpenQuestion.JobLeft && why.Visibility == Visibility.Visible;
+        dialog.Hide();
+        await Bounded(change, "the confirmation to finish");
+        return (on && off && back && left, $"on {on}, off {off} '{reason}', back {back}, left {left}");
+    }
+
+    // While Resume is on its way the button says so (the Mac's word), and has its help before.
+    private async Task<bool> ResumingProofAsync(System.Text.Json.Nodes.JsonObject before)
+    {
+        var paused = System.Text.Json.Nodes.JsonNode.Parse(before.ToJsonString())!.AsObject();
+        var action = paused["queue"]!["actions"]!["resume"]!.AsObject();
+        (action["visible"], action["enabled"]) = (true, true);
+        action.Remove("reason");
+        action.Remove("confirm");
+        await SendAsync(paused, "a paused queue");
+        var help = AutomationProperties.GetHelpText(resume) == ResumeHelp;
+        var fixture = (FixtureBackend)monitor.Backend;
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.HoldChange = held;
+        new ButtonAutomationPeer(resume).Invoke();
+        for (var pass = 0; pass < 50 && resume.Content is not "Resuming…"; pass++) await Bounded(NextLayoutAsync(), "Resume to say it is resuming");
+        var said = resume.Content is "Resuming…";
+        held.SetResult();
+        for (var pass = 0; pass < 50 && (changing || resume.Content is not "Resume queue"); pass++) await Bounded(NextLayoutAsync(), "the resume to end");
+        fixture.HoldChange = null;
+        return help && said && resume.Content is "Resume queue";
+    }
+
+    private static bool IsInside(DependencyObject element, DependencyObject host)
+    {
+        for (var node = element; node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (ReferenceEquals(node, host)) return true;
+        }
+        return false;
     }
 
     private static Button? FindButton(DependencyObject root, string label)

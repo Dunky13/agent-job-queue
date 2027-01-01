@@ -58,9 +58,8 @@ internal sealed partial class LearningPage : UserControl
     {
         this.monitor = monitor;
         session = new LearningSession(monitor.Backend.Learning);
-        inspector = new LearningDetailView(session, CloseGroup, new LearningAsks(AskReset, AskSplit));
-        refresh = Ui.Refresh("Refresh the learned workloads");
-        refresh.Click += (_, _) => Fault.Run(session.RefreshAsync);
+        inspector = new LearningDetailView(session, CloseGroup, new LearningAsks(AskReset, AskSplit, family => SayPick(() => session.ToggleWorkload(family))));
+        refresh = Ui.Refresh("Refresh the learned workloads", session.RefreshAsync);
         previous = IconButton("\uE76B", LearningWords.PreviousPage);
         next = IconButton("\uE76C", LearningWords.NextPage);
         previous.Click += (_, _) => Fault.Run(() => session.StepAsync(-1));
@@ -298,6 +297,16 @@ internal sealed partial class LearningPage : UserControl
     private LearningItem ItemOf(LearningProfile profile) => LearningItem.Group(profile.Id, profile.Label, session.Catalog?.Revision ?? 0);
 
     private void Toggle(LearningProfile profile) => session.ToggleMerge(ItemOf(profile));
+
+    private void CtrlPick(LearningProfile profile) => SayPick(() => Toggle(profile));
+
+    // A Ctrl+click changes the bar at the top, which need not have the screen reader's attention: what is picked now is said, as for waiting jobs.
+    private void SayPick(Action pick)
+    {
+        var before = session.Merge.Items.Count;
+        pick();
+        if (session.Merge.Items.Count != before) Announce.Say(selectionText, session.Merge.IsEmpty ? SelectionWords.Cleared : selectionText.Text, refusal: false);
+    }
 
     private bool OthersSelected(LearningProfile profile) => session.Merge.Items.Any(item => item.Key != ItemOf(profile).Key);
 
@@ -603,7 +612,7 @@ internal sealed partial class LearningPage : UserControl
         foreach (var id in rows.Keys.Except(wanted).ToList()) rows.Remove(id);
         for (var i = 0; i < groups.Count; i++)
         {
-            if (!rows.TryGetValue(groups[i].Id, out var row)) rows[groups[i].Id] = row = new LearningRowView(new LearningRowCommands(OpenRow, Toggle, p => Fault.Run(() => AddAndAskAsync(p)), OthersSelected));
+            if (!rows.TryGetValue(groups[i].Id, out var row)) rows[groups[i].Id] = row = new LearningRowView(new LearningRowCommands(OpenRow, Toggle, CtrlPick, p => Fault.Run(() => AddAndAskAsync(p)), OthersSelected));
             row.Update(groups[i], Culture, Zone);
             row.SetPosition(i + 1, groups.Count);
             row.SetSelected(groups[i].Id == session.Selected);

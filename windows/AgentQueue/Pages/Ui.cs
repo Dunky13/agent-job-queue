@@ -77,14 +77,43 @@ internal static class Ui
 
     public static StackPanel Row(double spacing) => new() { Orientation = Orientation.Horizontal, Spacing = spacing };
 
-    /// <summary>The page's Refresh button: the Mac's name for the command, its keys (Ctrl+R, F5) and the tooltip that names them.</summary>
-    public static Button Refresh(string name)
+    /// <summary>
+    /// The page's Refresh button: the Mac's name for the command, its keys (Ctrl+R, F5) and the tooltip that names them. A ring turns in it while
+    /// <paramref name="run"/> reads; the button stays on, so the keyboard keeps it.
+    /// </summary>
+    public static Button Refresh(string name, Func<Task> run)
     {
-        var button = Named(new Button { Content = AgentQueue.Core.Shell.CommandWords.Refresh }, name);
+        var ring = Named(new ProgressRing { Width = 14, Height = 14, MinWidth = 14, MinHeight = 14, IsActive = false, Visibility = Visibility.Collapsed }, "Refreshing");
+        var content = Row(Space(1));
+        content.Children.Add(ring);
+        // The button's name says it; the label is not a second element to a screen reader.
+        var label = new TextBlock { Text = AgentQueue.Core.Shell.CommandWords.Refresh };
+        AutomationProperties.SetAccessibilityView(label, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        content.Children.Add(label);
+        var button = Named(new Button { Content = content }, name);
+        var reading = 0;
         Commands.Bind(button, AgentQueue.Core.Shell.AppCommands.Refresh);
         ToolTipService.SetToolTip(button, AgentQueue.Core.Shell.AppCommands.Refresh.Tip);
         AutomationProperties.SetAcceleratorKey(button, AgentQueue.Core.Shell.AppCommands.Refresh.Shortcuts[0].AcceleratorKey);
-        button.Click += (_, _) => Commands.Record(AgentQueue.Core.Shell.AppCommands.Refresh);
+        button.Click += (_, _) => Fault.Run(async () =>
+        {
+            Commands.Record(AgentQueue.Core.Shell.AppCommands.Refresh);
+            reading++;
+            ring.IsActive = true;
+            ring.Visibility = Visibility.Visible;
+            try
+            {
+                await run();
+            }
+            finally
+            {
+                if (--reading == 0)
+                {
+                    ring.IsActive = false;
+                    ring.Visibility = Visibility.Collapsed;
+                }
+            }
+        });
         return button;
     }
 
@@ -120,7 +149,7 @@ internal static class Ui
     /// <summary>The accessible name of a template part, or null while the control has not been loaded.</summary>
     public static string? PartName(DependencyObject owner, string part) => FindPart(owner, part) is { } found ? AutomationProperties.GetName(found) : null;
 
-    private static FrameworkElement? FindPart(DependencyObject root, string part)
+    public static FrameworkElement? FindPart(DependencyObject root, string part)
     {
         for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root); i++)
         {

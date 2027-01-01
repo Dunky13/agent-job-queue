@@ -6,7 +6,7 @@ namespace AgentQueue;
 /// </summary>
 internal static class UiState
 {
-    private static string Marker(string name) =>
+    public static string Marker(string name) =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentQueue", "app", name);
 
     public static bool Has(string name) => File.Exists(Marker(name));

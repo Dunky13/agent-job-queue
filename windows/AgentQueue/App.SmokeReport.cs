@@ -121,6 +121,8 @@ public partial class App
             var report = new Dictionary<string, object?>
             {
                 ["window"] = window.Title,
+                ["queueBadge"] = window.QueueBadgeShown(),
+                ["frame"] = window.Frame,
                 ["pages"] = AppDestination.All.Count,
                 ["navigationItems"] = window.NavigationItemCount(),
                 ["page"] = options.Page ?? "queue",

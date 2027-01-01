@@ -107,6 +107,8 @@ public class RowWordsTests
         var elapsed = JobLine.Parts(job, Now, English).Single(p => p.Elapsed);
         Assert.Equal(Tone.Critical, elapsed.Tone);
         Assert.Contains("over ~", elapsed.Text, StringComparison.Ordinal);
+        // The Mac's tip on an overrun, with the estimate as the line words it.
+        Assert.Equal($"Running longer than its ~{elapsed.Text.Split("over ~")[1]} estimate", elapsed.Help);
     }
 
     // Go's statusInLine decides whether the line (and the row's name) says the status word; the old local rule (running and "running" state)

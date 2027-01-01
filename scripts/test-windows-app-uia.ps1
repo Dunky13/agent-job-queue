@@ -50,7 +50,7 @@ if ($Flyout) {
   function Px($value) { if ([double]::IsInfinity($value) -or [double]::IsNaN($value)) { -1 } else { [int]$value } }
   $own = New-Object System.Windows.Automation.PropertyCondition($automation::ProcessIdProperty, $ProcessId)
   $tops = foreach ($top in $automation::RootElement.FindAll('Children', $own)) {
-    if ($top.Current.Name -eq 'Agent Queue') { continue }
+    if ($top.Current.Name -like '* - Agent Queue') { continue }
     $items = foreach ($element in $top.FindAll('Descendants', [System.Windows.Automation.Automation]::ControlViewCondition)) {
       $box = $element.Current.BoundingRectangle
       [pscustomobject]@{ name = $element.Current.Name; type = $element.Current.ControlType.ProgrammaticName; enabled = $element.Current.IsEnabled; focused = $element.Current.HasKeyboardFocus; x = (Px $box.X); y = (Px $box.Y); width = (Px $box.Width); height = (Px $box.Height) }
@@ -66,7 +66,7 @@ if ($Invoke) {
   # Invokes the named control of one of the app's flyouts through UI Automation's Invoke pattern, as a screen reader's "activate" does.
   $own = New-Object System.Windows.Automation.PropertyCondition($automation::ProcessIdProperty, $ProcessId)
   foreach ($top in $automation::RootElement.FindAll('Children', $own)) {
-    if ($top.Current.Name -eq 'Agent Queue') { continue }
+    if ($top.Current.Name -like '* - Agent Queue') { continue }
     $named = New-Object System.Windows.Automation.PropertyCondition($automation::NameProperty, $Invoke)
     $target = $top.FindFirst('Descendants', $named)
     if ($null -eq $target) { continue }

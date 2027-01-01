@@ -82,6 +82,11 @@ internal sealed class TrayIcon : IDisposable
         if (Bounds() is { } rect) ContextMenu((rect.Left + rect.Right) / 2, rect.Top);
     }
 
+#if TEST_HOOKS
+    /// <summary>The mark the icon draws and its tip, which the proof reads.</summary>
+    public (string Mark, string Tip) Shown => (state, tooltip);
+#endif
+
     public void Update(string markState, string text)
     {
         if (disposed) return;

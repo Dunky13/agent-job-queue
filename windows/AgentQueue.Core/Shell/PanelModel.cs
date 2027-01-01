@@ -79,6 +79,9 @@ public sealed record PanelModel
     public int Waiting { get; init; }
     public int RecentFailures { get; init; }
 
+    /// <summary>The notification-area icon's mark (the Mac's rule): attention while the queue cannot be read and while the scheduler has a pressure note.</summary>
+    public required MarkState Icon { get; init; }
+
     /// <summary>What a screen reader hears when the panel opens: the Mac's status item label.</summary>
     public required string Announcement { get; init; }
 
@@ -110,6 +113,7 @@ public sealed record PanelModel
             Waiting = waiting,
             RecentFailures = queue?.RecentFailures ?? 0,
             Announcement = Announce(snapshot, error, startup),
+            Icon = failed || notes.Count > 0 ? MarkState.Attention : queue?.Mark ?? MarkState.Idle,
         };
     }
 
