@@ -64,8 +64,27 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
             }
         }
     };
+    // The question names the job as the Mac's panel does, then says Go's sentence.
+    let named = waiting["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|job| job["id"] == id)
+        .unwrap();
+    let context = [&named["project"], &named["branch"]]
+        .map(|part| part.as_str().unwrap_or_default().to_string())
+        .join(" / ");
+    let lead = format!(
+        "{}\n{context}\nJob #{id} · {}\n\n",
+        named["title"].as_str().unwrap(),
+        named["statusWord"].as_str().unwrap()
+    );
+    assert!(
+        words.starts_with(&lead),
+        "{words:?} does not start with {lead:?}"
+    );
     assert_ne!(new.body(), words);
-    assert_eq!(new.body(), "This stops the running command.");
+    assert_eq!(new.body(), format!("{lead}This stops the running command."));
     assert_eq!(new.default_response().as_deref(), Some("decline"));
     let focus = gtk::prelude::GtkWindowExt::focus(&shell.window)
         .and_downcast::<gtk::Button>()
@@ -100,5 +119,28 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
     while open().is_some() {
         glib::MainContext::default().iteration(true);
     }
+
+    // The Start question follows its job in the same way.
+    render(&waiting);
+    shell.menu_action("start", id);
+    pump();
+    let old = open().expect("Start now asks first");
+    assert!(old.body().starts_with(&lead));
+    render(&running);
+    // A job that started meanwhile cannot be started: either Go refuses it and the question goes, or it says so anew.
+    let mut refused = running.clone();
+    refused["jobs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|job| job["id"] == id)
+        .unwrap()["actions"]["start"]["enabled"] = false.into();
+    render(&refused);
+    while open().is_some() {
+        glib::MainContext::default().iteration(true);
+    }
+    let sent = shell.actions_sent();
+    old.response("accept");
+    assert_eq!(shell.actions_sent(), sent);
     shell.window.destroy();
 }

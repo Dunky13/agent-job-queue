@@ -1281,6 +1281,13 @@ fn changes(app: &adw::Application) {
     );
     add_b.emit_clicked();
     assert_eq!(c.bar_text.label(), "To merge: 2 groups");
+    // Ctrl+click drops and picks a group, as the Mac's Command-click does; a plain press is left to open it.
+    let ctrl = gtk::gdk::ModifierType::CONTROL_MASK;
+    assert!(page.press_group(&b.id, ctrl));
+    assert_eq!(c.bar_text.label(), "To merge: 1 group");
+    assert!(page.press_group(&b.id, ctrl));
+    assert!(!page.press_group(&b.id, gtk::gdk::ModifierType::empty()));
+    assert_eq!(c.bar_text.label(), "To merge: 2 groups");
     assert!(c.merge.is_sensitive() && c.merge.has_css_class("suggested-action"));
     assert!(scratch.asked().is_empty(), "choosing sends nothing");
 

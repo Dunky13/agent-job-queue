@@ -1,10 +1,12 @@
 use adw::prelude::*;
 use agent_queue::buildinfo;
+use agent_queue::client::QueueAction;
 use agent_queue::commands;
 use agent_queue::instance::{self, Options, Request};
 use agent_queue::notify;
+use agent_queue::pages::Page;
 use agent_queue::supervisor::{self, Handle as Supervisor, Settings, Update};
-use agent_queue::tray::{self, AgentTray, Event, Summary};
+use agent_queue::tray::{self, AgentTray, Event, Reading, Summary};
 use agent_queue::ui::{Shell, Source};
 use agent_queue::{APP_ID, style};
 use gtk::{gio, glib};
@@ -16,8 +18,6 @@ use std::time::Duration;
 
 /// How often the window and the tray read the queue.
 const POLL_SECONDS: u32 = 2;
-/// The one update notification's id: a second send replaces it, and a current build takes it back.
-const UPDATE_NOTIFICATION_ID: &str = "update-available";
 /// The least time between two starts of `supervise`, as on the Mac.
 const RESTART_THROTTLE: Duration = Duration::from_secs(10);
 
@@ -64,6 +64,8 @@ impl App {
             background.withdraw_all();
         }
         if let Some(shell) = self.shell.borrow().as_ref() {
+            // Quit with the window open: no close request will come.
+            shell.save_window_state();
             // An Ask agent run is not a supervised helper: nothing else would enforce its limits once the app is gone.
             if let Some(assist) = shell.assist_dialog() {
                 assist.stop_for_quit();
@@ -266,23 +268,18 @@ fn main() -> ExitCode {
             *ctx.tray.borrow_mut() = Some(start_tray(&events, &tray_ready));
             let hook_ctx = ctx.clone();
             *window.on_reading.borrow_mut() = Some(Box::new(move |next| {
-                let reading = Summary::of(next);
                 {
                     let mut summary = hook_ctx.summary.borrow_mut();
-                    (
-                        summary.mark,
-                        summary.status_word,
-                        summary.active_text,
-                        summary.jobs,
-                    ) = (
-                        reading.mark,
-                        reading.status_word,
-                        reading.active_text,
-                        reading.jobs,
-                    );
+                    summary.reading = Reading::of(next);
+                    summary.unreadable = false;
                 }
                 hook_ctx.publish();
                 background.reading(next);
+            }));
+            let hook_ctx = ctx.clone();
+            *window.on_unreadable.borrow_mut() = Some(Box::new(move || {
+                hook_ctx.summary.borrow_mut().unreadable = true;
+                hook_ctx.publish();
             }));
             let hook_ctx = ctx.clone();
             *window.on_update_line.borrow_mut() = Some(Box::new(move |line| {
@@ -319,15 +316,16 @@ fn main() -> ExitCode {
             }
             // The notification for a new build: one per build, sent whether or not a window or a tray shows, because the daily check
             // may be the only thing that tells the person (background mode).
-            let update_app = app.clone();
+            let sink = AppSink {
+                app: app.clone(),
+                log: options.log_requests,
+            };
             *window.on_update.borrow_mut() = Some(Box::new(move |outcome| match outcome {
                 agent_queue::updates::Outcome::Send(text) => {
-                    let notification = gio::Notification::new(&text.title);
-                    notification.set_body(Some(&text.body));
-                    update_app.send_notification(Some(UPDATE_NOTIFICATION_ID), &notification);
+                    notify::Sink::send(&sink, &agent_queue::updates::alert(text));
                 }
                 agent_queue::updates::Outcome::Withdraw => {
-                    update_app.withdraw_notification(UPDATE_NOTIFICATION_ID)
+                    notify::Sink::withdraw(&sink, agent_queue::updates::NOTIFICATION_ID)
                 }
                 agent_queue::updates::Outcome::Nothing => {}
             }));
@@ -487,13 +485,28 @@ fn main() -> ExitCode {
         glib::spawn_future_local(async move {
             while let Ok(event) = inbox.recv().await {
                 match event {
-                    Event::OpenWindow | Event::Settings => {
+                    Event::OpenWindow
+                    | Event::Settings
+                    | Event::Job(_)
+                    | Event::System
+                    | Event::Failed => {
                         if let Some(shell) = ctx.shell() {
                             let request = match event {
                                 Event::Settings => Request::Settings,
+                                Event::Job(id) => Request::Job(id),
+                                Event::System => Request::Page(Page::System),
+                                Event::Failed => Request::Finished,
                                 _ => Request::Present,
                             };
                             told(log, &instance::serve(&shell, request, true, None));
+                        }
+                    }
+                    Event::Resume | Event::Undrain => {
+                        if let Some(shell) = ctx.shell() {
+                            shell.queue_action(match event {
+                                Event::Resume => QueueAction::Resume,
+                                _ => QueueAction::Undrain,
+                            });
                         }
                     }
                     Event::Retry => {

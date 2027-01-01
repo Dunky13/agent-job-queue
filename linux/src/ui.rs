@@ -18,7 +18,7 @@ use crate::detail::{Detail, Hooks};
 use crate::general::{self, General};
 use crate::learning::Backend as LearningBackend;
 use crate::learning_page::LearningPage;
-use crate::model::{Advice, Job, List, Settings, Snapshot, Tone};
+use crate::model::{Action, Advice, Job, List, Settings, Snapshot, Tone};
 use crate::pages::{Page, SETTINGS_HEADING};
 use crate::permissions::{self, Permissions};
 use crate::phone::{self, Phone};
@@ -32,6 +32,7 @@ use crate::style;
 use crate::system::copy::controls as controls_copy;
 use crate::system::{AdviceView, HostMeters, System, announce};
 use crate::updates::{self, Updates};
+use crate::window_state;
 use crate::words::{self, Clock};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -249,6 +250,10 @@ struct Question {
 pub type LineHook = Box<dyn Fn(Option<String>)>;
 
 pub struct Shell {
+    /// Where the window's size is kept.
+    window_store: RefCell<window_state::Store>,
+    /// The number beside Queue in the sidebar.
+    badge: gtk::Label,
     selection: SelectionBar,
     /// The waiting jobs picked to move together.
     picked: RefCell<HashSet<i64>>,
@@ -438,6 +443,8 @@ pub struct Shell {
     offline: Cell<bool>,
     /// Told of each reading with the one before it: the tray and the notifications follow it.
     pub on_reading: RefCell<Option<ReadingHook>>,
+    /// Told that a read failed: what the last reading said is old.
+    pub on_unreadable: RefCell<Option<Box<dyn Fn()>>>,
     /// Told the tray's update line each time the updates state changes.
     pub on_update_line: RefCell<Option<LineHook>>,
 }
@@ -450,6 +457,26 @@ impl Shell {
             .build();
         for page in Page::SECTIONS {
             sidebar.append(&page_row(page));
+        }
+        // Running plus waiting beside Queue, as the Mac's sidebar badge: none for an empty queue. The row's accessible name
+        // says it, so the number itself is decoration.
+        let badge = gtk::Label::builder()
+            .css_classes([
+                "caption",
+                "numeric",
+                style::tone_class(Tone::Neutral).as_str(),
+            ])
+            .halign(gtk::Align::End)
+            .hexpand(true)
+            .visible(false)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .build();
+        if let Some(content) = sidebar
+            .row_at_index(index_of(Page::Queue))
+            .and_then(|row| row.child())
+            .and_downcast::<gtk::Box>()
+        {
+            content.append(&badge);
         }
         // The Settings heading is the header of its first row: GTK's cursor and Tab skip headers, and a
         // screen reader announces the label as a heading.
@@ -991,7 +1018,7 @@ impl Shell {
             .build();
         let window = adw::ApplicationWindow::builder()
             .application(app)
-            .title("Agent Queue")
+            .title(Page::Queue.title())
             .default_width(960)
             .default_height(680)
             .content(&split)
@@ -1032,13 +1059,26 @@ impl Shell {
         narrow.add_setter(&learning.widget, "collapsed", Some(&true.to_value()));
         window.add_breakpoint(narrow);
         style::follow_appearance(&window);
+        let window_store = match source {
+            Source::Live(_) => window_state::Store::for_this_user(),
+            Source::Fixture(..) => window_state::Store::none(),
+        };
+        if let Some(state) = window_store.load() {
+            window_state::restore(&window, state);
+        }
         // Closing the window never stops the queue or the app: it hides (spec section 2, app presence).
-        window.connect_close_request(|window| {
+        let closing = me.clone();
+        window.connect_close_request(move |window| {
+            if let Some(shell) = closing.borrow().upgrade() {
+                shell.save_window_state();
+            }
             window.set_visible(false);
             glib::Propagation::Stop
         });
 
         let shell = Rc::new(Self {
+            window_store: RefCell::new(window_store),
+            badge,
             selection,
 
             picked: RefCell::default(),
@@ -1178,6 +1218,7 @@ impl Shell {
             busy: Cell::new(false),
             offline: Cell::new(false),
             on_reading: RefCell::new(None),
+            on_unreadable: RefCell::new(None),
             on_update_line: RefCell::new(None),
         });
         *me.borrow_mut() = Rc::downgrade(&shell);
@@ -1338,7 +1379,8 @@ impl Shell {
         }
         let weak = Rc::downgrade(&shell);
         let action = gtk::gio::SimpleAction::new("refresh", None);
-        action.connect_activate(move |_, _| {
+        let button = refresh.clone();
+        action.connect_activate(move |action, _| {
             if let Some(shell) = weak.upgrade() {
                 shell.refresh();
                 // The advice and the headroom are read on request, not with every poll: Refresh is the request. The login item
@@ -1358,6 +1400,7 @@ impl Shell {
                     }
                     _ => {}
                 }
+                shell.show_refreshing(action, &button);
             }
         });
         shell.window.add_action(&action);
@@ -1413,6 +1456,92 @@ impl Shell {
         shell
     }
 
+    /// Refresh shows it is working, and is off, until the page it was pressed on has read, as the Mac's header button is.
+    fn show_refreshing(self: &Rc<Self>, action: &gio::SimpleAction, button: &gtk::Button) {
+        if !self.page_reading() {
+            return;
+        }
+        action.set_enabled(false);
+        button.set_child(Some(&gtk::Spinner::builder().spinning(true).build()));
+        button.update_property(&[gtk::accessible::Property::Label(&format!(
+            "Refreshing {}",
+            self.current_page()
+        ))]);
+        let (shell, action, button) = (Rc::downgrade(self), action.clone(), button.clone());
+        // Looked at with each frame the spinner draws: the reads end in many places, and this is one.
+        self.window.add_tick_callback(move |_, _| {
+            if shell.upgrade().is_some_and(|shell| shell.page_reading()) {
+                return glib::ControlFlow::Continue;
+            }
+            action.set_enabled(true);
+            button.set_icon_name("view-refresh-symbolic");
+            button.update_property(&[gtk::accessible::Property::Label("Refresh")]);
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// Whether the page on screen is still reading.
+    fn page_reading(&self) -> bool {
+        let queue = self.refreshing.get() || self.busy.get();
+        match Page::all().find(|page| page.title() == self.current_page()) {
+            Some(Page::Queue) => queue,
+            Some(Page::System | Page::Scheduling) => {
+                queue || self.advice_reading.get() || self.settings_reading.get()
+            }
+            Some(Page::General) => self.login_reading.get() || self.login_changing.get(),
+            Some(Page::Learning) => self.learning.in_flight(),
+            Some(Page::Agents) => self.agents_state.borrow().busy != agents::Busy::No,
+            Some(Page::PhoneAccess) => self.phone_in_flight(),
+            Some(Page::Updates) => self.updates_state.borrow().busy != updates::Busy::No,
+            _ => false,
+        }
+    }
+
+    fn sync_badge(&self, queue: &crate::model::Queue) {
+        let jobs = queue.running + queue.waiting;
+        self.badge.set_label(&jobs.to_string());
+        self.badge.set_visible(jobs > 0);
+        let Some(row) = self.sidebar.row_at_index(index_of(Page::Queue)) else {
+            return;
+        };
+        let title = Page::Queue.title();
+        let name = if jobs > 0 {
+            format!("{title}, {}", queue.active_text)
+        } else {
+            title.to_string()
+        };
+        row.update_property(&[gtk::accessible::Property::Label(&name)]);
+    }
+
+    /// Brings the Finished list into view, its first row with the keyboard (the Mac's `showFinished`).
+    pub fn reveal_finished(&self) {
+        let Some(group) = self.groups.get(2) else {
+            return;
+        };
+        self.cancel_restore();
+        if let Some(row) = self.lists.get(2).and_then(|list| list.row_at_index(0)) {
+            row.grab_focus();
+        }
+        self.scroll_to_after_layout(group.clone().upcast());
+    }
+
+    /// Keeps the window's size for the next start.
+    pub fn save_window_state(&self) {
+        let state = window_state::of(&self.window);
+        if let Err(why) = self.window_store.borrow().save(state) {
+            eprintln!("agent-queue: the window's size could not be saved: {why}");
+        }
+    }
+
+    /// Opens the window from `store` and keeps it there, for the tests.
+    #[doc(hidden)]
+    pub fn use_window_store(&self, store: window_state::Store) {
+        if let Some(state) = store.load() {
+            window_state::restore(&self.window, state);
+        }
+        *self.window_store.borrow_mut() = store;
+    }
+
     /// Gives the button inside an `AdwBanner` (which has no API for it) an accessible name and a tooltip, and remembers the name.
     fn name_banner_button(
         &self,
@@ -1465,6 +1594,8 @@ impl Shell {
             _ => {}
         }
         self.content.set_title(page.title());
+        // The overview and Alt-Tab name the page, as the Mac's Window menu does.
+        self.window.set_title(Some(page.title()));
         self.ask_agent
             .set_visible(page == Page::System && self.assist_backend().is_some());
         if let Some(row) = self.sidebar.row_at_index(index_of(page)) {
@@ -1672,6 +1803,7 @@ impl Shell {
         set_tone(&self.word, None, queue.tone);
         self.word.set_label(&queue.status_word);
         self.counts.set_label(&queue.active_text);
+        self.sync_badge(queue);
         self.last_change.set(Some(now));
         self.render_controls(&snapshot, now);
         // A row that holds focus and is detached would have GTK move focus after the next frame, from wherever
@@ -2491,6 +2623,9 @@ impl Shell {
 
     #[doc(hidden)]
     pub fn render_error(&self, message: &str) {
+        if let Some(hook) = self.on_unreadable.borrow().as_ref() {
+            hook();
+        }
         if self.last.borrow().is_some() {
             // The rows stay as last received, with their actions off, as on the Mac.
             self.offline.set(true);
@@ -4326,33 +4461,14 @@ impl Shell {
     ) {
         // Go's `enabled` is the permission: a visible action it refuses (Move to end at a lane's end, Start while a drain
         // runs) sends nothing, from a button or from the menu.
-        let allowed = self
-            .last
-            .borrow()
-            .as_ref()
-            .and_then(|snapshot| snapshot.jobs.iter().find(|job| job.id == id))
-            .is_some_and(|job| match command {
-                "next" => job.actions.next.enabled,
-                "last" => job.actions.last.enabled,
-                "start" => job.actions.start.enabled,
-                "pause-job" => job.actions.pause.enabled,
-                "resume-job" => job.actions.resume.enabled,
-                "cancel" => job.actions.cancel.enabled,
-                _ => false,
-            });
-        if !allowed {
-            return;
-        }
-        let confirm = self.rows.borrow().get(&id).and_then(|row| {
-            let at = match command {
-                "next" => 0,
-                "start" => 1,
-                "cancel" => 4,
-                // Move to end has no button, and Pause and Resume ask nothing.
-                _ => return None,
-            };
-            row.actions[at].confirm.borrow().clone()
+        let confirm = self.last.borrow().as_ref().and_then(|snapshot| {
+            let job = snapshot.jobs.iter().find(|job| job.id == id)?;
+            let enabled = action_of(job, command)?.enabled;
+            enabled.then(|| confirmation(job, command))
         });
+        let Some(confirm) = confirm else {
+            return;
+        };
         self.act(from, command, id, confirm, command == "cancel");
     }
 
@@ -4473,22 +4589,8 @@ impl Shell {
             .jobs
             .iter()
             .find(|job| job.id == id)
-            .and_then(|job| {
-                let action = match command {
-                    "next" => &job.actions.next,
-                    "start" => &job.actions.start,
-                    _ => &job.actions.cancel,
-                };
-                action.confirm.as_ref().filter(|_| action.enabled)
-            })
-            .map(|c| {
-                (
-                    c.title.clone(),
-                    c.body.clone(),
-                    c.decline.clone(),
-                    c.action.clone(),
-                )
-            });
+            .filter(|job| action_of(job, command).is_some_and(|action| action.enabled))
+            .and_then(|job| confirmation(job, command));
         if self.question.borrow().as_ref().map(|q| &q.words) == now.as_ref() {
             return;
         }
@@ -4594,6 +4696,31 @@ const MINIMUM_WIDTH: i32 = 360;
 const MINIMUM_HEIGHT: i32 = 294;
 
 /// The bar's count, in the Mac's words.
+/// Go's action for one of the job commands.
+fn action_of<'a>(job: &'a Job, command: &str) -> Option<&'a Action> {
+    let actions = &job.actions;
+    Some(match command {
+        "next" => &actions.next,
+        "last" => &actions.last,
+        "start" => &actions.start,
+        "pause-job" => &actions.pause,
+        "resume-job" => &actions.resume,
+        "cancel" => &actions.cancel,
+        _ => return None,
+    })
+}
+
+/// Go's confirmation for `command` on `job`, naming the job as the Mac's question does; none when Go asks nothing.
+fn confirmation(job: &Job, command: &str) -> Option<Confirmation> {
+    let c = action_of(job, command)?.confirm.as_ref()?;
+    Some((
+        c.title.clone(),
+        words::question_body(job, &c.body),
+        c.decline.clone(),
+        c.action.clone(),
+    ))
+}
+
 fn selected_text(count: usize) -> String {
     format!("{count} selected")
 }

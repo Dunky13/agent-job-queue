@@ -405,6 +405,7 @@ impl JobRow {
                     .ellipsize(gtk::pango::EllipsizeMode::End)
                     .build();
                 tone_label(&label, segment.tone.unwrap_or(Tone::Neutral));
+                label.set_tooltip_text(segment.help.as_deref());
                 self.detail.append(&label);
             }
             *self.shown_detail.borrow_mut() = line;
