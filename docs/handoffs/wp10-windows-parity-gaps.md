@@ -16,7 +16,7 @@ A code inventory of the Mac app against the Windows app found these. The report-
 ## Proof
 
 - Core tests: `ParityTests.cs`, plus the overrun tip in `RowWordsTests.cs`.
-- Panel proof: 77 checks. Learning proof: at least 129. Queue detail proof: the open question as a waiting job starts, ends, is replaced and leaves; Resuming; hover by drawn colours; the short page.
+- Panel proof: 77 checks. Learning proof: at least 129. Queue detail proof: the open question as a waiting job starts (the button seen off, then on), ends, is replaced and leaves, and through a failed read; Resuming; hover by drawn colours; the short page.
 - Launch check: title and badge in every case, `window-place-restored`, `-off-screen` and `-maximized`, `queue-small` (360 by 480), and the kept place after the panel proof.
 
 ## Not ported
@@ -28,6 +28,7 @@ A code inventory of the Mac app against the Windows app found these. The report-
 
 ## Limits
 
+- Known, and the same on the Mac: a job that starts after the last good read and before the next one (about 2 s while the window or panel shows) can still be cancelled under the waiting wording.
 - When a job ends while its row or button holds the keyboard of the main window behind another window, the page moves the keyboard and that brings the window forward (this also closes the quick panel). It predates this change; `ShowFinished` no longer leaves the keyboard where it can happen.
 - Signing out of Windows with the window open does not save its place.
 - Hover, High Contrast, Ctrl+click and right click with a real mouse, the ring, mixed-scale monitors and Narrator need a look on a PC.

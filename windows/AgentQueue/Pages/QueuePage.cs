@@ -1759,15 +1759,16 @@ internal sealed partial class QueuePage : UserControl
         bool OnSafeButton() => FocusManager.GetFocusedElement(XamlRoot) is Button { Content: var content } && Equals(content, dialog.CloseButtonText);
         bool Primary() => Ui.FindPart(dialog, "PrimaryButton") is Button button && button.Focus(FocusState.Keyboard);
         var waitingWords = On() && ConfirmDialog.Says(dialog).Status.EndsWith("Waiting", StringComparison.Ordinal);
-        var enabledChanges = 0;
+        var states = new List<bool>();
         var primary = (Button)Ui.FindPart(dialog, "PrimaryButton")!;
-        primary.IsEnabledChanged += (_, _) => enabledChanges++;
+        // What the button's own handler sees at each change, as WinUI's does when it drops a press: off, then on.
+        primary.IsEnabledChanged += (_, _) => states.Add(primary.IsEnabled);
         var held = Primary();
         var said = Announce.Log.Count;
         await SendAsync(started, "the job starts under its question");
         var says = ConfirmDialog.Says(dialog);
         // Other words: shown, said, the keyboard on the safe button, and the action button off and on so that a press under way is dropped.
-        var reworded = On() && says.Body == Running && says.Status == $"Job #{id} · Running" && held && OnSafeButton() && enabledChanges >= 2
+        var reworded = On() && says.Body == Running && says.Status == $"Job #{id} · Running" && held && OnSafeButton() && states is [false, true]
             && Announce.Log.Skip(said).Count(m => m.Contains(Running, StringComparison.Ordinal)) == 1;
         held = Primary();
         said = Announce.Log.Count;
@@ -1784,13 +1785,29 @@ internal sealed partial class QueuePage : UserControl
             && Announce.Log.Skip(said).Count(m => m == "This job has ended.") == 1;
         await SendAsync(before, "the job waits again under its question");
         var back = On();
+
+        // A read fails under the question: the state is unknown, so the button is off and says why, once. The next good read gives it back in the words of then.
+        var fixture = (FixtureBackend)monitor.Backend;
+        held = Primary();
+        said = Announce.Log.Count;
+        fixture.FailNextStatus = true;
+        await Bounded(monitor.RefreshAsync(), "a read that fails under the question");
+        var failure = monitor.Error ?? "";
+        fixture.FailNextStatus = true;
+        await Bounded(monitor.RefreshAsync(), "the next read that fails");
+        var unknown = failure.Length > 0 && !dialog.IsPrimaryButtonEnabled && ConfirmDialog.Says(dialog).Why == failure && held && OnSafeButton()
+            && Announce.Log.Skip(said).Count(m => m == failure) == 1;
+        // The job started meanwhile.
+        await SendAsync(started, "the queue answers again under the question");
+        var recovered = On() && ConfirmDialog.Says(dialog).Body == Running;
+        await SendAsync(before, "the job waits again after the outage");
         await SendAsync(Edit(before, jobs => Of(jobs, id)["submittedAt"] = "2030-01-01T00:00:00Z"), "another job takes its number");
         var replaced = !dialog.IsPrimaryButtonEnabled && ConfirmDialog.Says(dialog).Why == OpenQuestion.JobLeft;
         await SendAsync(Edit(before, jobs => jobs.Remove(Of(jobs, id))), "the job leaves under its question");
         var left = !dialog.IsPrimaryButtonEnabled && ConfirmDialog.Says(dialog).Why == OpenQuestion.JobLeft;
         dialog.Hide();
         await Bounded(change, "the confirmation to finish");
-        return (waitingWords && reworded && ended && back && replaced && left, $"waiting {waitingWords}, started {reworded}, finished {ended}, back {back}, replaced {replaced}, left {left}");
+        return (waitingWords && reworded && ended && back && unknown && recovered && replaced && left, $"waiting {waitingWords}, started {reworded} (button {string.Join(',', states.Take(2))}), finished {ended}, back {back}, unknown {unknown}, recovered {recovered}, replaced {replaced}, left {left}");
     }
 
     // The row under the pointer is drawn differently from the row at rest in each theme, by the colours themselves; in a contrast theme by the resources, which
