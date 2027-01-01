@@ -24,7 +24,7 @@ def drain():
             chunks.append(block)
 
 
-reader = threading.Thread(target=drain)
+reader = threading.Thread(target=drain, daemon=True)
 reader.start()
 fds = Gio.UnixFDList()
 index = fds.append(write_end)
@@ -33,7 +33,9 @@ reply, _ = bus.call_with_unix_fd_list_sync(
     GLib.Variant("(a{sv}h)", ({"native-resolution": GLib.Variant("b", True)}, index)), GLib.VariantType("(a{sv})"),
     Gio.DBusCallFlags.NONE, 20000, fds, None)
 os.close(write_end)
-reader.join()
+reader.join(30)
+if reader.is_alive():
+    sys.exit('KWin did not finish writing the picture')
 meta = {key: value for key, value in reply.unpack()[0].items()}
 width, height, stride = int(meta["width"]), int(meta["height"]), int(meta["stride"])
 data = bytearray(b"".join(chunks))

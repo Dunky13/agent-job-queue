@@ -13,10 +13,11 @@ trap 'docker exec "$name" pkill -u 1000 >/dev/null 2>&1 || true; docker stop -t 
 docker start "$name" >/dev/null
 docker exec "$name" bash -c 'rm -rf /opt/aq && mkdir -p /opt/aq && cp -a /code/scripts/linux-desktop/. /opt/aq/'
 docker exec "$name" /opt/aq/session.sh stop >/dev/null 2>&1 || true
-docker exec "$name" /opt/aq/session.sh start "${session%-shots}"
+docker exec "$name" /opt/aq/session.sh start "$(case $session in kde-shots) echo kde ;; gnome-matrix) echo gnome ;; *) echo "$session" ;; esac)"
 case $session in
   gnome-appindicator) script=/opt/aq/checks.sh ;;
   gnome) script="/opt/aq/checks-background.sh && /opt/aq/matrix.sh $tag" ;;
+  gnome-matrix) script="MATRIX='${MATRIX:-scale15 scale20}' /opt/aq/matrix.sh $tag" ;;
   kde) script=/opt/aq/checks-kde.sh ;;
   kde-shots) script=/opt/aq/checks-kde-shots.sh ;;
   x11) script=/opt/aq/checks-x11.sh ;;
@@ -24,7 +25,8 @@ case $session in
 esac
 status=0
 timeout "$bound" docker exec "$name" bash -c "$script" || status=$?
-docker exec "$name" /opt/aq/session.sh shot "/shots/$tag-end.png" >/dev/null 2>&1 || true
+# The last picture, except on KDE, where asking KWin for one is the kde-shots run's business.
+[[ $session == kde* ]] || timeout 60 docker exec "$name" /opt/aq/session.sh shot "/shots/$tag-end.png" >/dev/null 2>&1 || true
 # The compositor's and the shell's own words, next to the pictures.
 docker exec "$name" bash -c 'for log in gnome-shell kwin plasmashell kded xvfb openbox app; do [[ -s /tmp/$log.log ]] && cp "/tmp/$log.log" "/shots/$0-$log.log"; done; true' "$tag"
 echo "session $session on $distro ended with status $status; evidence in $CACHE/shots"

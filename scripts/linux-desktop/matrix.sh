@@ -17,9 +17,11 @@ trap reset EXIT
 reset
 # Nothing of an earlier check is left open over the windows (a notification list, the overview).
 $session keys Escape Escape
-run light
-gs org.gnome.desktop.interface color-scheme prefer-dark; run dark; reset
-gs org.gnome.desktop.a11y.interface high-contrast true; run contrast; reset
-gs org.gnome.desktop.interface text-scaling-factor 1.5; run scale15; reset
-gs org.gnome.desktop.interface text-scaling-factor 2.0; run scale20; reset
+# MATRIX picks the runs (default all): "scale15 scale20" repeats only those.
+wanted() { [[ " ${MATRIX:-light dark contrast scale15 scale20} " == *" $1 "* ]]; }
+wanted light && run light
+wanted dark && { gs org.gnome.desktop.interface color-scheme prefer-dark; run dark; reset; }
+wanted contrast && { gs org.gnome.desktop.a11y.interface high-contrast true; run contrast; reset; }
+wanted scale15 && { gs org.gnome.desktop.interface text-scaling-factor 1.5; run scale15; reset; }
+wanted scale20 && { gs org.gnome.desktop.interface text-scaling-factor 2.0; run scale20; reset; }
 pgrep -x gnome-shell >/dev/null || { echo "GNOME Shell died during the matrix" >&2; exit 1; }

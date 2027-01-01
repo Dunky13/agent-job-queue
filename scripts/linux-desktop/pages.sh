@@ -51,5 +51,6 @@ done
 for size in $wide 500; do
   files=()
   for entry in "${scenarios[@]}"; do files+=("/shots/$tag-${entry%%|*}-$size.png"); done
-  $session as python3 /opt/aq/sheet.py "/shots/$tag-sheet-$size.png" 4 480 "${files[@]}"
+  # The sheet is for reading; a picture that will not load (Fedora's loader, where it cannot sandbox itself) must not stop the rest.
+  $session as python3 /opt/aq/sheet.py "/shots/$tag-sheet-$size.png" 4 480 "${files[@]}" || echo "(no contact sheet for $tag at $size)" >&2
 done
