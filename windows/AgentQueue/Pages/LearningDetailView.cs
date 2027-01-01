@@ -223,7 +223,7 @@ internal sealed class LearningDetailView : UserControl
     internal bool PressEscape()
     {
         // A question over the window takes Escape for itself: it must not also close the group behind it.
-        if (session.Selected is null || Visibility != Visibility.Visible || DialogGate.IsOpen) return false;
+        if (session.Selected is null || Visibility != Visibility.Visible || DialogGate.IsOpen(XamlRoot)) return false;
         close();
         Commands.Record(AppCommands.Done);
         return true;

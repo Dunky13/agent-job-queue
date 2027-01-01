@@ -30,6 +30,20 @@ internal static class Fault
         Environment.Exit(1);
     }
 
+    /// <summary>Writes an exception the app has an answer to (a flyout that could not be built) to the crash log and carries on.</summary>
+    public static void Log(Exception error)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
+            File.AppendAllText(LogPath, $"{DateTimeOffset.Now:O} (handled) {error}{Environment.NewLine}");
+        }
+        catch (Exception logError) when (logError is IOException or UnauthorizedAccessException)
+        {
+            // A log that cannot be written changes nothing for the person: the panel's click went to the window.
+        }
+    }
+
     /// <summary>Runs an event handler's async work; anything it does not handle itself ends the app visibly.</summary>
     public static async void Run(Func<Task> work)
     {

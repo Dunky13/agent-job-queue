@@ -14,7 +14,7 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
     string? PhoneFixture, string? NotificationsFixture, bool ProvePhone, bool ProvePermissions,
     string? AssistFixture, string? AssistAnswer, bool AssistOpen, bool AssistSend, bool ProveAssist,
     string? LearningCatalog, string? LearningDetail, string? SelectGroup, bool ProveLearning,
-    string? SetupFixture, bool ProveSetup, bool SkipSetupCheck)
+    string? SetupFixture, bool ProveSetup, bool SkipSetupCheck, bool OpenPanel, bool ProvePanel)
 {
     /// <summary>What this launch asks of the app, which a second launch would send to a running one.</summary>
     public AgentQueue.Core.Shell.LaunchRequest Request => new(Page, Setup, OpenWindow, Background);
@@ -27,7 +27,7 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
 #if !TEST_HOOKS
         if (!AgentQueue.Core.Shell.LaunchRequest.TryParse(args, out _, out var refused)) throw new ArgumentException(refused);
 #endif
-        bool revisit = false, background = false, setup = false, openWindow = false, proveScheduling = false, proveGeneral = false, proveSetup = false, skipSetupCheck = false, proveAgents = false, agentsJournal = false, agentsHold = false, debugPlaceholder = false, provePhone = false, provePermissions = false, assistOpen = false, assistSend = false, proveAssist = false, proveSystem = false, awaitStartup = false, quitWhenJobRuns = false, openTrayMenu = false;
+        bool revisit = false, background = false, setup = false, openWindow = false, proveScheduling = false, proveGeneral = false, proveSetup = false, skipSetupCheck = false, openPanel = false, provePanel = false, proveAgents = false, agentsJournal = false, agentsHold = false, debugPlaceholder = false, provePhone = false, provePermissions = false, assistOpen = false, assistSend = false, proveAssist = false, proveSystem = false, awaitStartup = false, quitWhenJobRuns = false, openTrayMenu = false;
         int? quitGrace = null, openJob = null, windowWidth = null;
         DateTimeOffset? fixedNow = null;
         string? setupFixture = null, assistFixture = null, assistAnswer = null, phoneFixture = null, notificationsFixture = null, commandLog = null, fixture = null, agentsFixture = null, agentsUnavailable = null, agentsRefuse = null, settingsFixture = null, loginFixture = null, adviceFixture = null, startupFixture = null, page = null, theme = null, confirm = null, report = null, culture = null;
@@ -82,6 +82,8 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
                 case "--quit-when-job-runs": quitWhenJobRuns = true; break;
                 case "--quit-grace-ms": quitGrace = int.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--open-tray-menu": openTrayMenu = true; break;
+                case "--open-panel": openPanel = true; break;
+                case "--prove-panel": provePanel = true; break;
                 case "--culture": culture = Value(); break;
                 case "--window-width": windowWidth = int.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--open-job": openJob = int.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
@@ -123,11 +125,12 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
         if ((learningCatalog is null) != (learningDetail is null) || (learningCatalog is not null && (page != "learning" || fixture is null))) throw new ArgumentException("--learning-catalog and --learning-detail go together and need --page Learning and --status-fixture.");
         if (selectGroup is not null && learningCatalog is null) throw new ArgumentException("--select-group needs --learning-catalog.");
         if (proveLearning && (learningCatalog is null || report is null)) throw new ArgumentException("--prove-learning needs --learning-catalog, --learning-detail and --smoke-report.");
+        if ((openPanel || provePanel) && report is null) throw new ArgumentException("--open-panel and --prove-panel need --smoke-report.");
         if (loginFixture is not (null or "enabled" or "notRegistered" or "turnedOff" or "different" or "notInstalled" or "unreadable")) throw new ArgumentException("--login-fixture is enabled, notRegistered, turnedOff, different, notInstalled or unreadable.");
         if (startupFixture is not (null or "starting" or "failed")) throw new ArgumentException("--startup-fixture is starting or failed.");
         if (theme is not (null or "light" or "dark")) throw new ArgumentException("--theme is light or dark.");
         if (confirm is not (null or "next" or "last" or "start" or "cancel")) throw new ArgumentException("--confirm is next, last, start or cancel.");
         return new StartupOptions(fixture, page, theme, confirm, report, revisit, fixedNow, awaitStartup, startupFixture, quitWhenJobRuns, quitGrace, openTrayMenu, openJob, culture is null ? null : System.Globalization.CultureInfo.GetCultureInfo(culture).Name, windowWidth, adviceFixture, proveSystem, background, settingsFixture, loginFixture, proveScheduling, proveGeneral, setup, openWindow, commandLog, agentsFixture, proveAgents, agentsUnavailable, agentsJournal, agentsHold, agentsRefuse, debugPlaceholder, phoneFixture, notificationsFixture, provePhone, provePermissions, assistFixture, assistAnswer, assistOpen, assistSend, proveAssist,
-            learningCatalog, learningDetail, selectGroup, proveLearning, setupFixture, proveSetup, skipSetupCheck);
+            learningCatalog, learningDetail, selectGroup, proveLearning, setupFixture, proveSetup, skipSetupCheck, openPanel, provePanel);
     }
 }
