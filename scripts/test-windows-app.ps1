@@ -320,7 +320,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     Write-Host "$Name report: $(Get-Content -Raw $report)"
     function Assert-That([bool]$Condition, [string]$Message) { if (-not $Condition) { throw "${Name}: $Message`n$(Get-Content -Raw $report)" } }
     # The title names the page the window is on (the taskbar and Alt+Tab show it): the page asked for, or any page where a proof moves about.
-    $titled = if ($Arguments -contains '--page') { $Arguments[[array]::IndexOf($Arguments, '--page') + 1] } else { 'Queue' }
+    # A title with spaces is passed with its own quotes (Start-Process joins the arguments as they are), which the window does not have.
+    $titled = if ($Arguments -contains '--page') { $Arguments[[array]::IndexOf($Arguments, '--page') + 1].Trim('"') } else { 'Queue' }
     if ($Prove) { Assert-That ($result.window -match '^(Queue|Learning|System|General|Scheduling|Agents|Phone access|About and updates|Permissions) - Agent Queue$') "window title is '$($result.window)'." }
     else { Assert-That ($result.window -eq "$titled - Agent Queue") "window title is '$($result.window)', expected '$titled - Agent Queue'." }
     Assert-That ($result.pages -eq 9) "$($result.pages) pages, expected 9."
@@ -1703,7 +1704,7 @@ try {
   if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
 }
 # Report a Problem on About and updates opens the form with this build's version.
-Invoke-Case 'report-problem' @('--page', 'About and updates', '--press-report-problem') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0 -CapturedBy 'updates-light'
+Invoke-Case 'report-problem' @('--page', '"About and updates"', '--press-report-problem') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0 -CapturedBy 'updates-light'
 $opened = @((Get-Report 'report-problem').desktopRequests | Where-Object { $_.Kind -eq 'issue' })
 $named = [Uri]::EscapeDataString($version + ' (build')
 if ($opened.Count -ne 1 -or $opened[0].Value -notlike ('*app_version=' + $named + '*')) { throw "report-problem: the button opened $($opened | ConvertTo-Json -Compress), expected the form with version $version." }
@@ -1711,7 +1712,7 @@ if ($opened.Count -ne 1 -or $opened[0].Value -notlike ('*app_version=' + $named 
 foreach ($theme in 'light', 'dark') {
   Remove-Item -ErrorAction SilentlyContinue "$crashLog.seen"
   Invoke-Case "crash-prompt-$theme" @('--theme', $theme, '--crash-log', $crashLog) $true
-  Invoke-Case "updates-$theme" @('--theme', $theme, '--page', 'About and updates') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "updates-$theme" @('--theme', $theme, '--page', '"About and updates"') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
 }
 
 # The kept place is put back where a monitor is, one no monitor has is not, and a maximized window comes back maximized over its place.
