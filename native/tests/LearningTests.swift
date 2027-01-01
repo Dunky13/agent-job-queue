@@ -365,17 +365,21 @@ private func checkLearningNumbers(_ check: (Bool, String) throws -> Void) throws
     let arabic = LearningDecimalSign(Locale(identifier: "ar_EG"))
     try check(arabic.shown == "." && arabic.also == "٫" && LearningNumbers.parse("1٫5", sign: arabic) == .value(1.5) && LearningNumbers.parse("1٫024", sign: arabic) == .ambiguous,
         "A region's own other sign is read as a decimal point, and shown as a point")
-    for (value, sign, shown) in [(1.125, english, "1.1250"), (1.125, dutch, "1,1250"), (2.0, english, "2"), (3.5, dutch, "3,5"), (0.125, english, "0.125"), (0.125, dutch, "0,125"),
+    let shownCases: [(Double, LearningDecimalSign, String)] = [(1.125, english, "1.1250"), (1.125, dutch, "1,1250"), (2.0, english, "2"), (3.5, dutch, "3,5"), (0.125, english, "0.125"), (0.125, dutch, "0,125"),
                                  (1024.0, english, "1024"), (12.288, english, "12.2880"), (1234.567, english, "1234.567"), (1e-12, english, "0.000000000001"),
-                                 (1e-13, english, "0.0000000000001"), (1e-20, english, "0.00000000000000000001"), (1.0000000000004, english, "1")] {
+                                 (1e-13, english, "0.0000000000001"), (1e-20, english, "0.00000000000000000001"), (1.0000000000004, english, "1")]
+    for (value, sign, shown) in shownCases {
         try check(LearningNumbers.text(value, sign: sign) == shown, "\(value) is shown \(LearningNumbers.text(value, sign: sign)) with \(sign.shown), want \(shown)")
     }
     // Nothing shown is a text the parser refuses, in either sign.
-    let sweep = (1...3000).map { Double($0) / 8 } + (1...400).map(Double.init) + [0.1, 0.2, 0.3, 1.0 / 3, 2.0 / 3, 1e-9, 7.77777, 1099.511627776]
+    let eighths: [Double] = (1...3000).map { Double($0) / 8 }
+    let wholes: [Double] = (1...400).map { Double($0) }
+    let sweep: [Double] = eighths + wholes + [0.1, 0.2, 0.3, 1.0 / 3, 2.0 / 3, 1e-9, 7.77777, 1099.511627776]
     for value in sweep {
         for sign in [english, dutch] {
             let shown = LearningNumbers.text(value, sign: sign)
-            guard case .value(let read) = LearningNumbers.parse(shown, sign: sign), abs(read - value) <= max(1e-12, value * 1e-12) else {
+            let tolerance: Double = max(1e-12, value * 1e-12)
+            guard case .value(let read) = LearningNumbers.parse(shown, sign: sign), abs(read - value) <= tolerance else {
                 throw ClientError.message("\(value) is shown \(shown), which is read as \(LearningNumbers.parse(shown, sign: sign))")
             }
         }
