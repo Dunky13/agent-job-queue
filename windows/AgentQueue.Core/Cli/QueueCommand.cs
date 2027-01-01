@@ -107,6 +107,9 @@ public sealed record QueueCommand
     /// </summary>
     public static QueueCommand JobAction(string action, int id) => new() { Arguments = [action, id.ToString(System.Globalization.CultureInfo.InvariantCulture), "--json"] };
 
+    /// <summary>Moves several waiting jobs to the front (<c>next</c>) or end (<c>last</c>) of their lanes in one change: all of them, or none when one no longer waits.</summary>
+    public static QueueCommand Move(bool toFront, IReadOnlyList<int> ids) => new() { Arguments = [toFront ? "next" : "last", .. ids.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)), "--json"] };
+
     public static QueueCommand Drain(int minutes) => new() { Arguments = ["drain", "--for", $"{minutes.ToString(System.Globalization.CultureInfo.InvariantCulture)}m", "--json"] };
 
     public static QueueCommand Limit(int limit) => new() { Arguments = ["limit", limit.ToString(System.Globalization.CultureInfo.InvariantCulture), "--json"] };

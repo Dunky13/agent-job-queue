@@ -333,7 +333,29 @@ internal sealed class FixtureBackend(string path, string? advicePath = null, str
             return StrictJson.Parse<ActionResult>(File.ReadAllText(answer), "headroom answer").Message;
         }
         if (command.Arguments is ["next", var id, "--json"] && int.TryParse(id, out var jobId)) return MoveToFront(jobId);
+        if (command.Arguments.Count > 3 && command.Arguments[0] is "next" or "last") return MoveSeveral(command.Arguments[0] == "next", [.. command.Arguments.Skip(1).SkipLast(1).Select(a => int.Parse(a, System.Globalization.CultureInfo.InvariantCulture))]);
         return "Showing a recorded queue. Nothing was changed.";
+    }
+
+    // Several jobs move as one block that keeps its order, or none does, and the sentence is Go's (policy.MovedAllFirst, MovedAllLast).
+    private string MoveSeveral(bool toFront, int[] ids)
+    {
+        var jobs = state!["jobs"]!.AsArray();
+        var waiting = jobs.Where(j => (string?)j!["list"] == "waiting").ToList();
+        var block = waiting.Where(j => ids.Contains((int)j!["id"]!)).ToList();
+        if (block.Count != ids.Length) throw new ClientException("A job in the selection no longer waits.");
+        var at = jobs.IndexOf(waiting[0]);
+        foreach (var node in block) jobs.Remove(node);
+        if (!toFront) at += waiting.Count - block.Count;
+        foreach (var node in block) jobs.Insert(at++, node);
+        var order = jobs.Where(j => (string?)j!["list"] == "waiting").ToList();
+        for (var i = 0; i < order.Count; i++)
+        {
+            order[i]!["queuePosition"] = i + 1;
+            order[i]!["actions"]!["next"]!["visible"] = i > 0;
+            order[i]!["actions"]!["last"]!["visible"] = i < order.Count - 1;
+        }
+        return $"{ids.Length} jobs moved to the {(toFront ? "front" : "end")} of their lanes.";
     }
 
     // The recorded jobs are in start order within their list; the first waiting job has no Run next, the others do.

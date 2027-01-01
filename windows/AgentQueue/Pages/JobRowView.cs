@@ -15,7 +15,7 @@ namespace AgentQueue.Pages;
 /// menu change, the elements do not. That keeps the keyboard focus and Narrator's place in the list. The words, the
 /// tone and each action's visibility, enablement, reason and confirmation are Go's.
 /// </summary>
-internal sealed record RowCommands(Func<Job, string, ActionState, bool, Task> Request, Action<Job, bool> Show, Action<Job> OpenLog, Action<Job> OpenLearning);
+internal sealed record RowCommands(Func<Job, string, ActionState, bool, Task> Request, Action<Job, bool> Show, Action<Job> OpenLog, Action<Job> OpenLearning, Func<Job, Windows.System.VirtualKeyModifiers, bool> Pick, Action<Job> Anchor);
 
 internal sealed class JobRowView : UserControl, IDetailRow
 {
@@ -32,6 +32,9 @@ internal sealed class JobRowView : UserControl, IDetailRow
     private const double LabelledActionsWidth = 560;
     private readonly MenuFlyoutItem menuShow = new() { Text = RowWords.ShowDetails }, menuLearning = new() { Text = RowWords.OpenLearning }, menuLog = new() { Text = RowWords.OpenLog };
     private readonly MenuFlyoutItem menuNext = new() { Text = RowWords.RunNext }, menuLast = new() { Text = RowWords.MoveToEnd }, menuStart = new() { Text = RowWords.StartNowMenu }, menuPause = new() { Text = RowWords.PauseMenu }, menuResume = new() { Text = RowWords.ResumeMenu }, menuCancel = new() { Text = RowWords.CancelMenu };
+    // The checkbox of a waiting job that can be moved with others; its words are the Mac's.
+    private readonly CheckBox picker = new() { MinWidth = 0, Padding = new Thickness(0), Margin = new Thickness(0, 0, Ui.Space(2), 0), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+    private bool picked;
     private string detailKey = "", tagsKey = "", reasonsKey = "", glyphKey = "";
     private TextBlock? elapsedBlock;
     private Tone elapsedTone;
@@ -88,10 +91,22 @@ internal sealed class JobRowView : UserControl, IDetailRow
         Grid.SetColumn(buttons, 2);
         grid.Children.Add(buttons);
 
+        ToolTipService.SetToolTip(picker, SelectionWords.CheckboxHelp);
+        AutomationProperties.SetHelpText(picker, SelectionWords.CheckboxHelp);
+        // Checked and Unchecked, not Click: UI Automation's Toggle raises only these.
+        picker.Checked += (_, _) => OnPicker();
+        picker.Unchecked += (_, _) => OnPicker();
+        var host = new Grid();
+        host.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        host.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        host.Children.Add(picker);
+        Grid.SetColumn(grid, 1);
+        host.Children.Add(grid);
+
         // Border is sealed in WinUI, so the card is hosted in the control.
         Content = card = new Border
         {
-            Child = grid,
+            Child = host,
             Padding = new Thickness(Ui.Space(3)),
             CornerRadius = Ui.Radius("M"),
             Style = Ui.Style("AqRowCardStyle"),
@@ -100,8 +115,8 @@ internal sealed class JobRowView : UserControl, IDetailRow
         IsTabStop = true;
         UseSystemFocusVisuals = true;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        Tapped += (_, args) => OnTapped(args.OriginalSource as DependencyObject);
-        KeyDown += (_, args) => args.Handled = OnKey(args.Key, args.OriginalSource);
+        Tapped += (_, args) => OnTapped(args.OriginalSource as DependencyObject, Modifiers());
+        KeyDown += (_, args) => args.Handled = OnKey(args.Key, args.OriginalSource, Modifiers());
         SizeChanged += (_, args) =>
         {
             var narrow = args.NewSize.Width < LabelledActionsWidth;
@@ -158,13 +173,13 @@ internal sealed class JobRowView : UserControl, IDetailRow
 
     /// <summary>Which part of the row holds the keyboard ("row", or the button's name), so it can be put back on the same one.</summary>
     internal string FocusedPart(object? focused) =>
-        ReferenceEquals(focused, next) ? "next" : ReferenceEquals(focused, start) ? "start" : ReferenceEquals(focused, pause) ? "pause" : ReferenceEquals(focused, resume) ? "resume" : ReferenceEquals(focused, cancel) ? "cancel" : ReferenceEquals(focused, openLogButton) ? "log" : "row";
+        ReferenceEquals(focused, next) ? "next" : ReferenceEquals(focused, start) ? "start" : ReferenceEquals(focused, pause) ? "pause" : ReferenceEquals(focused, resume) ? "resume" : ReferenceEquals(focused, cancel) ? "cancel" : ReferenceEquals(focused, openLogButton) ? "log" : ReferenceEquals(focused, picker) ? "select" : "row";
 
     /// <summary>Gives the keyboard to the same part of this row: that button when it is there, else the row itself.</summary>
     internal bool FocusPart(string part)
     {
         UpdateLayout();
-        var target = part switch { "next" => next, "start" => start, "pause" => pause, "resume" => resume, "cancel" => cancel, "log" => openLogButton, _ => null };
+        Control? target = part switch { "select" => picker, "next" => next, "start" => start, "pause" => pause, "resume" => resume, "cancel" => cancel, "log" => openLogButton, _ => null };
         return target is { Visibility: Visibility.Visible, IsEnabled: true } && target.Focus(FocusState.Programmatic) || Focus(FocusState.Programmatic);
     }
 
@@ -213,19 +228,66 @@ internal sealed class JobRowView : UserControl, IDetailRow
     /// <summary>Shows the job's detail: a click on the row, Enter or Space on it, its menu's Show details, or UI Automation's Invoke.</summary>
     public void Activate(bool moveFocus = true) => commands.Show(Job, moveFocus);
 
-    /// <summary>A click lands here: anywhere on the row but its buttons shows the detail.</summary>
-    internal void OnTapped(DependencyObject? source)
+    /// <summary>
+    /// A click lands here: anywhere on the row but its buttons and checkbox shows the detail. With Ctrl or Shift held, on a row that can be picked, it picks
+    /// instead, as in a Windows list.
+    /// </summary>
+    internal void OnTapped(DependencyObject? source, Windows.System.VirtualKeyModifiers keys = default)
     {
-        if (!InsideButton(source)) Activate();
+        if (InsideButton(source)) return;
+        if (keys != default && commands.Pick(Job, keys)) return;
+        commands.Anchor(Job);
+        Activate();
     }
 
-    /// <summary>Enter and Space on the row itself show the detail; on one of its buttons they are the button's. True when handled.</summary>
-    internal bool OnKey(Windows.System.VirtualKey key, object? source)
+    /// <summary>
+    /// Enter on the row itself shows the detail. Space picks a row that can be picked (with Shift, from the last pick), and shows the detail of any other.
+    /// On one of the row's buttons both are the button's. True when handled.
+    /// </summary>
+    internal bool OnKey(Windows.System.VirtualKey key, object? source, Windows.System.VirtualKeyModifiers keys = default)
     {
         if (key is not (Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Space) || !ReferenceEquals(source, this)) return false;
-        Activate();
+        if (key == Windows.System.VirtualKey.Enter || !commands.Pick(Job, keys)) Activate();
         return true;
     }
+
+    private static Windows.System.VirtualKeyModifiers Modifiers()
+    {
+        var keys = Windows.System.VirtualKeyModifiers.None;
+        if (Down(Windows.System.VirtualKey.Shift)) keys |= Windows.System.VirtualKeyModifiers.Shift;
+        if (Down(Windows.System.VirtualKey.Control)) keys |= Windows.System.VirtualKeyModifiers.Control;
+        return keys;
+
+        static bool Down(Windows.System.VirtualKey key) => Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+    }
+
+    // A click or Space on the checkbox, or UI Automation's Toggle. Ctrl keeps the other picks, as a checkbox does; Shift extends from the last pick.
+    private void OnPicker()
+    {
+        var wanted = picker.IsChecked == true;
+        if (wanted == picked) return; // the page set it
+        var shift = wanted ? Modifiers() & Windows.System.VirtualKeyModifiers.Shift : default;
+        _ = commands.Pick(Job, shift | Windows.System.VirtualKeyModifiers.Control);
+    }
+
+    internal CheckBox Picker => picker;
+
+    internal bool IsPicked => picked;
+
+    /// <summary>Shows or hides the checkbox and whether it is checked; the page's selection model decides both.</summary>
+    internal void SetPicked(bool canPick, bool isPicked)
+    {
+        // A checkbox that holds the keyboard and goes hands it to the row first, as the buttons do.
+        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
+        _ = FocusHandoff.Hand(focused, picker, canPick, () => this);
+        picker.Visibility = canPick ? Visibility.Visible : Visibility.Collapsed;
+        picked = isPicked;
+        picker.IsChecked = isPicked;
+        AutomationProperties.SetName(picker, SelectionWords.Checkbox(Job.Id));
+        Describe();
+    }
+
+    private void Describe() => AutomationProperties.SetFullDescription(this, string.Join(", ", new[] { picked ? SelectionWords.Picked : "", IsSelected ? "Showing details" : "" }.Where(s => s.Length > 0)));
 
     /// <summary>The visible labels of the row's context menu, in order, and a way to press one as UI Automation does (the menu itself is native and modal).</summary>
     internal IReadOnlyList<MenuFlyoutItem> MenuItems => ((MenuFlyout)ContextFlyout).Items.OfType<MenuFlyoutItem>().Where(i => i.Visibility == Visibility.Visible).ToList();
@@ -330,7 +392,7 @@ internal sealed class JobRowView : UserControl, IDetailRow
         var changed = IsSelected != selected;
         IsSelected = selected;
         ApplyBrushes();
-        AutomationProperties.SetFullDescription(this, selected ? "Showing details" : "");
+        Describe();
         if (changed) FrameworkElementAutomationPeer.FromElement(this)?.RaisePropertyChangedEvent(SelectionItemPatternIdentifiers.IsSelectedProperty, !selected, selected);
     }
 

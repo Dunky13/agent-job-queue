@@ -15,8 +15,8 @@ public partial class App
 {
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, revisited, elapsedStarted;
-    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof, phoneProof, permissionsProof, setupProof, assistProof, learningProof;
-    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted, phoneStarted, permissionsStarted, setupStarted, assistStarted, learningStarted;
+    private object? inPlace, reorder, elapsedTick, change, bulk, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof, phoneProof, permissionsProof, setupProof, assistProof, learningProof;
+    private bool changeStarted, bulkStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted, phoneStarted, permissionsStarted, setupStarted, assistStarted, learningStarted;
 
     private void ShowRecordedStartup(string state)
     {
@@ -140,6 +140,7 @@ public partial class App
                 ["inPlaceUpdate"] = inPlace,
                 ["reorder"] = reorder,
                 ["elapsedTick"] = elapsedTick,
+                ["bulk"] = bulk,
                 ["change"] = change,
                 ["detail"] = detail,
                 ["pane"] = pane,
@@ -174,6 +175,7 @@ public partial class App
                 ["startupMessage"] = supervisor?.Message,
                 ["startupDiagnostic"] = supervisor?.Diagnostic,
                 ["startupBar"] = window.StartupText,
+                ["selectionBar"] = window.SelectionText,
                 ["superviseProcessId"] = supervisor?.SuperviseProcessId,
                 ["superviseConfined"] = supervisor?.SuperviseConfined,
                 ["statusLines"] = supervisor?.Lines,
@@ -271,6 +273,25 @@ public partial class App
             return false;
         }
         if (detail is null)
+        if (bulk is null)
+        {
+            if (!bulkStarted && window!.ProveBulkMoveAsync() is { } moving)
+            {
+                bulkStarted = true;
+                Fault.Run(async () =>
+                {
+                    try
+                    {
+                        bulk = new { Failed = await moving };
+                    }
+                    catch (Exception error)
+                    {
+                        bulk = new { Failed = new[] { error.ToString() } };
+                    }
+                });
+            }
+            return false;
+        }
         {
             // The job detail and its desktop requests, through the real controls; asynchronous, so it runs once and is waited for.
             if (!detailStarted && window!.ProveDetailAsync() is { } showing)

@@ -81,14 +81,23 @@ internal sealed partial class QueuePage : UserControl
     private ActionState? limitState, modeState, drainState;
     private int? detailId;
     private readonly SectionView running, waiting, finished;
+    // The waiting jobs picked to move together. The bar sits below the scrolling lists, so the first pick shifts no row under the pointer (the Mac's).
+    private readonly QueueSelection selection = new();
+    private readonly TextBlock selectionCount = Ui.Text("");
+    private readonly Button clearSelection, moveToTop, moveToEnd;
+    private readonly Border selectionBar;
+    // The jobs the bar was last about: where the keyboard goes when the bar leaves with it.
+    private int[] barJobs = [];
+    private bool pickAtStart;
     private readonly Dictionary<(JobList List, int Id), JobRowView> rows = [];
     private ActionState? resumeState, undrainState;
     private Tone shownTone;
     private readonly DispatcherTimer elapsed = new() { Interval = TimeSpan.FromSeconds(1) };
     private bool confirmationShown, changing, showsAllWaiting, listening, toneShown;
 
-    public QueuePage(QueueMonitor monitor, string? confirmationToShow, int? jobToShow, Action<string> openLearning, Action openSystem)
+    public QueuePage(QueueMonitor monitor, string? confirmationToShow, int? jobToShow, Action<string> openLearning, Action openSystem, bool pickWaiting = false)
     {
+        pickAtStart = pickWaiting;
         this.jobToShow = jobToShow;
         this.monitor = monitor;
         this.confirmationToShow = confirmationToShow;
@@ -104,6 +113,14 @@ internal sealed partial class QueuePage : UserControl
         stopDraining.Click += (_, _) => Fault.Run(() => ChangeAsync(QueueCommand.UndrainKeepPaused, undrainState!));
         drainBar.ActionButton = stopDraining;
         waiting.Fold.Click += (_, _) => ToggleFold();
+        selectionCount.VerticalAlignment = VerticalAlignment.Center;
+        clearSelection = Ui.Named(new Button { Content = SelectionWords.Clear }, SelectionWords.Clear);
+        clearSelection.Click += (_, _) => ClearSelection();
+        moveToTop = MoveButton("\uE74A", SelectionWords.MoveToTop, toFront: true);
+        moveToEnd = MoveButton("\uE74B", SelectionWords.MoveToEnd, toFront: false);
+        var barLine = new FlowPanel { Spacing = Ui.Space(2) };
+        foreach (UIElement item in new UIElement[] { selectionCount, clearSelection, moveToTop, moveToEnd }) barLine.Children.Add(item);
+        selectionBar = new Border { Child = barLine, Padding = new Thickness(Ui.Space(5), Ui.Space(2), Ui.Space(5), Ui.Space(2)), Style = Ui.Style("AqRowCardSelectedStyle"), Visibility = Visibility.Collapsed };
 
         running.CopySnippet.Click += (_, _) => RequestDesktop("copy the command", d => d.Copy(running.SnippetText));
         refresh = Ui.Refresh("Refresh the queue");
@@ -156,8 +173,11 @@ internal sealed partial class QueuePage : UserControl
         pane = new Grid();
         pane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         pane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        pane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         pane.Children.Add(new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
-        Grid.SetRow(footer, 1);
+        Grid.SetRow(selectionBar, 1);
+        pane.Children.Add(selectionBar);
+        Grid.SetRow(footer, 2);
         pane.Children.Add(footer);
         inspectorHost = new Border
         {
@@ -269,7 +289,7 @@ internal sealed partial class QueuePage : UserControl
     {
         for (var node = element; node is not null; node = VisualTreeHelper.GetParent(node))
         {
-            if (ReferenceEquals(node, body)) return true;
+            if (ReferenceEquals(node, body) || ReferenceEquals(node, selectionBar)) return true;
         }
         return false;
     }
@@ -378,6 +398,12 @@ internal sealed partial class QueuePage : UserControl
         hostMeters.Show(snapshot.Scheduler, CultureInfo.CurrentCulture);
 
         shown = snapshot;
+        selection.Sync(snapshot.Jobs);
+        if (pickAtStart)
+        {
+            pickAtStart = false;
+            foreach (var job in snapshot.Jobs) selection.Toggle(job.Id);
+        }
         currentIds = [.. snapshot.Jobs.Select(j => j.Id)];
         var runningJobs = snapshot.Jobs.Where(j => j.List == JobList.Running).ToList();
         var waitingJobs = snapshot.Jobs.Where(j => j.List == JobList.Waiting).ToList();
@@ -432,6 +458,7 @@ internal sealed partial class QueuePage : UserControl
             inspector.Show(snapshot.Jobs.FirstOrDefault(j => j.Id == open) ?? inspector.Job, reloadOutput: false);
             foreach (var row in rows.Values) row.SetSelected(row.Job.Id == open);
         }
+        ShowSelection();
         ShowFooter();
         ShowRequestedConfirmation(snapshot);
         ShowRequestedDetail(snapshot);
@@ -510,8 +537,10 @@ internal sealed partial class QueuePage : UserControl
         for (var i = 0; i < jobs.Count; i++)
         {
             var job = jobs[i];
-            if (!rows.TryGetValue((list, job.Id), out var row)) rows[(list, job.Id)] = row = new JobRowView(new RowCommands(RequestChangeAsync, ShowDetails, OpenLog, chosen => openLearning(chosen.Resources?.Learning?.Id ?? "")));
+            if (!rows.TryGetValue((list, job.Id), out var row)) rows[(list, job.Id)] = row = new JobRowView(new RowCommands(RequestChangeAsync, ShowDetails, OpenLog, chosen => openLearning(chosen.Resources?.Learning?.Id ?? ""), Pick, chosen => selection.Anchor(chosen.Id)));
             row.Update(job, enabled);
+            // Only a waiting row shows a checkbox.
+            row.SetPicked(list == JobList.Waiting && selection.CanPick(job.Id), selection.IsPicked(job.Id));
             var at = section.Items.IndexOf(row);
             if (at != i)
             {
@@ -530,6 +559,78 @@ internal sealed partial class QueuePage : UserControl
             }
             row.SetPosition(i + 1, total ?? jobs.Count);
         }
+    }
+
+    private Button MoveButton(string glyph, string label, bool toFront)
+    {
+        var content = Ui.Row(Ui.Space(1));
+        content.Children.Add(new FontIcon { Glyph = glyph, FontSize = 14 });
+        content.Children.Add(new TextBlock { Text = label });
+        var button = Ui.Named(new Button { Content = content }, label);
+        button.Click += (_, _) => Fault.Run(() => MoveSelectionAsync(toFront));
+        return button;
+    }
+
+    // Space or a modified click on a row, or its checkbox. False for a row that cannot be picked, which then does what it always did.
+    private bool Pick(Job job, Windows.System.VirtualKeyModifiers keys)
+    {
+        if (!selection.CanPick(job.Id)) return false;
+        if (keys.HasFlag(Windows.System.VirtualKeyModifiers.Shift)) selection.ExtendTo(job.Id, [.. waiting.Items.Select(r => r.Job.Id)], keys.HasFlag(Windows.System.VirtualKeyModifiers.Control));
+        else selection.Toggle(job.Id);
+        ShowSelection();
+        return true;
+    }
+
+    private void ClearSelection()
+    {
+        selection.Clear();
+        ShowSelection();
+    }
+
+    // The rows' checkboxes and the bar, from the selection model.
+    private void ShowSelection()
+    {
+        foreach (var row in waiting.Items) row.SetPicked(selection.CanPick(row.Job.Id), selection.IsPicked(row.Job.Id));
+        var chosen = selection.Selected;
+        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
+        if (chosen.Count == 0)
+        {
+            if (selectionBar.Visibility == Visibility.Collapsed) return;
+            // The bar never takes the keyboard with it: it goes to a job it was about, else Refresh.
+            if (ReferenceEquals(focused, clearSelection) || ReferenceEquals(focused, moveToTop) || ReferenceEquals(focused, moveToEnd))
+            {
+                var back = barJobs.Select(id => rows.Values.FirstOrDefault(r => r.Job.Id == id)).FirstOrDefault(r => r is not null);
+                if (back is null || !back.Focus(FocusState.Programmatic)) _ = refresh.Focus(FocusState.Programmatic);
+            }
+            selectionBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+        barJobs = [.. chosen.Select(j => j.Id)];
+        selectionCount.Text = SelectionWords.Count(chosen.Count);
+        selectionBar.Visibility = Visibility.Visible;
+        foreach (var (button, toFront, help) in new[] { (moveToTop, true, SelectionWords.TopHelp), (moveToEnd, false, SelectionWords.EndHelp) })
+        {
+            var refusal = selection.Refusal(toFront);
+            var can = monitor.Error is null && refusal is null;
+            _ = FocusHandoff.Hand(focused, button, can, () => clearSelection);
+            button.IsEnabled = can;
+            if (refusal is null)
+            {
+                AutomationProperties.SetHelpText(button, help);
+                ToolTipService.SetToolTip(button, help);
+            }
+            else ReasonFor(button, refusal);
+        }
+    }
+
+    // One command for the whole selection: Go moves all of it or none, words the answer, and a refused move keeps the selection.
+    private async Task MoveSelectionAsync(bool toFront)
+    {
+        int[] ids = [.. selection.Selected.Select(j => j.Id)];
+        if (ids.Length == 0 || selection.Refusal(toFront) is not null || monitor.Error is not null) return;
+        if (!await ChangeAsync(QueueCommand.Move(toFront, ids), null)) return;
+        selection.Remove(ids);
+        ShowSelection();
     }
 
     // The queue's controls as the Mac lays them out: the parallel limit and the scheduling mode as menus that apply on selection,
@@ -776,14 +877,14 @@ internal sealed partial class QueuePage : UserControl
         ToolTipService.SetToolTip(button, reason);
     }
 
-    private Task RequestChangeAsync(Job job, string name, ActionState state, bool destructive) =>
+    private Task<bool> RequestChangeAsync(Job job, string name, ActionState state, bool destructive) =>
         ChangeAsync(QueueCommand.JobAction(name, job.Id), state, destructive, job);
 
-    private async Task ChangeAsync(QueueCommand command, ActionState state, bool destructive = false, Job? job = null)
+    private async Task<bool> ChangeAsync(QueueCommand command, ActionState? state, bool destructive = false, Job? job = null)
     {
-        if (changing) return;
+        if (changing) return false;
         var focus = CaptureFocus();
-        if (state.Confirm is { } confirm)
+        if (state?.Confirm is { } confirm)
         {
             var accepted = await ConfirmAsync(confirm, destructive, job);
 #if TEST_HOOKS
@@ -792,16 +893,18 @@ internal sealed partial class QueuePage : UserControl
             // Either way the dialog's own focus return has no target if the row moved meanwhile, so put the keyboard back now; the
             // restore after the change still respects the operator moving on during it.
             RestoreFocus(focus, afterModal: true);
-            if (!accepted) return;
+            if (!accepted) return false;
         }
         changing = true;
         // The footer says "Updating queue…" and the last sentence gives way to it, as on the Mac.
         footerNotice = null;
         UpdateElapsedTimer();
         ShowFooter();
+        var changed = false;
         try
         {
             ShowResult(await monitor.Backend.ChangeAsync(command, CancellationToken.None));
+            changed = true;
         }
         catch (Exception error) when (error is ClientException or ContractException)
         {
@@ -816,6 +919,7 @@ internal sealed partial class QueuePage : UserControl
         await monitor.RefreshAsync();
         Apply();
         RestoreFocus(focus);
+        return changed;
     }
 
     // The Mac's confirmation names the job it is about: its title, project and branch, and "Job #102 · Waiting".

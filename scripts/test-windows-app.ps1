@@ -329,6 +329,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     Assert-That (-not $result.overflowHintShown) 'the first-run hint showed over the recorded status.'
     Assert-That ($result.overflowHintCloseName -eq 'Dismiss the notification area hint') "the first-run hint's close button is named '$($result.overflowHintCloseName)' to UI Automation, not for what it dismisses."
     if ($StartupBar) { Assert-That ($result.startupBar -eq $StartupBar) "the window's startup bar says '$($result.startupBar)', expected '$StartupBar'." }
+    $bar = if ($Arguments -contains '--pick-waiting') { '2 selected' } else { '' }
+    if (-not $NoFixture -and -not $Revisit) { Assert-That ($result.selectionBar -eq $bar) "the selection bar says '$($result.selectionBar)', expected '$bar'." }
     if ($Dialog) { Assert-That ($result.openPopups -ge 1) 'the confirmation dialog is not open.' } else { Assert-That ($result.openPopups -eq 0) "a popup is open: $($result.openPopups)." }
     if ($Revisit) {
       Assert-That ($result.queueLoads -ge 2 -and [bool]$result.queueListening) "the Queue page is not listening after leaving and returning (loads $($result.queueLoads))."
@@ -364,6 +366,9 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$tick.Ticked) 'a running job''s elapsed time did not advance when the clock did.'
       Assert-That ([bool]$tick.Restored) 'the elapsed time did not return when the clock did.'
       Assert-That ($tick.Timer -ge 2) "the page's own timer ticked $($tick.Timer) times, expected at least 2."
+      $bulk = $result.bulk
+      Assert-That ($null -ne $bulk) 'the proof of moving several jobs did not run.'
+      Assert-That (@($bulk.Failed).Count -eq 0) "moving several jobs: $(@($bulk.Failed) -join '; ')."
       $detail = $result.detail
       Assert-That ($null -ne $detail) 'the job detail proof did not run.'
       if ($detail.PSObject.Properties['Error']) { throw "${Name}: the job detail proof stopped: $($detail.Error)" }
@@ -1506,6 +1511,9 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "queue-meters-$theme" @('--theme', $theme) $false $false '' $false $false 'meters' $windowsShifted $windowsNow 4 4
   # Settings > Scheduling over the status Go writes for a Windows host and the headroom Go writes: as it opens, with its proof (which leaves a refused value on
   # the page), and narrow. Settings > General in each state the registry can be in (the notice and the switch differ in each).
+  # Both waiting jobs picked: the checkboxes and the bar below the lists, also in a narrow window.
+  Invoke-Case "queue-selection-$theme" @('--theme', $theme, '--pick-waiting') $false
+  Invoke-Case "queue-selection-narrow-$theme" @('--theme', $theme, '--pick-waiting', '--window-width', '700') $false
   Invoke-Case "scheduling-$theme" @('--theme', $theme, '--page', 'Scheduling', '--settings-fixture', $settings) $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
   Invoke-Case "scheduling-refused-$theme" @('--theme', $theme, '--page', 'Scheduling', '--settings-fixture', $settings, '--prove-scheduling') $false $false '' $false $false 'scheduling' $windowsShifted $windowsNow 4 0
   Invoke-Case "scheduling-narrow-$theme" @('--theme', $theme, '--page', 'Scheduling', '--settings-fixture', $settings, '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0

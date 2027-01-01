@@ -417,6 +417,10 @@ public sealed partial class MainWindow : Window
     internal (bool StoppedWhenHidden, bool RunningWhenShown)? ProveHiddenTimer() => queuePage?.ProveHiddenTimer(
         HideToTray,
         Reveal);
+    internal Task<string[]>? ProveBulkMoveAsync() => queuePage?.ProveBulkMoveAsync();
+
+    internal string SelectionText => queuePage?.SelectionText ?? "";
+
 
     internal Task<QueuePage.DetailProof>? ProveDetailAsync() => queuePage?.ProveDetailAsync();
 
@@ -443,7 +447,7 @@ public sealed partial class MainWindow : Window
     // Mac's keep (the window is narrower than the Mac's minimum plus a 260 px pane).
     private QueuePage NewQueuePage()
     {
-        var page = new QueuePage(monitor, options.Confirm, options.OpenJob, ShowLearning, () => ShowPage("system"));
+        var page = new QueuePage(monitor, options.Confirm, options.OpenJob, ShowLearning, () => ShowPage("system"), options.PickWaiting);
         page.InspectorChanged += SetPaneForInspector;
         return page;
     }
