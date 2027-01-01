@@ -47,6 +47,9 @@ internal sealed partial class QueuePage
         _ = Row(0).Focus(FocusState.Programmatic);
         Check("Space picks a waiting row, shows the bar and opens no detail, and the keyboard stays", Row(0).OnKey(VirtualKey.Space, Row(0)) && Picked(ids[0]) && BarShown()
             && selectionCount.Text == "1 selected" && !InspectorIsOpen && ReferenceEquals(Focused(), Row(0)));
+        UpdateLayout();
+        double Middle(FrameworkElement element) => element.TransformToVisual(selectionBar).TransformPoint(new Windows.Foundation.Point(0, element.ActualHeight / 2)).Y;
+        Check("the count sits on the line of the button labels", Math.Abs(Middle(selectionCount) - Middle(clearSelection)) <= 1);
         Check("a picked row says so, and the pick is announced", AutomationProperties.GetFullDescription(Row(0)) == SelectionWords.Picked && Announce.Log[^1] == "1 selected");
         _ = Row(0).OnKey(VirtualKey.Space, Row(0), repeat: true);
         Check("a held Space does not flip the pick", Picked(ids[0]));

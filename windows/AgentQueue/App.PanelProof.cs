@@ -9,6 +9,18 @@ namespace AgentQueue;
 // The launch check's side of the quick panel and the icon menu (see TrayFlyouts.Proof.cs): the proof in the process, and the flyouts opened for the captures.
 public partial class App
 {
+    private bool openedDuringWait;
+
+    // The slow-helpers quit cases: once the startup line offers Stop waiting, the icon is clicked as Explorer reports it. Low priority puts the click behind the
+    // quit's own next step, which closes the flyouts. An app that stops following the helpers once it quits never gets here, and the case finds no panel.
+    private void OpenPanelDuringTheWait()
+    {
+        if (openedDuringWait || !options.SlowHelpers) return;
+        openedDuringWait = true;
+        _ = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+            () => tray!.Deliver(Tray.NativeMethods.NIN_SELECT));
+    }
+
     private object? panelProof;
     private bool panelStarted;
 
@@ -33,7 +45,8 @@ public partial class App
             // Low priority: after the first layout, so what the script sees is what is drawn.
             _ = queue.TryEnqueue(DispatcherQueuePriority.Low, () => Describe("panel"));
         }
-        else if (options.OpenTrayMenu)
+        // Both together: the panel opens, then the menu, which closes it, as a person's Enter and menu key on the icon do.
+        if (options.OpenTrayMenu)
         {
             var opened = flyouts.Menu.ExpectOpened();
             tray.ShowMenuAtIcon();

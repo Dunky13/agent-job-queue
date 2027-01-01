@@ -301,6 +301,7 @@ internal sealed partial class PanelView : UserControl
     public bool FocusFirst(FocusState how)
     {
         UpdateLayout();
+        if (shown?.Startup?.CanStopWaiting == true && retry.Focus(how)) return true;
         return (jobs.Items.Count > 0 && jobs.Items[0] is Control first ? first.Focus(how) : open.Focus(how)) || open.Focus(how);
     }
 
@@ -361,7 +362,9 @@ internal sealed partial class PanelView : UserControl
             failure.Title = model.ErrorTitle;
             failure.Message = model.ErrorMessage + (model.ErrorNote is { } note ? "\n" + note : "");
         }
-        var actionable = !failed && model.Startup?.CanStopWaiting != true; // a quit that waits for the helpers changes nothing else
+        var quitWaits = model.Startup?.CanStopWaiting == true; // a quit that waits for the helpers takes nothing but Stop waiting
+        var actionable = !failed && !quitWaits;
+        settings.IsEnabled = open.IsEnabled = !quitWaits;
         resumeState = queue?.Actions?.Resume;
         Open(paused, queue?.PausedText is { Length: > 0 });
         paused.Message = queue?.PausedText ?? "";
