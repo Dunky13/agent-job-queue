@@ -521,22 +521,40 @@ func queuePublishedCode(j queueJob) int {
 // reportRow writes one line per row per daemon run. daemon.log is bounded only at
 // spawn, and tick repeats every 100 ms. The first report for a row stands.
 func (d *queueDaemon) reportRow(j queueJob) {
-	if d.reported[j.id] {
+	if !d.firstReport(j.id) {
 		return
 	}
-	if d.reported == nil {
-		d.reported = map[int]bool{}
-	}
-	d.reported[j.id] = true
 	status := "unreadable"
 	if name, _, e := TaskStatus(j.task); e == nil {
 		status = name
 	}
-	var output io.Writer = os.Stderr
-	if d.logOutput != nil {
-		output = d.logOutput
+	fmt.Fprintf(d.log(), "agent-heavy daemon: corrupted job %d: phase %s, status %s; settling it once no owned process remains\n", j.id, j.phase, status)
+}
+
+func (d *queueDaemon) firstReport(id int) bool {
+	if d.reported[id] {
+		return false
 	}
-	fmt.Fprintf(output, "agent-heavy daemon: corrupted job %d: phase %s, status %s; settling it once no owned process remains\n", j.id, j.phase, status)
+	if d.reported == nil {
+		d.reported = map[int]bool{}
+	}
+	d.reported[id] = true
+	return true
+}
+
+func (d *queueDaemon) log() io.Writer {
+	if d.logOutput != nil {
+		return d.logOutput
+	}
+	return os.Stderr
+}
+
+// reportUnverified is reportRow for a running job whose worker cannot be verified. It is
+// once per job, not per cause: the cause lists the group's current processes, which change.
+func (d *queueDaemon) reportUnverified(j queueJob, cause error) {
+	if d.firstReport(j.id) {
+		fmt.Fprintf(d.log(), "agent-heavy daemon: job %d keeps its slot until its process group is verified or gone: %v\n", j.id, cause)
+	}
 }
 
 // finish records a command's result. A row the store refuses is settled and logged.
@@ -1141,8 +1159,9 @@ func (d *queueDaemon) tick() error {
 				occupy(j)
 				continue
 			}
-			// A corrupted row with no worker recorded has nothing to verify. One whose
-			// worker cannot be verified is neither settled nor allowed to stop the tick.
+			// A corrupted row with no worker recorded has nothing to verify. Any row whose
+			// worker cannot be verified is neither settled nor allowed to stop the tick: a
+			// dead worker's surviving child would otherwise hold up every other job.
 			corrupted := queueJobAgreement(j) != nil
 			owned, unverified := false, error(nil)
 			if !corrupted || j.worker != nil {
@@ -1161,11 +1180,12 @@ func (d *queueDaemon) tick() error {
 					continue
 				}
 			}
-			if unverified != nil && !corrupted {
-				return unverified
-			}
 			if unverified != nil {
-				d.reportRow(j)
+				if corrupted {
+					d.reportRow(j)
+				} else {
+					d.reportUnverified(j, unverified)
+				}
 			}
 			if owned || unverified != nil {
 				occupy(j)

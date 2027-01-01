@@ -106,6 +106,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [Status snapshot contract](status-snapshot-contract.md)
 - [Swift controller commands](swift-controller-commands.md)
 - [Unattended Apple release delivery](unattended-apple-release.md)
+- [One unverified job no longer stops the queue](unverified-job-stops-queue.md)
 - [Updates re-adopt running jobs](update-readopt.md)
 - [Update setup ownership recovery](update-setup-ownership.md)
 - [Update restarts only when the queue is idle](update-when-queue-idle.md)
