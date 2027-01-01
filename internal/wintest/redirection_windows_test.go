@@ -211,7 +211,8 @@ func TestInstalledAppJobsFollowAJunctionTheUserMade(t *testing.T) {
 		t.Errorf("the uninstall of an install folder that became a junction exited with 0 and left %v", left)
 	}
 	// Put things back as they were, and finish the uninstall properly.
-	if err := os.Remove(directory); err != nil {
+	// Through the junction the uninstaller may have removed the folder, the junction with it.
+	if err := os.Remove(directory); err != nil && !os.IsNotExist(err) {
 		t.Fatalf("the junction could not be removed: %v", err)
 	}
 	if _, err := os.Stat(moved); err == nil {
