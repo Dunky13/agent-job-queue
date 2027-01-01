@@ -122,12 +122,16 @@ pub fn the_window_says_what_the_macs_does(app: &adw::Application) {
     // The question has had no frame yet, which libadwaita 1.5 cannot close at once.
     assert!(shell.window.visible_dialog().is_some());
     instance::serve(&shell, Request::Finished, true, None);
-    while shell.window.visible_dialog().is_some() {
+    // The question goes, and then the list has the keyboard: a closing dialog would take it back.
+    let on_finished = || {
+        shell.window.visible_dialog().is_none()
+            && gtk::prelude::GtkWindowExt::focus(&shell.window)
+                .is_some_and(|focus| focus.widget_name() == "3")
+    };
+    while !on_finished() {
         glib::MainContext::default().iteration(true);
     }
     assert!(shell.content_shown() && shell.detail_open().is_none());
-    let focus = gtk::prelude::GtkWindowExt::focus(&shell.window).expect("something has focus");
-    assert_eq!(focus.widget_name(), "3");
 
     // A change from the tray that is refused brings a closed window up to say so.
     let mut paused = status.clone();
