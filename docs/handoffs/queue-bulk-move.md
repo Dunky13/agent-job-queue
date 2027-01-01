@@ -9,5 +9,5 @@
 
 ## Not included
 
-- The Windows app, the phone dashboard and the menu bar panel have no selection. The CLI is there for the app to call; the phone API would need a new route. The Linux app has it since [wp10-linux-bulk-move](wp10-linux-bulk-move.md).
+- The Windows and Linux apps, the phone dashboard and the menu bar panel have no selection. The CLI is there for the first two to call; the phone API would need a new route.
 - A single **Run next** takes as long as before: a command, then a status read.
