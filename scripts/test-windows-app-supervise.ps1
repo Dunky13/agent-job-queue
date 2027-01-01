@@ -15,7 +15,7 @@
 #                  once, and the page is watched for the whole recovery;
 #   setup-unsound  a missing program stops the start: the page says so (and is shown to be in the control view), supervise and the daemon never run, and once
 #                  the program is back the app asks again by itself and the helpers come up;
-#   setup-missing  the same with agent-heavy.exe itself gone: the page says so, with Download current release.
+#   setup-missing  the same with agent-heavy.exe itself gone: the page names the file, with Download current release and Show affected file, as for any missing program.
 param(
   [Parameter(Mandatory)][string]$Publish,
   [Parameter(Mandatory)][string]$Output
@@ -298,7 +298,8 @@ function Invoke-SetupScenario([string]$Name, [string]$Kind) {
       Assert-That (-not [bool]$restarted.setup.everShown) 'the setup page came up when the app was started again at once.'
     } elseif ($Kind -eq 'unsound') {
       Assert-That ($result.startup -eq 'Failed') "the app started although a program is missing: $($result.startup) '$($result.startupMessage)'."
-      Assert-That ($result.startupMessage -like 'Setup needs attention: Agent Queue has a file that cannot be verified*') "the startup line says '$($result.startupMessage)'."
+      Assert-That ($result.startupMessage -like 'Setup needs attention: Agent Queue is missing a file*') "the startup line says '$($result.startupMessage)'."
+      Assert-That (@(@($result.setup.issues) -like '*agent-remote.exe is missing from the install folder*').Count -eq 1) "the page says '$(@($result.setup.issues) -join ' / ')', not that agent-remote.exe is missing."
       Assert-That ([bool]$result.setup.pageShown -and $result.setup.kind -eq 'Attention') "the setup page is not up for the requirement: $($result.setup | ConvertTo-Json -Compress)."
       Assert-That ((@($result.setup.buttons) -join '|') -eq 'Download current release|Show affected file|Quit|Check again') "the setup page's buttons are $(@($result.setup.buttons) -join '|')."
       Assert-That ($result.setup.focus -eq 'button Check again') "the keyboard is on '$($result.setup.focus)' when the page arrives ($($result.setup.focusWish))."
@@ -316,9 +317,9 @@ function Invoke-SetupScenario([string]$Name, [string]$Kind) {
       # agent-heavy.exe itself is gone (quarantined, say): the build cannot be read, and an ordinary start says so on the page with the one way out, not only in a line that is
       # hidden behind it. The program is put back and the helpers come up by themselves.
       Assert-That ($result.startup -eq 'Failed') "the app started although agent-heavy.exe is missing: $($result.startup) '$($result.startupMessage)'."
-      Assert-That ([bool]$result.setup.pageShown -and $result.setup.kind -eq 'Unavailable') "the setup page is not up for a missing agent-heavy.exe: $($result.setup | ConvertTo-Json -Compress)."
-      Assert-That ((@($result.setup.buttons) -join '|') -eq 'Download current release|Quit|Check again') "the setup page's buttons are $(@($result.setup.buttons) -join '|')."
-      Assert-That ($result.setup.note -like 'The build of the helpers on disk cannot be read*') "the page says '$($result.setup.note)'."
+      Assert-That ([bool]$result.setup.pageShown -and $result.setup.kind -eq 'Attention') "the setup page is not up for a missing agent-heavy.exe: $($result.setup | ConvertTo-Json -Compress)."
+      Assert-That ((@($result.setup.buttons) -join '|') -eq 'Download current release|Show affected file|Quit|Check again') "the setup page's buttons are $(@($result.setup.buttons) -join '|')."
+      Assert-That (@(@($result.setup.issues) -like '*agent-heavy.exe is missing from the install folder*').Count -eq 1) "the page says '$(@($result.setup.issues) -join ' / ')', not that agent-heavy.exe is missing."
       Assert-That (-not $result.superviseProcessId) 'supervise started although agent-heavy.exe is missing.'
       Copy-Item (Join-Path $published 'agent-heavy.exe') (Join-Path $directory 'agent-heavy.exe')
       Wait-Until { (Get-Process agent-heavy -ErrorAction SilentlyContinue) -and ($null -ne (& $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue)) } 180 'the helpers did not come up by themselves after agent-heavy.exe was put back'

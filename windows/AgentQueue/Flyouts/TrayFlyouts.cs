@@ -44,6 +44,13 @@ internal sealed partial class TrayFlyouts
         Menu.Hide();
     }
 
+    /// <summary>Closes the two flyout windows for good, as the app quits: a hidden window the app still owns would keep the process alive.</summary>
+    public void CloseWindows()
+    {
+        Panel.CloseWindow();
+        Menu.CloseWindow();
+    }
+
     /// <summary>Closes the panel, which a page that takes the window (the setup page) does not want open over it.</summary>
     public void Quiet() => Panel.CloseFor(PanelClosed.MainWindow);
 

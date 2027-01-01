@@ -1500,6 +1500,68 @@ function Invoke-MenuKeysCase([string]$How) {
 }
 Invoke-MenuKeysCase 'escape'
 Invoke-MenuKeysCase 'click'
+
+# Quit from the menu by the keyboard (Down to Quit, Enter), as a person does after Win+B and the menu key: the app must end, whatever the window shows, and the next launch must be
+# the only app (a half quit once left the process alive without its lock, and the next launch ran beside it). plain: the window behind the menu; setup: the setup page is up;
+# dialog: the Ask agent dialog is open; twice: a second quit (the command the installer runs) arrives while the first is stopping the helpers.
+function Invoke-MenuQuitCase([string]$Variant) {
+  $name = "menu-quit-$Variant"
+  $report = Join-Path $Output "$name.json"
+  $nextReport = Join-Path $Output "$name-next.json"
+  Remove-Item -ErrorAction SilentlyContinue $report, "$report.panel", "$report.flyout", $nextReport
+  $waiters = @((New-Object FileWaiter $report), (New-Object FileWaiter "$report.panel"), (New-Object FileWaiter "$report.flyout"), (New-Object FileWaiter $nextReport))
+  $reports, $journal, $described, $nextReports = $waiters
+  $process = $null
+  $next = $null
+  try {
+    $arguments = @('--status-fixture', $windowsShifted, '--smoke-report', $report, '--fixed-now', $windowsNow, '--culture', 'en-US', '--open-tray-menu')
+    $fixtures = Join-Path $root 'native/tests/fixtures'
+    if ($Variant -eq 'setup') { $arguments += @('--setup-fixture', (Join-Path $fixtures 'setup-next-windows-ask.json')) }
+    if ($Variant -eq 'dialog') { $arguments += @('--page', 'System', '--advice-fixture', $advice, '--assist-fixture', (Join-Path $fixtures 'assist-prepared.json'), '--assist-open') }
+    $process = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
+    foreach ($waiter in $waiters) { $waiter.Watch($process) }
+    [void]$reports.WaitForLines(1, 90, "${name}: the app's report")
+    $lines = $journal.WaitForLines(1, 30, "${name}: the menu opening")
+    if ($lines[0].Trim() -ne 'menu opened') { throw "${name}: the first thing the menu did was '$($lines[0].Trim())'." }
+    [void]$described.WaitForLines(1, 30, "${name}: the menu's description")
+    # Down until Quit holds the keyboard (the disabled explanation takes none, as in a native menu); each press is waited for on the focus it moves.
+    for ($press = 0; $press -lt 4; $press++) {
+      $held = (Read-Uia $process.Id 'Flyout').focused.name
+      if ($held -eq 'Quit Agent Queue') { break }
+      [Chords]::Chord($VK.Down)
+      Wait-Until { (Read-Uia $process.Id 'Flyout').focused.name -ne $held } 20 "${name}: Down did not move the keyboard off '$held'"
+    }
+    $held = (Read-Uia $process.Id 'Flyout').focused.name
+    if ($held -ne 'Quit Agent Queue') { throw "${name}: the keyboard is on '$held' after the arrows, expected Quit Agent Queue." }
+    [Chords]::Chord($VK.Enter)
+    if ($Variant -eq 'twice') {
+      # The installer's own quit, while the first is under way: it is answered (served, or already quitting) and ends with the process.
+      $second = Start-Process -FilePath $exe -ArgumentList @('--quit', '--wait-seconds', '60') -PassThru
+      if (-not $second.WaitForExit(90000)) { Stop-Process -Id $second.Id -Force; throw "${name}: the second quit did not end within 90 seconds." }
+      if (@(0, 13) -notcontains $second.ExitCode) { throw "${name}: the second quit ended with $($second.ExitCode), expected 0 (gone) or 13 (already quitting)." }
+    }
+    # The app ends on its own: the process is gone, not merely its window or its icon.
+    if (-not $process.WaitForExit(90000)) { throw "${name}: the app was still running 90 seconds after Quit ($(if ($process.Responding) { 'its window answers' } else { 'its window does not answer' }))." }
+    if ($process.ExitCode -ne 0) { throw "${name}: the app ended with exit code $($process.ExitCode), expected 0." }
+    $left = @(Get-Process -Name AgentQueue -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
+    if ($left.Count -ne 0) { throw "${name}: $($left.Count) AgentQueue process(es) remain after Quit: $(($left | ForEach-Object { $_.Id }) -join ', ')." }
+    # The next launch becomes the app, and is the only one.
+    $next = Start-Process -FilePath $exe -ArgumentList @('--status-fixture', $windowsShifted, '--smoke-report', $nextReport, '--fixed-now', $windowsNow, '--culture', 'en-US') -PassThru
+    $nextReports.Watch($next)
+    [void]$nextReports.WaitForLines(1, 90, "${name}: the next launch's report")
+    $running = @(Get-Process -Name AgentQueue -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
+    if ($running.Count -ne 1 -or $running[0].Id -ne $next.Id) { throw "${name}: after the next launch these AgentQueue processes run: $(($running | ForEach-Object { $_.Id }) -join ', '), expected only $($next.Id)." }
+    Write-Host "Quit by the keyboard ended the app ($Variant), and the next launch is the only one."
+  } catch {
+    Write-CrashEvents
+    Save-Screen $name
+    throw
+  } finally {
+    foreach ($waiter in $waiters) { $waiter.Dispose() }
+    foreach ($left in @($process, $next)) { if ($null -ne $left -and -not $left.HasExited) { Stop-Process -Id $left.Id -Force; $left.WaitForExit() } }
+  }
+}
+foreach ($variant in 'plain', 'setup', 'dialog', 'twice') { Invoke-MenuQuitCase $variant }
 # The proof in the process: a hidden panel does no work, how it is placed, what it shows, the keyboard's way through it, the menu's rows and when it closes.
 Invoke-Case 'panel-proof' @('--prove-panel') $false $false '' $false $false 'panel' $windowsShifted $windowsNow 4 4
 

@@ -77,6 +77,7 @@ public sealed partial class MainWindow : Window
         // Closing the window (Ctrl+W, Alt+F4, the caption's X) never stops the queue or the app; Quit in the notification-area menu does.
         AppWindow.Closing += (_, closing) =>
         {
+            if (quitting) return; // the app's own Quit closes it for good: a window that refuses would keep the process alive
             closing.Cancel = true;
             HideToTray();
         };
@@ -101,6 +102,15 @@ public sealed partial class MainWindow : Window
     private readonly SetupPageState setupPage = new();
     private readonly FocusWish focusWish = new();
     private Func<Task>? checkSetupAgain;
+
+    private bool quitting;
+
+    /// <summary>The app is quitting: the window closes for good, whatever page or dialog it shows.</summary>
+    internal void CloseForQuit()
+    {
+        quitting = true;
+        Close();
+    }
 
     /// <summary>What the setup page's Quit does: the app's own quit, set by the app.</summary>
     internal Action QuitRequested { get; set; } = () => { };
