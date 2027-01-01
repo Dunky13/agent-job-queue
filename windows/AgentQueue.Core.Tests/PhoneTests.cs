@@ -283,7 +283,8 @@ public sealed class PhoneTests : IDisposable
     {
         string[] testMode = ["AGENT_REMOTE_TEST_MODE", "agent_remote_state", "AGENT_REMOTE_BIND", "AGENT_QUEUE_INSTALL_TEST_MODE"];
         // The environment is a value handed in, not the process's: nothing here is shared with a test running beside it.
-        foreach (var executable in new[] { @"C:\Program Files\Agent Queue\agent-remote.exe", @"C:\x\AGENT-REMOTE.EXE" })
+        // Paths are built with the host's own rules: a Windows path read by Path.GetFileName on macOS or Linux is one long file name.
+        foreach (var executable in new[] { Path.Combine("Program Files", "Agent Queue", "agent-remote.exe"), Path.Combine("x", "AGENT-REMOTE.EXE") })
         {
             var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) { ["PATH"] = "x", ["AGENT_HEAVY_STATE"] = "y", ["AGENT_REMOTES"] = "z" };
             foreach (var name in testMode) environment[name] = "1";
@@ -292,7 +293,7 @@ public sealed class PhoneTests : IDisposable
         }
         // Another program keeps its environment whole, whatever it holds.
         var other = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) { ["AGENT_REMOTE_TEST_MODE"] = "1", ["AGENT_QUEUE_INSTALL_TEST_MODE"] = "1" };
-        ProcessRunner.WithoutTestMode(other, @"C:\x\agent-heavy.exe");
+        ProcessRunner.WithoutTestMode(other, Path.Combine("x", "agent-heavy.exe"));
         Assert.Equal(2, other.Count);
     }
 
@@ -301,12 +302,12 @@ public sealed class PhoneTests : IDisposable
     {
         // The start path itself, over an environment handed in: the same call RunAsync starts every controller with.
         var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) { ["PATH"] = "x", ["AGENT_REMOTE_TEST_MODE"] = "1", ["AGENT_QUEUE_INSTALL_TEST_MODE"] = "1", ["AGENT_HEAVY_STATE"] = "y" };
-        var remote = ProcessRunner.StartInfo(@"C:\Program Files\Agent Queue\agent-remote.exe", ["status", "--json"], environment);
+        var remote = ProcessRunner.StartInfo(Path.Combine("Program Files", "Agent Queue", "agent-remote.exe"), ["status", "--json"], environment);
         Assert.Equal(["AGENT_HEAVY_STATE", "PATH"], remote.Environment.Keys.Order(StringComparer.Ordinal).ToArray());
         Assert.Equal(["status", "--json"], remote.ArgumentList.ToArray());
         Assert.True(remote.RedirectStandardInput && !remote.UseShellExecute && remote.CreateNoWindow);
         // Another program keeps what it was given, and the caller's dictionary is only read.
-        var heavy = ProcessRunner.StartInfo(@"C:\x\agent-heavy.exe", [], environment);
+        var heavy = ProcessRunner.StartInfo(Path.Combine("x", "agent-heavy.exe"), [], environment);
         Assert.Equal(4, heavy.Environment.Count);
         Assert.Equal(4, environment.Count);
     }

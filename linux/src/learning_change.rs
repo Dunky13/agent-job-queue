@@ -274,7 +274,7 @@ pub struct Draft<'a> {
     pub unit: Unit,
 }
 
-/// A number as a field holds it: no grouping, no exponent, at most twelve decimals (the Mac's `number`), and never a text
+/// A number as a field holds it: no grouping, no exponent, at most twelve decimals (the same rules as the Mac's `LearningNumbers`), and never a text
 /// that `parse_number` would refuse: a fraction of exactly three digits after a whole part that is not zero gets a fourth
 /// ("1.125" is shown "1.1250"), so the page can always read back what it shows.
 pub fn number_text(value: f64) -> String {
