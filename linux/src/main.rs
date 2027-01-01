@@ -35,6 +35,9 @@ struct App {
     /// The startup text already shown, so a failure that lasts is told once, not on every update.
     reported: RefCell<Option<String>>,
     quitting: Cell<bool>,
+    /// The update notification was sent, so Quit takes it back: a click after Quit would reach no one.
+    update_notified: Cell<bool>,
+    log_requests: Cell<bool>,
 }
 
 impl App {
@@ -64,6 +67,13 @@ impl App {
         // The notifications go with the app: nothing would take them back once it has ended.
         if let Some(background) = self.background.borrow().as_ref() {
             background.withdraw_all();
+        }
+        if self.update_notified.get() {
+            app.withdraw_notification(agent_queue::updates::NOTIFICATION_ID);
+            told(
+                self.log_requests.get(),
+                "notification update-available withdrawn",
+            );
         }
         if let Some(shell) = self.shell.borrow().as_ref() {
             // Quit with the window open: no close request will come.
@@ -112,6 +122,7 @@ fn main() -> ExitCode {
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
     let ctx = Rc::new(App::default());
+    ctx.log_requests.set(options.log_requests);
     let (events, inbox) = async_channel::unbounded::<Event>();
     let (updates, updates_inbox) = async_channel::unbounded::<Update>();
     let (tray_ready, tray_ready_inbox) = async_channel::unbounded::<bool>();
@@ -322,8 +333,10 @@ fn main() -> ExitCode {
                 app: app.clone(),
                 log: options.log_requests,
             };
+            let sent_ctx = ctx.clone();
             *window.on_update.borrow_mut() = Some(Box::new(move |outcome| match outcome {
                 agent_queue::updates::Outcome::Send(text) => {
+                    sent_ctx.update_notified.set(true);
                     notify::Sink::send(&sink, &agent_queue::updates::alert(text));
                 }
                 agent_queue::updates::Outcome::Withdraw => {
@@ -505,7 +518,7 @@ fn main() -> ExitCode {
                     }
                     Event::Resume | Event::Undrain => {
                         if let Some(shell) = ctx.shell() {
-                            shell.queue_action(match event {
+                            shell.queue_action_from_tray(match event {
                                 Event::Resume => QueueAction::Resume,
                                 _ => QueueAction::Undrain,
                             });

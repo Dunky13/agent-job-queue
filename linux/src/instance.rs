@@ -269,6 +269,12 @@ pub fn serve(
     if !shows_window {
         return "background".into();
     }
+    if matches!(request, Request::Job(_) | Request::Finished) {
+        shell.decline_question();
+    }
+    if !matches!(request, Request::Present | Request::Setup) {
+        shell.show_content();
+    }
     let mut said = match request {
         Request::Present => "present".to_string(),
         Request::Page(page) => {

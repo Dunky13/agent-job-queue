@@ -25,6 +25,7 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
     let id = job["id"].as_i64().unwrap();
     job["list"] = "running".into();
     job["state"] = "running".into();
+    job["statusWord"] = "Running".into();
     job["actions"]["cancel"]["confirm"]["body"] = "This stops the running command.".into();
     let mut finished = running.clone();
     finished["jobs"]
@@ -92,7 +93,14 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
         "{words:?} does not start with {lead:?}"
     );
     assert_ne!(new.body(), words);
-    assert_eq!(new.body(), format!("{lead}This stops the running command."));
+    let running_lead = lead.replace(
+        &format!("· {}", named["statusWord"].as_str().unwrap()),
+        "· Running",
+    );
+    assert_eq!(
+        new.body(),
+        format!("{running_lead}This stops the running command.")
+    );
     assert_eq!(new.default_response().as_deref(), Some("decline"));
     assert!(on_the_safe_button(&new));
     assert!(
@@ -134,7 +142,16 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
     let old = open().expect("Start now asks first");
     assert!(old.body().starts_with(&lead));
     render(&running);
-    // A job that started meanwhile cannot be started: either Go refuses it and the question goes, or it says so anew.
+    // The job started meanwhile: the question says so anew.
+    let anew = loop {
+        match open() {
+            Some(dialog) if dialog != old => break dialog,
+            _ => {
+                glib::MainContext::default().iteration(true);
+            }
+        }
+    };
+    assert!(anew.body().starts_with(&running_lead), "{}", anew.body());
     let mut refused = running.clone();
     refused["jobs"]
         .as_array_mut()

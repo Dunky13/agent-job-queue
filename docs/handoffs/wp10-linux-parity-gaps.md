@@ -11,8 +11,14 @@ Gaps found by comparing the Mac app's behavior with the GTK app (`linux/`). It b
   pressure notes (over the headroom, the swap brake), as the Mac's status item does. The tooltip is the Mac's label.
   The menu has the pressure notes (each opens System), **Resume queue** and **Stop draining** or **Remove drain file**
   when Go offers them, up to five running jobs (each opens its detail), "N more running", "N jobs waiting" and
-  "N failed recently" (Queue at Finished). Waiting jobs are now the count, not lines, as in the Mac's panel.
-- **Update notification.** A click opens About and updates.
+  "N failed recently" (Queue at Finished). Waiting jobs are now the count, not lines, as in the Mac's panel. A drain
+  says until when, or why its file cannot be trusted. Pressure changes the icon alone: only the queue's own attention
+  asks the host for it.
+- **From the tray into the window.** A job or "N failed recently" closes an open question first, shows the page on a
+  narrow window, and a detail that lies over the page gives way to the Finished list. A Resume or Stop draining that is
+  refused brings a closed window up with the reason (a tray host is there, so the spec's background notifications do
+  not apply).
+- **Update notification.** A click opens About and updates. Quit takes it back, as a click could reach no one.
 - **Sidebar.** Queue carries running plus waiting; the row's accessible name says the counts.
 - **Window.** Its size and whether it was maximized are kept in `$XDG_STATE_HOME/agent-queue/window.json` (0600). Its
   place is not: GTK 4 has no call that places a window, on Wayland or X11. The title names the page.
@@ -36,5 +42,7 @@ Gaps found by comparing the Mac app's behavior with the GTK app (`linux/`). It b
 
 - A real tray host, KDE or GNOME session, screen reader or window manager. Whether maximized is restored depends on the
   window manager; the tests run without one.
-- The pointer's Ctrl+click: the test calls what the gesture calls, with the modifier given.
-- A Resume or Stop draining from the tray that Go refuses is told in the window only, as a toast.
+- A long refusal from the tray is cut off in its toast.
+- #281's desktop checks (`scripts/linux-desktop/checks-x11.sh`, `checks-kde.sh`) look for the window titled "Agent
+  Queue"; the title now names the page. Whichever merges second changes them to find the window by class or
+  application ID.

@@ -62,6 +62,8 @@ pub struct Reading {
     /// The scheduler's pressure notes: over the headroom, the swap brake.
     pub notes: Vec<String>,
     pub paused_text: Option<String>,
+    /// The drain banner's words: until when, or why the drain cannot be trusted.
+    pub draining: Option<String>,
     pub resume: Option<Offered>,
     pub undrain: Option<Offered>,
     /// The drain file cannot be trusted, which keeps intake closed until someone removes it.
@@ -122,6 +124,15 @@ impl Reading {
                 .map(|note| note.text.clone())
                 .collect(),
             paused_text: queue.paused_text.clone(),
+            draining: actions.filter(|a| a.undrain.visible).map(|actions| {
+                words::drain_banner(
+                    queue.drain_until.as_deref(),
+                    queue.drain_error.as_deref(),
+                    &actions.drain.effect,
+                    gtk::glib::real_time() as f64 / 1_000_000.0,
+                    words::Style::platform(),
+                )
+            }),
             resume: offered(actions.map(|a| &a.resume), RESUME[2]),
             undrain: offered(
                 actions.map(|a| &a.undrain),
@@ -242,7 +253,8 @@ impl Tray for AgentTray {
     }
 
     fn status(&self) -> Status {
-        if self.summary.icon() == Mark::Attention {
+        // Pressure changes only the picture, as on the Mac: a host may blink or highlight what asks for attention.
+        if self.summary.mark() == Mark::Attention {
             Status::NeedsAttention
         } else {
             Status::Active
@@ -313,7 +325,9 @@ impl Tray for AgentTray {
             items.push(MenuItem::Separator);
         }
         if summary.unreadable {
-            items.push(label(ERROR[0]));
+            // With a reading still shown below it the connection broke; with none the queue never answered.
+            let first = reading.status_word.is_empty();
+            items.push(label(ERROR[if first { 0 } else { 1 }]));
         }
         if !reading.status_word.is_empty() {
             items.push(label(&format!(
@@ -323,6 +337,7 @@ impl Tray for AgentTray {
         }
         items.extend(reading.notes.iter().map(|note| action(note, Event::System)));
         items.extend(reading.paused_text.as_deref().map(label));
+        items.extend(reading.draining.as_deref().map(label));
         for (offered, event) in [
             (&reading.resume, Event::Resume),
             (&reading.undrain, Event::Undrain),

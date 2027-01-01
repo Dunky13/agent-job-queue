@@ -394,6 +394,31 @@ impl JobRow {
     pub fn update_detail(&self, job: &Job, clock: &Clock) {
         let line = words::detail_line(job, clock);
         if *self.shown_detail.borrow() != line {
+            // A running job's time changes each second: the labels stay, so that a tooltip on one stays up.
+            let same_shape = {
+                let shown = self.shown_detail.borrow();
+                shown.len() == line.len()
+                    && shown
+                        .iter()
+                        .zip(&line)
+                        .all(|(old, new)| old.tone == new.tone && old.live == new.live)
+            };
+            if same_shape {
+                let mut child = self.detail.first_child();
+                for segment in &line {
+                    let Some(label) = child.and_downcast::<gtk::Label>() else {
+                        break;
+                    };
+                    label.set_label(&segment.text);
+                    if label.tooltip_text().as_deref() != segment.help.as_deref() {
+                        label.set_tooltip_text(segment.help.as_deref());
+                    }
+                    child = label.next_sibling();
+                }
+                *self.shown_detail.borrow_mut() = line.clone();
+            }
+        }
+        if *self.shown_detail.borrow() != line {
             while let Some(child) = self.detail.first_child() {
                 self.detail.remove(&child);
             }

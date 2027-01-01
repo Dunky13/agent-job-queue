@@ -1212,6 +1212,44 @@ fn after(id: &str, label: &str, revision: i64, message: &str) -> Value {
     group
 }
 
+/// Ctrl and a primary press near the start of `widget`, sent by `xdotool` to the display the test runs on: GTK has no
+/// call that makes an event, and the gesture is what is under test.
+fn ctrl_click(shell: &Shell, widget: &gtk::Widget) {
+    let point = widget
+        .compute_point(
+            &shell.window,
+            &gtk::graphene::Point::new(16.0, widget.height() as f32 / 2.0),
+        )
+        .expect("the row is in the window");
+    let (left, top) = shell.window.surface_transform();
+    let title = format!("^{}$", shell.window.title().expect("a title"));
+    let xdotool = |arguments: &[&str]| {
+        let status = std::process::Command::new("xdotool")
+            .args(arguments)
+            .status()
+            .expect("xdotool is installed");
+        assert!(status.success(), "xdotool {arguments:?}: {status}");
+    };
+    let x = (f64::from(point.x()) + left).round().to_string();
+    let y = (f64::from(point.y()) + top).round().to_string();
+    xdotool(&[
+        "search",
+        "--sync",
+        "--onlyvisible",
+        "--limit",
+        "1",
+        "--name",
+        &title,
+        "mousemove",
+        "--window",
+        "%1",
+        &x,
+        &y,
+    ]);
+    // On its own: after a search, xdotool sends keys to the found window, which a modifier does not survive.
+    xdotool(&["keydown", "ctrl", "click", "1", "keyup", "ctrl"]);
+}
+
 /// Closes the question and then answers it, in the order libadwaita does for a button: the dialog closes (focus goes back to the
 /// button that asked, and `closed` is said), and only then the response. libadwaita 1.5 opens a dialog's sheet only on the second
 /// frame after it is mapped and a close asked before that does nothing, so the close is asked again each frame until the dialog
@@ -1281,13 +1319,16 @@ fn changes(app: &adw::Application) {
     );
     add_b.emit_clicked();
     assert_eq!(c.bar_text.label(), "To merge: 2 groups");
-    // Ctrl+click drops and picks a group, as the Mac's Command-click does; a plain press is left to open it.
-    let ctrl = gtk::gdk::ModifierType::CONTROL_MASK;
-    assert!(page.press_group(&b.id, ctrl));
-    assert_eq!(c.bar_text.label(), "To merge: 1 group");
-    assert!(page.press_group(&b.id, ctrl));
-    assert!(!page.press_group(&b.id, gtk::gdk::ModifierType::empty()));
-    assert_eq!(c.bar_text.label(), "To merge: 2 groups");
+    // Ctrl+click drops and picks a group, as the Mac's Command-click does: a real press, through the X server.
+    let row = add_b
+        .ancestor(gtk::ListBoxRow::static_type())
+        .expect("the row of the group");
+    for want in ["To merge: 1 group", "To merge: 2 groups"] {
+        ctrl_click(&shell, &row);
+        while c.bar_text.label() != want {
+            gtk::glib::MainContext::default().iteration(true);
+        }
+    }
     assert!(c.merge.is_sensitive() && c.merge.has_css_class("suggested-action"));
     assert!(scratch.asked().is_empty(), "choosing sends nothing");
 

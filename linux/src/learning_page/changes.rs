@@ -1536,17 +1536,6 @@ impl LearningPage {
         self.changes.member_toggles.borrow().len()
     }
 
-    /// A press on a group's row or a workload with these keys held, without a pointer.
-    #[doc(hidden)]
-    pub fn press_group(self: &Rc<Self>, id: &str, state: gtk::gdk::ModifierType) -> bool {
-        self.pick_click(self.menu_group(id), state)
-    }
-
-    #[doc(hidden)]
-    pub fn press_member(self: &Rc<Self>, family: &str, state: gtk::gdk::ModifierType) -> bool {
-        self.pick_click(self.menu_member(family), state)
-    }
-
     /// Opens a group's menu without a pointer, as the Menu key does.
     #[doc(hidden)]
     pub fn open_group_menu(self: &Rc<Self>, row: &gtk::ListBoxRow) {

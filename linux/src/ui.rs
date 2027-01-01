@@ -252,8 +252,9 @@ pub type LineHook = Box<dyn Fn(Option<String>)>;
 pub struct Shell {
     /// Where the window's size is kept.
     window_store: RefCell<window_state::Store>,
-    /// The number beside Queue in the sidebar.
+    /// The number beside Queue in the sidebar, and what its row is called.
     badge: gtk::Label,
+    badge_name: RefCell<String>,
     selection: SelectionBar,
     /// The waiting jobs picked to move together.
     picked: RefCell<HashSet<i64>>,
@@ -1079,6 +1080,7 @@ impl Shell {
         let shell = Rc::new(Self {
             window_store: RefCell::new(window_store),
             badge,
+            badge_name: RefCell::default(),
             selection,
 
             picked: RefCell::default(),
@@ -1461,6 +1463,8 @@ impl Shell {
         if !self.page_reading() {
             return;
         }
+        // An insensitive button loses the keyboard: it is given back when the read ends.
+        let focused = button.has_focus();
         action.set_enabled(false);
         button.set_child(Some(&gtk::Spinner::builder().spinning(true).build()));
         button.update_property(&[gtk::accessible::Property::Label(&format!(
@@ -1476,6 +1480,9 @@ impl Shell {
             action.set_enabled(true);
             button.set_icon_name("view-refresh-symbolic");
             button.update_property(&[gtk::accessible::Property::Label("Refresh")]);
+            if focused && button.root().is_some_and(|root| root.focus().is_none()) {
+                button.grab_focus();
+            }
             glib::ControlFlow::Break
         });
     }
@@ -1511,6 +1518,29 @@ impl Shell {
             title.to_string()
         };
         row.update_property(&[gtk::accessible::Property::Label(&name)]);
+        *self.badge_name.borrow_mut() = name;
+    }
+
+    /// An entry from outside the window leaves no question up over what it shows (the Mac's `navigation.decline`).
+    pub fn decline_question(&self) {
+        if let Some(question) = self.question.take() {
+            question.dialog.force_close();
+        }
+    }
+
+    /// The page, not the sidebar, on a window too narrow for both: GTK says nothing when the selected row is chosen again.
+    pub fn show_content(&self) {
+        self.split.set_show_content(true);
+    }
+
+    #[doc(hidden)]
+    pub fn content_shown(&self) -> bool {
+        self.split.shows_content()
+    }
+
+    #[doc(hidden)]
+    pub fn show_sidebar_only(&self) {
+        self.split.set_show_content(false);
     }
 
     /// Brings the Finished list into view, its first row with the keyboard (the Mac's `showFinished`).
@@ -1518,11 +1548,20 @@ impl Shell {
         let Some(group) = self.groups.get(2) else {
             return;
         };
+        // A detail over the page would cover the list, and the page behind it takes no focus.
+        if self.inspector.is_collapsed() && self.selected.get().is_some() {
+            self.close_detail();
+        }
         self.cancel_restore();
         if let Some(row) = self.lists.get(2).and_then(|list| list.row_at_index(0)) {
             row.grab_focus();
         }
         self.scroll_to_after_layout(group.clone().upcast());
+    }
+
+    #[doc(hidden)]
+    pub fn queue_row_name(&self) -> String {
+        self.badge_name.borrow().clone()
     }
 
     /// Keeps the window's size for the next start.
@@ -4024,6 +4063,23 @@ impl Shell {
 
     /// Resume, Stop draining or a drain for a while: Go's `enabled` is the permission, as for a job's actions.
     pub fn queue_action(self: &Rc<Self>, action: QueueAction) {
+        self.change_queue(action, false);
+    }
+
+    /// The same from the tray, which the window may be closed behind: what refuses it brings the window up to say so. A
+    /// tray host is there, so this is not background mode, where the spec sends notifications.
+    pub fn queue_action_from_tray(self: &Rc<Self>, action: QueueAction) {
+        self.change_queue(action, true);
+    }
+
+    fn refused(&self, why: &str, from_tray: bool) {
+        self.toast(why);
+        if from_tray && !self.window.is_visible() {
+            self.window.present();
+        }
+    }
+
+    fn change_queue(self: &Rc<Self>, action: QueueAction, from_tray: bool) {
         let allowed = self
             .last
             .borrow()
@@ -4063,11 +4119,14 @@ impl Shell {
             return;
         }
         if self.busy.get() {
-            self.toast("The queue is still applying the last change.");
+            self.refused("The queue is still applying the last change.", from_tray);
             self.update_scheduling(None);
             return;
         }
         if self.offline.get() {
+            if from_tray {
+                self.refused(controls_copy::ERROR[1], from_tray);
+            }
             self.update_scheduling(None);
             return;
         }
@@ -4093,8 +4152,8 @@ impl Shell {
             .await;
             match result {
                 Ok(Ok(message)) => shell.toast(&message),
-                Ok(Err(error)) => shell.toast(&error.to_string()),
-                Err(_) => shell.toast("The action stopped unexpectedly."),
+                Ok(Err(error)) => shell.refused(&error.to_string(), from_tray),
+                Err(_) => shell.refused("The action stopped unexpectedly.", from_tray),
             }
             shell.resuming.set(false);
             shell
@@ -4699,7 +4758,6 @@ const LABELLED_ACTIONS_WIDTH: i32 = 560;
 const MINIMUM_WIDTH: i32 = 360;
 const MINIMUM_HEIGHT: i32 = 294;
 
-/// The bar's count, in the Mac's words.
 /// Go's action for one of the job commands.
 fn action_of<'a>(job: &'a Job, command: &str) -> Option<&'a Action> {
     let actions = &job.actions;
@@ -4725,6 +4783,7 @@ fn confirmation(job: &Job, command: &str) -> Option<Confirmation> {
     ))
 }
 
+/// The bar's count, in the Mac's words.
 fn selected_text(count: usize) -> String {
     format!("{count} selected")
 }
