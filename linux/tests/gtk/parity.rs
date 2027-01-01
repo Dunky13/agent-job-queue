@@ -31,7 +31,7 @@ pub fn the_window_says_what_the_macs_does(app: &adw::Application) {
     let shell = Shell::new(app, Source::Fixture(fixture(), None, None));
     shell.window.present();
     settle_first_layout(&shell);
-    let mut status: Value = serde_json::from_slice(&fixture()).unwrap();
+    let status: Value = serde_json::from_slice(&fixture()).unwrap();
     let render = |value: &Value| {
         shell.render(parse_status(value.to_string().as_bytes()).expect("a status"));
         pump();
@@ -57,6 +57,7 @@ pub fn the_window_says_what_the_macs_does(app: &adw::Application) {
     empty["queue"]["waiting"] = 0.into();
     render(&empty);
     assert!(!count("0"));
+    render(&status);
 
     // The window's title names the page.
     assert_eq!(shell.window.title().as_deref(), Some("Queue"));
@@ -64,11 +65,7 @@ pub fn the_window_says_what_the_macs_does(app: &adw::Application) {
     assert_eq!(shell.window.title().as_deref(), Some("System"));
     shell.show(Page::Queue);
 
-    // A job past its estimate says so to a pointer over its time.
-    let job = &mut status["jobs"][0];
-    job["elapsedTone"] = "caution".into();
-    job["prediction"]["durationSeconds"] = 1.into();
-    render(&status);
+    // The recording's running job is past its estimate, and says so to a pointer over its time.
     let over = find::<gtk::Label>(shell.window.upcast_ref(), &|label| {
         label.label().contains(", over ~")
     })
