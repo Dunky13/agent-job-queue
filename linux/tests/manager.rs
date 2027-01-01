@@ -177,7 +177,7 @@ case "$1" in
     echo launched >> "$dir/launches"
     echo '{"type":"startup","state":"starting"}'
     echo '{"type":"startup","state":"ready"}'
-    while read line; do echo '{"type":"startup","state":"failed","message":"nudged"}'; done
+    while read line; do case "$line" in *'"stop"'*) break ;; esac; echo '{"type":"startup","state":"failed","message":"nudged"}'; done
     ;;
 esac
 "#;
