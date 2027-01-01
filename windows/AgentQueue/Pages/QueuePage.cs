@@ -854,7 +854,7 @@ internal sealed class QueuePage : UserControl
 #if TEST_HOOKS
         confirming = dialog;
 #endif
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        return await DialogGate.ShowAsync(dialog) == ContentDialogResult.Primary;
     }
 
 #if TEST_HOOKS
@@ -873,7 +873,7 @@ internal sealed class QueuePage : UserControl
             if (state is { Visible: true, Confirm: { } confirm })
             {
                 confirmationShown = true;
-                _ = Dialog(confirm, confirmationToShow == "cancel", job).ShowAsync();
+                _ = DialogGate.ShowAsync(Dialog(confirm, confirmationToShow == "cancel", job));
                 return;
             }
         }

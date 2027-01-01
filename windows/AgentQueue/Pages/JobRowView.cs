@@ -17,7 +17,7 @@ namespace AgentQueue.Pages;
 /// </summary>
 internal sealed record RowCommands(Func<Job, string, ActionState, bool, Task> Request, Action<Job, bool> Show, Action<Job> OpenLog, Action<Job> OpenLearning);
 
-internal sealed class JobRowView : UserControl
+internal sealed class JobRowView : UserControl, IDetailRow
 {
     private readonly RowCommands commands;
     private readonly Border card;
@@ -233,7 +233,7 @@ internal sealed class JobRowView : UserControl
     internal void PressMenuItem(string label) =>
         new MenuFlyoutItemAutomationPeer(MenuItems.First(i => i.Text == label)).Invoke();
 
-    protected override AutomationPeer OnCreateAutomationPeer() => new JobRowPeer(this);
+    protected override AutomationPeer OnCreateAutomationPeer() => new RowPeer<JobRowView>(this);
 
     /// <summary>How many of the detail line's parts are cut with an ellipsis; the launch check wants none at the default window size.</summary>
     public int TrimmedTexts => detail.Children.OfType<TextBlock>().Count(b => b.IsTextTrimmed);
@@ -440,7 +440,7 @@ internal sealed class JobRowView : UserControl
 
     private static void Set(Button button, MenuFlyoutItem item, ActionState state, bool actionsEnabled, string name, object? focused, Control row)
     {
-        if (ReferenceEquals(focused, button) && !(state.Visible && actionsEnabled && state.Enabled)) _ = row.Focus(FocusState.Programmatic);
+        _ = FocusHandoff.Hand(focused, button, state.Visible && actionsEnabled && state.Enabled, () => row);
         var visibility = state.Visible ? Visibility.Visible : Visibility.Collapsed;
         button.Visibility = item.Visibility = visibility;
         button.IsEnabled = item.IsEnabled = actionsEnabled && state.Enabled;
