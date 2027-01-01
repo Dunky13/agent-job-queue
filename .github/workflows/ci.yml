@@ -503,6 +503,48 @@ jobs:
             linux/target
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
+  # A real GNOME Shell 46 (Wayland, headless) with the AppIndicator extension on Ubuntu 24.04 (libadwaita 1.5, the floor), the app built
+  # from source in it and installed through the package layout: the app is the app of its desktop file, the tray has its mark and
+  # menu, and AT-SPI shows every control named and none named like another. The same scripts run the other sessions by hand
+  # (scripts/linux-desktop/README.md). Not a replacement for a person at a screen; what it proves is in the WP16 handoff.
+  linux-desktop:
+    name: Linux desktop (GNOME 46 session)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/aq-desktop/cargo
+            ~/.cache/aq-desktop/target-ubuntu
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-linux-desktop-${{ hashFiles('linux/Cargo.lock', 'scripts/linux-desktop/**') }}-${{ github.sha }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ runner.arch }}-linux-desktop-${{ hashFiles('linux/Cargo.lock', 'scripts/linux-desktop/**') }}-
+            cargo-${{ runner.os }}-${{ runner.arch }}-linux-desktop-
+      - name: Build the session image and the app, start GNOME and run the checks
+        env:
+          BASE: ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+        run: bash scripts/linux-desktop.sh ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: linux-desktop-session
+          path: ~/.cache/aq-desktop/shots
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Save the Cargo cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/aq-desktop/cargo
+            ~/.cache/aq-desktop/target-ubuntu
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
   linux-app-deny:
     name: Linux app dependencies (cargo deny)
     runs-on: ubuntu-24.04
@@ -1292,7 +1334,7 @@ jobs:
 
   ci-required:
     name: ci-required
-    needs: [commit-policy, tokens, lint, macos-source-checks, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, linux-app, linux-app-deny, linux-packages, linux-package-tests, linux-repo-tests, windows-tests, windows-app-tests, windows-app, windows-app-supervise, windows-installer, windows-winget, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
+    needs: [commit-policy, tokens, lint, macos-source-checks, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, linux-app, linux-app-deny, linux-desktop, linux-packages, linux-package-tests, linux-repo-tests, windows-tests, windows-app-tests, windows-app, windows-app-supervise, windows-installer, windows-winget, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
