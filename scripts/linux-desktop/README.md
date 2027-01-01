@@ -17,6 +17,9 @@ scripts/linux-desktop.sh session ubuntu gnome-appindicator   # or: gnome (stock,
 scripts/linux-desktop.sh check ubuntu            # the checks that are the same every time (CI runs them)
 scripts/linux-desktop.sh sh ubuntu /opt/aq/session.sh shot /shots/now.png
 scripts/linux-desktop.sh down ubuntu
+
+# one finite job for a shared queue (agent-heavy run -- ...): build, the app's tests, then every session of a distribution
+AQ_DESKTOP_CONTAINER=aq-desktop-fedora scripts/linux-desktop/acceptance.sh fedora
 ```
 
 Everything the scripts write (cargo, the target directory, screenshots) goes to `CACHE` (default `~/.cache/aq-desktop`), never into the
@@ -29,10 +32,16 @@ Docker Desktop's VM needs about 2.5 GB of memory for one session; stop it (`sess
 | File | What it does |
 |---|---|
 | `session.sh` | `start gnome\|gnome-appindicator\|kde\|x11`, `as CMD` (run in the session), `shot FILE` (from the compositor), `keys KEY...` (into the compositor), `fixture ARGS` (the app on a recorded status and a private bus), `stop` |
-| `checks.sh` | GNOME identifies the window as the app's desktop file, the tray has the mark and the menu, every control is named and none named like another |
+| `checks.sh` | GNOME identifies the window as the app's desktop file, the tray has the mark and the menu, every control is named and none named like another (the CI job) |
+| `checks-background.sh` | stock GNOME: closing the window keeps the app running, a failed job is one notification, activating it opens that job (needs the queue's `agent-heavy`) |
+| `checks-kde.sh`, `checks-kde-shots.sh` | Plasma: the host, the tray and its menu over D-Bus, `Activate`, Quit, the AT-SPI audit; the pictures, in a run of their own (KWin ends on a screenshot request, see the handoff) |
+| `checks-x11.sh` | Openbox: the window class is the desktop file's `StartupWMClass`, a second launch raises the window, the Permissions page with no tray host |
+| `matrix.sh`, `pages.sh` | every page on the Mac's capture fixtures in light, dark, contrast and text 1.5 and 2, photographed from the compositor |
+| `apptests.sh` | the app's own tests (unit, desktop file, the GTK harness under Xvfb) on this distribution's toolkit |
+| `job.sh`, `acceptance.sh` | one finite, bounded job for the shared queue: a session that starts, checks, leaves its evidence and ends; `acceptance.sh DISTRO` runs build, tests and every session |
 | `atspi.py` | `tree`, `audit`, `find`, `do`, `focus`: the accessibility tree and what takes focus |
 | `keywalk.py` | presses a key again and again and says which accessible took focus (what Orca would read), or that none did |
-| `tray_check.py` | the StatusNotifierItem and its DBusMenu as a host sees them |
+| `tray_check.py`, `kde-shot.py` | the StatusNotifierItem and its DBusMenu as a host sees them (`--name`, `--click LABEL`); a KDE picture through KWin's ScreenShot2 service |
 | `mutter-input.py` | keys and the pointer through Mutter's RemoteDesktop service (GNOME) |
 | `pages.sh` | every page on the Mac's capture fixtures, photographed from the compositor, with a contact sheet |
 | `sheet.py` | the contact sheet |
