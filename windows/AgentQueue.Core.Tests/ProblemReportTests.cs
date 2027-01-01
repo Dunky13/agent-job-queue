@@ -14,11 +14,14 @@ public class ProblemReportTests
     // A made-up identity, planted where an exception carries free text: messages that look like types and frames, and data.
     private static readonly string[] Planted = ["jdoe", "JDOE-PC", "Users", "FAKESERIAL01", "ghp_plantedtoken123", "secretjob", "example.invalid", "laptop"];
 
-    private const string Message = """
+    private const string FreeText = """
         job 'npm run secretjob' of jdoe on JDOE-PC, token ghp_plantedtoken123 FAKESERIAL01
            at Microsoft.jdoe.secretjob()
          ---> System.Net.jdoe.laptop.Exception: C:\Users\jdoe https://example.invalid
         """;
+
+    // Named by its base: a nested type's name is not copied.
+    private sealed class WrongThread() : COMException(FreeText, unchecked((int)0x8001010E));
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static async Task RunAsync()
@@ -26,11 +29,11 @@ public class ProblemReportTests
         await Task.Yield();
         try
         {
-            ((Action)(() => throw new COMException(Message, unchecked((int)0x8001010E))))();
+            ((Action)(() => throw new WrongThread()))();
         }
         catch (COMException inner)
         {
-            throw new InvalidOperationException(Message, inner);
+            throw new InvalidOperationException(FreeText, inner);
         }
     }
 
@@ -117,8 +120,8 @@ public class ProblemReportTests
     }
 
     [Theory]
-    [InlineData(1, 100)]
-    [InlineData(20_000, 500)]
+    [InlineData(1, 500)] // the signature alone is too long
+    [InlineData(20_000, 100)]
     public void TheLinkStaysUnderTwoThousandAndSaysWhatItLeftOut(int summary, int signature)
     {
         var link = Here.Url(new string('é', 400), new string('é', signature), new string('é', summary), "What happened", "[the rest is on your clipboard]");

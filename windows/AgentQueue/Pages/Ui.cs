@@ -83,7 +83,10 @@ internal static class Ui
     /// </summary>
     public static Button Refresh(string name, Func<Task> run)
     {
-        var ring = Named(new ProgressRing { Width = 14, Height = 14, MinWidth = 14, MinHeight = 14, IsActive = false, Visibility = Visibility.Collapsed }, "Refreshing");
+        // The ring keeps its place while it is still, so the button (and what stands beside it) never moves.
+        var ring = Named(new ProgressRing { Width = 14, Height = 14, MinWidth = 14, MinHeight = 14, IsActive = false, Opacity = 0 }, "Refreshing");
+        // A still ring is nothing to a screen reader, which would otherwise meet a progress bar on every page.
+        AutomationProperties.SetAccessibilityView(ring, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         var content = Row(Space(1));
         content.Children.Add(ring);
         // The button's name says it; the label is not a second element to a screen reader.
@@ -100,7 +103,8 @@ internal static class Ui
             Commands.Record(AgentQueue.Core.Shell.AppCommands.Refresh);
             reading++;
             ring.IsActive = true;
-            ring.Visibility = Visibility.Visible;
+            ring.Opacity = 1;
+            AutomationProperties.SetAccessibilityView(ring, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Control);
             try
             {
                 await run();
@@ -110,7 +114,8 @@ internal static class Ui
                 if (--reading == 0)
                 {
                     ring.IsActive = false;
-                    ring.Visibility = Visibility.Collapsed;
+                    ring.Opacity = 0;
+                    AutomationProperties.SetAccessibilityView(ring, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
                 }
             }
         });

@@ -19,6 +19,8 @@ public sealed partial class MainWindow
 #if TEST_HOOKS
     internal bool FinishedAtTop => queuePage?.FinishedAtTop ?? false;
 
+    internal bool DetailIsAPage => queuePage?.InspectorIsAPage ?? false;
+
     internal double ListsOffset => queuePage?.ListsOffset ?? 0;
 
     /// <summary>The badge on Queue and the item's name, which the launch check reads.</summary>

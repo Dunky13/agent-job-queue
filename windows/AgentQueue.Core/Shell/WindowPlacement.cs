@@ -3,37 +3,45 @@ using System.Globalization;
 namespace AgentQueue.Core.Shell;
 
 /// <summary>
-/// The main window's size and place across restarts, as the Mac keeps them: written as four numbers in the app's own state, and put back only where a
-/// monitor still is, so a window is never restored where nobody can reach it.
+/// The main window's size and place across restarts, as the Mac keeps them: its size and place while neither maximized nor minimized, and whether it was maximized,
+/// written in the app's own state. It comes back on the monitor it was on with its caption in reach.
 /// </summary>
 public static class WindowPlacement
 {
-    // How much of the window's top strip must be on a monitor for a person to drag it back.
-    private const int Grip = 100, Caption = 32;
+    // A snapped window's invisible border sits this far outside its work area.
+    private const int Border = 8;
+    private const int Smallest = 100;
 
-    /// <summary>A frame as it is kept: left, top, width and height in physical pixels.</summary>
-    public static string Write(ScreenRect frame) => string.Create(CultureInfo.InvariantCulture, $"{frame.Left} {frame.Top} {frame.Width} {frame.Height}");
+    /// <summary>A frame as it is kept: left, top, width and height in physical pixels, then "maximized" when it was.</summary>
+    public static string Write(ScreenRect frame, bool maximized = false) =>
+        string.Create(CultureInfo.InvariantCulture, $"{frame.Left} {frame.Top} {frame.Width} {frame.Height}") + (maximized ? " maximized" : "");
 
-    /// <summary>The saved frame made to fit the work area its top strip is on; null when the text is not a frame or no monitor is there.</summary>
-    public static ScreenRect? Restore(string? saved, IEnumerable<ScreenRect> workAreas)
+    /// <summary>
+    /// The saved frame on the work area it is most on, made to fit it and moved wholly into it; null when the text is not a frame or no monitor has any of it,
+    /// which leaves the window centred at its usual size.
+    /// </summary>
+    public static (ScreenRect Frame, bool Maximized)? Restore(string? saved, IEnumerable<ScreenRect> workAreas)
     {
         var parts = saved?.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
+        var maximized = parts.Length == 5 && parts[4] == "maximized";
         var n = new int[4];
-        if (parts.Length != 4) return null;
+        if (parts.Length != 4 && !maximized) return null;
         for (var i = 0; i < 4; i++)
         {
             // The bound is far past any desktop and keeps the sums below from overflowing.
             if (!int.TryParse(parts[i], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out n[i]) || Math.Abs((long)n[i]) > 1_000_000) return null;
         }
         var (left, top, width, height) = (n[0], n[1], n[2], n[3]);
-        if (width < Grip || height < Caption) return null;
-        foreach (var work in workAreas)
-        {
-            var across = Math.Min(left + width, work.Right) - Math.Max(left, work.Left);
-            // A window snapped to the top edge sits a few pixels above its work area.
-            if (across < Grip || top < work.Top - Caption / 2 || top > work.Bottom - Caption) continue;
-            return new ScreenRect(left, top, left + Math.Min(width, work.Width), top + Math.Min(height, work.Height));
-        }
-        return null;
+        if (width < Smallest || height < Smallest) return null;
+        long Shown(ScreenRect work) =>
+            (long)Math.Max(0, Math.Min(left + width, work.Right) - Math.Max(left, work.Left)) * Math.Max(0, Math.Min(top + height, work.Bottom) - Math.Max(top, work.Top));
+        var areas = workAreas.ToList();
+        if (areas.Count == 0) return null;
+        var work = areas.MaxBy(Shown);
+        if (Shown(work) == 0) return null;
+        (width, height) = (Math.Min(width, work.Width), Math.Min(height, work.Height));
+        left = Math.Clamp(left, work.Left - Border, work.Right - width + Border);
+        top = Math.Clamp(top, work.Top - Border, work.Bottom - height + Border);
+        return (new ScreenRect(left, top, left + width, top + height), maximized);
     }
 }

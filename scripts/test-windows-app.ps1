@@ -332,7 +332,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ($result.queueBadge.Name -match '^Queue, (\d+) running, (\d+) waiting$' -and $result.queueBadge.Value -eq [int]$Matches[1] + [int]$Matches[2]) "the Queue item is named '$($result.queueBadge.Name)' with the badge '$($result.queueBadge.Value)'."
       Assert-That ($result.renderedRows -eq $Rows) "the Queue page drew $($result.renderedRows) job rows, expected $Rows."
       # No row's detail line is cut at the default window size (a narrowed window may shorten a part wider than the row).
-      if ($Arguments -notcontains '--window-width') { Assert-That ($result.trimmedRowTexts -eq 0) "$($result.trimmedRowTexts) parts of the rows' detail lines are cut with an ellipsis at the default window size." }
+      if ($Arguments -notcontains '--window-width' -and $Arguments -notcontains '--window-state') { Assert-That ($result.trimmedRowTexts -eq 0) "$($result.trimmedRowTexts) parts of the rows' detail lines are cut with an ellipsis at the default window size." }
     }
     Assert-That (-not $result.overflowHintShown) 'the first-run hint showed over the recorded status.'
     Assert-That ($result.overflowHintCloseName -eq 'Dismiss the notification area hint') "the first-run hint's close button is named '$($result.overflowHintCloseName)' to UI Automation, not for what it dismisses."
@@ -434,6 +434,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           @('ResumeSaysResuming', 'Resume did not have its help, or did not say Resuming while it was on its way'),
           @('RowsShowChevronAndHover', 'a row has no chevron, or no pointer-over fill'),
           @('ControlsStayInSight', 'the status, controls or meters scroll away with the lists'),
+          @('AShortPageScrollsItsControls', "a short page leaves the lists no room ($($detail.ShortPageSeen))"),
           @('RowsCompact', 'a row''s buttons do not follow its width: labels at 560 px and over, icons only below'),
           @('MenuEnabledAsGoSays', "the row menu is '$($detail.MenuItems)', expected '$($detail.ExpectedMenuItems)', each enabled as Go says"),
           @('NothingLeftOver', 'the proof left its inspector or a notice on screen for the captures'))) {
@@ -747,8 +748,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
         throw "${Name}: the quick panel proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$($proof.Seen | ConvertTo-Json -Compress)"
       }
-      # Exactly the checks the proof has (a count, so a check that silently does not run fails here): 72.
-      Assert-That ($checks.Count -eq 77) "the quick panel proof ran $($checks.Count) checks, expected 77."
+      # Exactly the checks the proof has (a count, so a check that silently does not run fails here): 78.
+      Assert-That ($checks.Count -eq 78) "the quick panel proof ran $($checks.Count) checks, expected 78."
       $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
       if ($failed.Count -gt 0) { throw "${Name}: the quick panel failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)" }
     }
@@ -848,7 +849,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           throw "${Name}: the Learning page proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
         }
         # A proof that quietly checks nothing proves nothing: the page has this many named checks.
-        Assert-That ($checks.Count -ge 127) "the Learning page proof ran $($checks.Count) checks, expected at least 127."
+        Assert-That ($checks.Count -ge 129) "the Learning page proof ran $($checks.Count) checks, expected at least 129."
         $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
         if ($failed.Count -gt 0) { throw "${Name}: the Learning page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.learning | ConvertTo-Json -Compress)" }
       }
@@ -1614,6 +1615,8 @@ foreach ($variant in 'plain', 'setup', 'dialog', 'twice') { Invoke-MenuQuitCase 
 $keptPlace = Join-Path $Output 'window-place-kept.txt'
 Remove-Item -ErrorAction SilentlyContinue $keptPlace
 Invoke-Case 'panel-proof' @('--prove-panel', '--window-state', $keptPlace) $false $false '' $false $false 'panel' $windowsShifted $windowsNow 4 4
+$kept = (Get-Content -Raw (Join-Path $Output 'panel-proof.json') | ConvertFrom-Json).frame
+if (-not (Test-Path $keptPlace) -or (Get-Content -Raw $keptPlace) -ne $kept) { throw "closing the window kept '$(Get-Content -Raw -ErrorAction SilentlyContinue $keptPlace)', not its size and place '$kept'." }
 if (-not (Test-Path $keptPlace) -or (Get-Content -Raw $keptPlace) -notmatch '^-?\d+ -?\d+ \d+ \d+$') { throw 'closing the window did not keep its size and place.' }
 # The crash prompt: offered when the window opens after a crash, once. Only the app's structured record is read; the lines here carry a made-up user,
 # computer, path, token and job text where an edited record could, and none of them may reach what the prompt shows, what is copied or the link that opens.
@@ -1674,14 +1677,18 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "updates-$theme" @('--theme', $theme, '--page', 'About and updates') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
 }
 
-# The kept place is put back where a monitor is, and one no monitor has is not.
-foreach ($case in @(@{ name = 'window-place-restored'; place = '24 16 940 620'; restored = $true }, @{ name = 'window-place-off-screen'; place = '-30000 -30000 940 620'; restored = $false })) {
+# The kept place is put back where a monitor is, one no monitor has is not, and a maximized window comes back maximized over its place.
+foreach ($case in @(@{ name = 'window-place-restored'; place = '24 16 940 620'; restored = $true; maximized = $false }, @{ name = 'window-place-off-screen'; place = '-30000 -30000 940 620'; restored = $false; maximized = $false }, @{ name = 'window-place-maximized'; place = '24 16 940 620 maximized'; restored = $false; maximized = $true })) {
   $state = Join-Path $Output "$($case.name).txt"
   Set-Content -NoNewline -Path $state -Value $case.place
   Invoke-Case $case.name @('--window-state', $state) $false
-  $frame = (Get-Content -Raw (Join-Path $Output "$($case.name).json") | ConvertFrom-Json).frame
-  if (($frame -eq $case.place) -ne $case.restored -or $frame -like '-30000 *') { throw "$($case.name): the window is at '$frame' for the kept place '$($case.place)'." }
+  $report = Get-Content -Raw (Join-Path $Output "$($case.name).json") | ConvertFrom-Json
+  if (($report.frame -eq $case.place) -ne $case.restored -or $report.frame -like '-30000 *' -or [bool]$report.maximized -ne $case.maximized) { throw "$($case.name): the window is at '$($report.frame)', maximized $($report.maximized), for the kept place '$($case.place)'." }
 }
+# A window as small as 360 by 480 still shows its rows (the controls scroll with them).
+$small = Join-Path $Output 'window-small.txt'
+Set-Content -NoNewline -Path $small -Value '0 0 360 480'
+Invoke-Case 'queue-small' @('--window-state', $small) $false
 
 foreach ($theme in 'light', 'dark') {
   # The quick panel as a click on the icon opens it, the icon's menu as a right click does, and the panel while the helpers could not start (the menu's startup line, with Retry).

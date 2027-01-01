@@ -68,7 +68,7 @@ public static class LearningWords
     public const string MergeNeedsTarget = "Add the group to keep to the selection first: use its add button or Ctrl+click it.";
 
     /// <summary>Windows: the line under the list that says how a merge starts (the Mac's also names dragging, which is not ported).</summary>
-    public const string MergeHint = "Ctrl+click groups to merge them.";
+    public const string MergeHint = "Add groups to the selection, or Ctrl+click them, to merge them.";
 
     /// <summary>Windows: what a confirmed question says when the page cannot act on it yet; it never closes without saying why.</summary>
     public const string Busy = "Agent Queue is still reading. Confirm again when it has finished.";

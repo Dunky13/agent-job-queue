@@ -13,12 +13,18 @@
       <RowDefinition Height="Auto" />
       <RowDefinition Height="*" />
     </Grid.RowDefinitions>
+    <!-- The caption's words are a header, not TitleBar.Title: the control writes its Title to the window (when its template is applied, and again as it
+         widens), over the title that names the page. -->
     <TitleBar
         x:Name="AppTitleBar"
         Grid.Row="0"
-        Title="Agent Queue"
+        AutomationProperties.Name="Agent Queue"
         IsBackButtonVisible="False"
-        IsPaneToggleButtonVisible="False" />
+        IsPaneToggleButtonVisible="False">
+      <TitleBar.LeftHeader>
+        <TextBlock Margin="16,0,0,0" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" Text="Agent Queue" />
+      </TitleBar.LeftHeader>
+    </TitleBar>
     <InfoBar
         x:Name="StartupBar"
         Grid.Row="1"

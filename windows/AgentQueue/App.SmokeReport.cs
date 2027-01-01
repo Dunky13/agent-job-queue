@@ -125,6 +125,7 @@ public partial class App
                 ["window"] = window.Title,
                 ["queueBadge"] = window.QueueBadgeShown(),
                 ["frame"] = window.Frame,
+                ["maximized"] = window.IsMaximized,
                 ["crashSummary"] = window.CrashSummary,
                 ["crashReported"] = window.CrashReported,
                 ["copyFailureSaid"] = window.CopyFailureSaid,
