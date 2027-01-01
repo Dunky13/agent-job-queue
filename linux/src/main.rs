@@ -308,6 +308,7 @@ fn main() -> ExitCode {
                         client: client.clone(),
                         env: Vec::new(),
                         throttle: RESTART_THROTTLE,
+                        grace: supervisor::STOP_GRACE,
                         own_build: buildinfo::embedded(),
                     },
                     updates.clone(),

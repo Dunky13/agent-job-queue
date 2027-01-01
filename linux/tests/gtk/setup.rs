@@ -509,6 +509,7 @@ esac
             client: Client::new(&program),
             env: Vec::new(),
             throttle: std::time::Duration::from_millis(20),
+            grace: supervisor::STOP_GRACE,
             own_build: 0,
         },
         sender,

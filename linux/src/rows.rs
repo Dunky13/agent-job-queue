@@ -570,6 +570,8 @@ impl SelectionBar {
         for (button, (_, label, _, icon)) in self.moves.iter().zip(MOVES) {
             if compact {
                 button.set_icon_name(icon);
+                // GTK keeps naming the button by the label it just dropped, which outranks the name set in `new`.
+                button.reset_relation(gtk::AccessibleRelation::LabelledBy);
             } else {
                 button.set_label(label);
             }

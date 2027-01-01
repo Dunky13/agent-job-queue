@@ -125,8 +125,33 @@ fn next<T>(channel: &async_channel::Receiver<T>, what: &str) -> T {
 /// One test runs both cases, in turn on one thread: they share the bus, the watcher's name and the default main context, and
 /// GIO hands what an owned name was given back to whichever thread next runs that context, which a second test thread would
 /// not be.
+/// How long the whole test may take; it runs in seconds.
+const BOUND: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// The app the third case started, for the watchdog to end: 0 while there is none.
+static APP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Every wait below is inside this one: a thread of its own ends the process when the test does not finish, and the app it
+/// started with it. `next` fails sooner for what it awaits, with its name.
+fn watchdog() -> std::sync::mpsc::Sender<()> {
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if wait.recv_timeout(BOUND) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("FAILED: the tray test did not finish within {BOUND:?}");
+            let app = APP.load(std::sync::atomic::Ordering::SeqCst);
+            if app > 0 {
+                // SAFETY: a signal to the one process this test started, by its ID, before it has been waited for.
+                unsafe { libc::kill(app, libc::SIGKILL) };
+            }
+            std::process::exit(101);
+        }
+    });
+    done
+}
+
 #[test]
 fn the_tray_follows_its_host() {
+    let _done = watchdog();
     the_tray_waits_for_a_watcher_that_comes_late_and_follows_it_away_and_back();
     a_watcher_without_a_host_is_no_tray_until_a_host_registers_and_again_when_it_leaves();
     the_menu_of_the_real_app_says_and_does_what_it_should();
@@ -478,6 +503,10 @@ fn the_menu_of_the_real_app_says_and_does_what_it_should() {
         .stdout(Stdio::piped())
         .spawn()
         .expect("the app starts");
+    APP.store(
+        i32::try_from(child.id()).expect("a process id"),
+        std::sync::atomic::Ordering::SeqCst,
+    );
     let stdout = std::sync::Mutex::new(child.stdout.take());
     let said = lines_of(move || {
         stdout
@@ -725,5 +754,6 @@ fn the_menu_of_the_real_app_says_and_does_what_it_should() {
         ]
     );
     assert!(app.child.wait().expect("the app ends").success());
+    APP.store(0, std::sync::atomic::Ordering::SeqCst);
     owner.leave();
 }
