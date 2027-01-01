@@ -33,6 +33,7 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
     let id = job["id"].as_i64().unwrap();
     job["list"] = "running".into();
     job["state"] = "running".into();
+    job["statusWord"] = "Running".into();
     job["actions"]["cancel"]["confirm"]["body"] = "This stops the running command.".into();
     let mut finished = running.clone();
     let cancel = &mut finished["jobs"]
@@ -82,8 +83,34 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
             }
         }
     };
+    // The question names the job as the Mac's panel does, then says Go's sentence.
+    let named = waiting["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|job| job["id"] == id)
+        .unwrap();
+    let context = [&named["project"], &named["branch"]]
+        .map(|part| part.as_str().unwrap_or_default().to_string())
+        .join(" / ");
+    let lead = format!(
+        "{}\n{context}\nJob #{id} · {}\n\n",
+        named["title"].as_str().unwrap(),
+        named["statusWord"].as_str().unwrap()
+    );
+    assert!(
+        words.starts_with(&lead),
+        "{words:?} does not start with {lead:?}"
+    );
     assert_ne!(new.body(), words);
-    assert_eq!(new.body(), "This stops the running command.");
+    let running_lead = lead.replace(
+        &format!("· {}", named["statusWord"].as_str().unwrap()),
+        "· Running",
+    );
+    assert_eq!(
+        new.body(),
+        format!("{running_lead}This stops the running command.")
+    );
     assert_eq!(new.default_response().as_deref(), Some("decline"));
     assert!(on_the_safe_button(&new));
     assert!(
@@ -93,7 +120,6 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
             .is_some_and(|text| text.ends_with("This stops the running command."))
     );
 
-    step("question: the answers");
     // A press meant for the old words goes nowhere; the new question's answer is sent, once it has been shown.
     step("question: the answers");
     let sent = shell.actions_sent();
@@ -136,7 +162,10 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
     let early = open().expect("Cancel asks first");
     render(&running);
     assert_eq!(open().as_ref(), Some(&early));
-    assert_eq!(early.body(), "This stops the running command.");
+    assert_eq!(
+        early.body(),
+        format!("{running_lead}This stops the running command.")
+    );
     assert!(!early.is_response_enabled("accept"));
     until(|| shell.question_shown() && early.is_response_enabled("accept"));
     assert!(on_the_safe_button(&early));
@@ -204,5 +233,32 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
     render(&running);
     assert!(open().is_none_or(|dialog| dialog == dismissed));
     settings.set_gtk_enable_animations(false);
+
+    // The Start question follows its job in the same way.
+    step("question: the Start question");
+    until(|| open().is_none());
+    render(&waiting);
+    shell.menu_action("start", id);
+    until(|| shell.question_shown());
+    let old = open().expect("Start now asks first");
+    assert!(old.body().starts_with(&lead));
+    render(&running);
+    until(|| open().is_some_and(|dialog| dialog != old));
+    let anew = open().expect("the replacement");
+    assert!(anew.body().starts_with(&running_lead), "{}", anew.body());
+    let mut refused = running.clone();
+    refused["jobs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|job| job["id"] == id)
+        .unwrap()["actions"]["start"]["enabled"] = false.into();
+    render(&refused);
+    assert!(!anew.is_response_enabled("accept"));
+    let sent = shell.actions_sent();
+    old.emit_by_name::<()>("response", &[&"accept"]);
+    anew.emit_by_name::<()>("response", &[&"accept"]);
+    assert_eq!(shell.actions_sent(), sent);
+    anew.force_close();
     shell.window.destroy();
 }

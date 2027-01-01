@@ -27,6 +27,8 @@ mod bulk;
 mod commands;
 #[path = "gtk/learning.rs"]
 mod learning;
+#[path = "gtk/parity.rs"]
+mod parity;
 #[path = "gtk/permissions.rs"]
 mod permissions;
 #[path = "gtk/phone.rs"]
@@ -215,12 +217,15 @@ fn main() {
     // 1. All nine pages in order, and the Settings heading.
     let mut rows = Vec::new();
     labels(shell.sidebar.upcast_ref(), &mut rows);
-    // The heading is the header of the General row, so it is a child of the list after the rows.
-    let expected: Vec<String> = Page::all()
+    // The heading is the header of the General row, so it is a child of the list after the rows. Queue carries the badge:
+    // running plus waiting jobs.
+    let queue = parse_status(&fixture()).expect("fixture parses").queue;
+    let mut expected: Vec<String> = Page::all()
         .map(|p| p.title())
         .chain([SETTINGS_HEADING])
         .map(String::from)
         .collect();
+    expected.insert(1, (queue.running + queue.waiting).to_string());
     assert_eq!(rows, expected, "sidebar rows, then the heading");
 
     // 2. The Queue page shows Go's words from the fixture.
@@ -413,6 +418,8 @@ fn main() {
 
     step("report::the_crash_prompt");
     report::the_crash_prompt(&app);
+    step("parity::the_window_says_what_the_macs_does");
+    parity::the_window_says_what_the_macs_does(&app);
 
     // 12. The desktop routes the Queue page uses: the clipboard, and opening or showing a file.
     step("desktop_routes");

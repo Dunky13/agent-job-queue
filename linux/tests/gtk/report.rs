@@ -1,7 +1,7 @@
 //! The crash prompt in the window: never over the setup window or another dialog, offered once, the Mac's words, the report
 //! copied and the form opened, and said so when the copy failed. And Report a Problem, which opens the form.
 
-use super::{fixture, pump, settle_first_layout};
+use super::{fixture, frames, pump, settle_first_layout, step};
 use adw::prelude::*;
 use agent_queue::report::{Crash, ISSUES_URL, Store, copy};
 use agent_queue::ui::{Shell, Source};
@@ -26,6 +26,12 @@ fn press(dialog: &adw::AlertDialog, words: &str) {
         }
         None
     }
+    // A person presses what has been drawn: libadwaita 1.5 opens a dialog, and can close it, from its second frame.
+    let window = dialog
+        .root()
+        .and_downcast::<adw::ApplicationWindow>()
+        .expect("the dialog is in a window");
+    frames(&window, 3);
     find(dialog.upcast_ref(), words)
         .unwrap_or_else(|| panic!("no button {words}"))
         .emit_clicked();
@@ -114,6 +120,7 @@ pub fn the_crash_prompt(app: &adw::Application) {
             .is_some_and(|url| url.starts_with(ISSUES_URL) && !url.contains("signature"))
     );
 
+    step("report: other dialog");
     // Not over another dialog: the crash is left for later.
     crashed();
     let other = adw::AlertDialog::new(Some("Other"), None);
@@ -124,6 +131,7 @@ pub fn the_crash_prompt(app: &adw::Application) {
     assert!(waiting());
     closed();
 
+    step("report: setup window");
     // Nor over the setup window; closing that offers it.
     let setup = shell.setup_window().window.clone();
     setup.present();
@@ -133,6 +141,7 @@ pub fn the_crash_prompt(app: &adw::Application) {
     setup.set_visible(false);
     until_prompt(copy::TITLE);
 
+    step("report: setup opens later");
     // A setup window that opens later takes the prompt away, and closing it gives it back.
     setup.present();
     until_none();
@@ -141,6 +150,7 @@ pub fn the_crash_prompt(app: &adw::Application) {
     let dialog = until_prompt(copy::TITLE);
     assert_eq!(dialog.body(), copy::EXPLANATION);
 
+    step("report: no browser");
     // With no browser the reason is said first, and the crash stays on offer.
     browser.set(false);
     press(&dialog, copy::REPORT);
@@ -154,6 +164,7 @@ pub fn the_crash_prompt(app: &adw::Application) {
     press(&failed, copy::CLOSE);
     until_none();
 
+    step("report: offered again");
     // Offered again at the next opening; once the form opens it is gone.
     browser.set(true);
     reopen();
@@ -165,6 +176,7 @@ pub fn the_crash_prompt(app: &adw::Application) {
     let url = opened.borrow_mut().pop().expect("the form opens");
     assert!(url.starts_with(ISSUES_URL) && url.contains("&signature=%60panic"));
 
+    step("report: declined");
     // Declined is gone too.
     let later = Shell::new(app, Source::Fixture(fixture(), None, None));
     later.use_crash_store(store.clone());
@@ -186,6 +198,7 @@ pub fn the_crash_prompt(app: &adw::Application) {
     assert!(!waiting());
     later.window.destroy();
 
+    step("report: copy fails");
     // A copy that fails is said before the form opens, with the keyboard on the safe button.
     let last = Shell::new(app, Source::Fixture(fixture(), None, None));
     last.use_crash_store(store.clone());
@@ -227,6 +240,24 @@ pub fn the_crash_prompt(app: &adw::Application) {
     assert!(!waiting());
     last.window.destroy();
     closed();
+
+    step("report: setup before a frame");
+    // A setup window that opens before the prompt has had a frame, which libadwaita 1.5 cannot close at once.
+    let early = Shell::new(app, Source::Fixture(fixture(), None, None));
+    early.window.present();
+    settle_first_layout(&early);
+    early.use_crash_store(store.clone());
+    crashed();
+    early.offer_crash();
+    assert!(early.window.visible_dialog().is_some());
+    early.setup_window().window.present();
+    while early.window.visible_dialog().is_some() {
+        glib::MainContext::default().iteration(true);
+    }
+    assert!(waiting());
+    store.settle();
+    early.setup_window().window.set_visible(false);
+    early.window.destroy();
 
     std::fs::remove_dir_all(directory).unwrap();
     shell.window.destroy();

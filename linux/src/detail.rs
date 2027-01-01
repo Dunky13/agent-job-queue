@@ -328,8 +328,7 @@ impl Detail {
     /// Shows `job`. The fields follow each reading; the output loads when another job is shown.
     pub fn show(self: &Rc<Self>, job: &Job) {
         self.name.set_label(words::name(job));
-        self.status
-            .set_label(&format!("Job #{} · {}", job.id, job.status_word));
+        self.status.set_label(&words::number_and_state(job));
         for tone in [
             crate::model::Tone::Neutral,
             crate::model::Tone::Positive,

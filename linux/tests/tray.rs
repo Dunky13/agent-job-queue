@@ -340,6 +340,41 @@ impl Menu {
         }
     }
 
+    /// A property of the item itself, as a host reads it.
+    fn property(&self, name: &str) -> glib::Variant {
+        glib::MainContext::default()
+            .block_on(self.connection.call_future(
+                Some(&self.service),
+                "/StatusNotifierItem",
+                "org.freedesktop.DBus.Properties",
+                "Get",
+                Some(&("org.kde.StatusNotifierItem", name).to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                -1,
+            ))
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+            .child_value(0)
+            .as_variant()
+            .expect("a property is a variant")
+    }
+
+    fn status(&self) -> String {
+        self.property("Status").get().expect("a string")
+    }
+
+    fn icon(&self) -> String {
+        self.property("IconName").get().expect("a string")
+    }
+
+    /// The tooltip's title: its third member.
+    fn tooltip(&self) -> String {
+        self.property("ToolTip")
+            .child_value(2)
+            .get()
+            .expect("a string")
+    }
+
     fn click(&self, label: &str) {
         let (id, _) = self
             .read()
@@ -397,7 +432,8 @@ setup)
   if [ -e "$d/cleared" ]; then echo '{{"schemaVersion":1,"action":"none"}}'
   else echo '{{"schemaVersion":1,"action":"ask","reason":"Review it","issues":[{{"id":"queue-holder","title":"Review the running queue process","detail":"Quit that process.","actions":[]}}]}}'; fi ;;
 version) echo 7 ;;
-status) cat '{fixtures}/queue.json' ;;
+status) [ -e "$d/down" ] && exit 1; cat "$d/status.json" ;;
+resume|undrain) echo "$*" >"$d/heard"; echo '{{"message":"Done."}}' ;;
 update-check) cat '{fixtures}/update-check-available-linux.json' ;;
 supervise)
   cat <>"$d/say" &
@@ -437,6 +473,25 @@ fn the_menu_of_the_real_app_says_and_does_what_it_should() {
     )
     .unwrap();
     stand_in(&dir);
+    let fixture = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests/fixtures/queue.json"),
+    )
+    .expect("fixture");
+    let fixture: serde_json::Value = serde_json::from_slice(&fixture).expect("fixture parses");
+    let effect = fixture["queue"]["actions"]["drain"]["effect"]
+        .as_str()
+        .expect("the drain's effect")
+        .to_string();
+    // Written beside and renamed, so a poll never reads half a status.
+    let status_path = dir.join("status.json");
+    let status = move |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut next = fixture.clone();
+        change(&mut next);
+        let scratch = status_path.with_extension("new");
+        std::fs::write(&scratch, next.to_string()).unwrap();
+        std::fs::rename(&scratch, &status_path).unwrap();
+    };
+    status(&|_| {});
     let mut child = Command::new(env!("CARGO_BIN_EXE_agent-queue"))
         .args(["--background", "--debug-requests"])
         .env("AGENT_QUEUE_HEAVY", dir.join("agent-heavy"))
@@ -476,15 +531,13 @@ fn the_menu_of_the_real_app_says_and_does_what_it_should() {
         .unwrap();
     let say = |line: &str| writeln!(&say, "{line}").unwrap();
 
-    let menu = Menu::of(connection, next(&items, "the app's tray item"));
-    // The queue's summary, the window's items and Quit are in every state; `head` is what the helpers add above them.
-    let whole = |head: &[Entry]| {
+    let menu = Menu::of(connection.clone(), next(&items, "the app's tray item"));
+    // The queue's summary, the window's items and Quit are in every state; `head` is what the helpers add above them and
+    // `queue` what the reading says.
+    let framed = |head: &[Entry], queue: &[Entry]| {
         let mut all = head.to_vec();
+        all.extend_from_slice(queue);
         all.extend([
-            line("Running · 1 running · 1 lease · 1 waiting"),
-            line("Fixture validation · Running"),
-            line("QA session · Leased"),
-            line("Fixture validation · Waiting"),
             Entry::Separator,
             item("Open window"),
             line("Agent Queue 0.1.0 · build 7 is available"),
@@ -495,6 +548,18 @@ fn the_menu_of_the_real_app_says_and_does_what_it_should() {
         ]);
         all
     };
+    let jobs = [
+        item("Fixture validation · Running"),
+        item("QA session · Leased"),
+        item("1 job waiting"),
+    ];
+    let mut read = vec![
+        line("Running · 1 running · 1 lease · 1 waiting"),
+        item("Over headroom"),
+        item("Swap brake"),
+    ];
+    read.extend_from_slice(&jobs);
+    let whole = |head: &[Entry]| framed(head, &read);
 
     menu.shows(
         "a setup requirement",
@@ -537,12 +602,130 @@ fn the_menu_of_the_real_app_says_and_does_what_it_should() {
     say(r#"{"type":"startup","state":"ready"}"#);
     menu.shows("ready again", &whole(&[]));
 
+    // The request log also says the notifications sent, whenever their checks end: they are kept aside.
+    let notified = RefCell::new(Vec::new());
+    let request = |what: &str| loop {
+        let line = next(&said, what);
+        if !line.starts_with("request: notification ") {
+            break line;
+        }
+        notified.borrow_mut().push(line);
+    };
+
     // What the login launch itself asked for.
-    assert_eq!(next(&said, "the launch"), "request: background");
+    assert_eq!(request("the launch"), "request: background");
     menu.click("Open window");
-    assert_eq!(next(&said, "the window"), "request: present");
+    assert_eq!(request("the window"), "request: present");
     menu.click("Settings…");
-    assert_eq!(next(&said, "the settings"), "request: settings General");
+    assert_eq!(request("the settings"), "request: settings General");
+
+    // A running job opens its detail, and a pressure note the System page.
+    menu.click("Fixture validation · Running");
+    assert_eq!(request("the job"), "request: job 1");
+    menu.click("Swap brake");
+    assert_eq!(request("the note"), "request: page System");
+
+    // The icon and the tooltip follow the Mac's rule: attention under pressure, else the queue's own mark.
+    assert_eq!(menu.icon(), "agent-queue-attention-symbolic");
+    // Pressure changes the picture alone.
+    assert_eq!(menu.status(), "Active");
+    assert_eq!(
+        menu.tooltip(),
+        "Agent Queue, 2 running, 1 waiting, over headroom, swap brake"
+    );
+
+    // Paused, with failures and no pressure: Resume is offered and the failures are said.
+    status(&|next| {
+        next["scheduler"]["notes"] = serde_json::json!([]);
+        next["queue"]["mark"] = "paused".into();
+        next["queue"]["statusWord"] = "Paused".into();
+        next["queue"]["pausedText"] = "The queue reopened paused.".into();
+        next["queue"]["recentFailures"] = 2.into();
+        next["queue"]["actions"]["resume"] = serde_json::json!({"enabled": true, "visible": true});
+    });
+    let mut paused = vec![
+        line("Paused · 1 running · 1 lease · 1 waiting"),
+        line("The queue reopened paused."),
+        item("Resume queue"),
+    ];
+    paused.extend_from_slice(&jobs);
+    paused.push(item("2 failed recently"));
+    menu.shows("paused", &framed(&[], &paused));
+    assert_eq!(menu.icon(), "agent-queue-paused-symbolic");
+    assert_eq!(menu.tooltip(), "Agent Queue, paused, 2 running, 1 waiting");
+    menu.click("2 failed recently");
+    assert_eq!(request("the failures"), "request: finished");
+    menu.click("Resume queue");
+    assert_eq!(next(&heard, "the resume"), "resume --json");
+
+    // Draining, and then with a drain file that cannot be trusted: each says why, and each has its words to end it.
+    for (error, words, mark) in [
+        (None, "Stop draining", "Draining"),
+        (
+            Some("The drain file cannot be trusted."),
+            "Remove drain file",
+            "Attention",
+        ),
+    ] {
+        status(&|next| {
+            next["scheduler"]["notes"] = serde_json::json!([]);
+            next["queue"]["mark"] = mark.to_lowercase().into();
+            next["queue"]["statusWord"] = mark.into();
+            next["queue"]["actions"]["undrain"] =
+                serde_json::json!({"enabled": true, "visible": true});
+            if let Some(error) = error {
+                next["queue"]["drainError"] = error.into();
+            } else {
+                next["queue"]["drainUntil"] = "never".into();
+            }
+        });
+        let banner = match error {
+            Some(error) => error.to_string(),
+            None => agent_queue::words::drain_banner(
+                Some("never"),
+                None,
+                effect.as_str(),
+                0.0,
+                agent_queue::words::Style::platform(),
+            ),
+        };
+        let mut draining = vec![
+            line(&format!("{mark} · 1 running · 1 lease · 1 waiting")),
+            line(&banner),
+            item(words),
+        ];
+        draining.extend_from_slice(&jobs);
+        menu.shows(words, &framed(&[], &draining));
+        menu.click(words);
+        assert_eq!(next(&heard, words), "undrain --keep-paused --json");
+    }
+    status(&|next| {
+        next["scheduler"]["notes"] = serde_json::json!([]);
+        next["queue"]["mark"] = "paused".into();
+        next["queue"]["statusWord"] = "Paused".into();
+        next["queue"]["pausedText"] = "The queue reopened paused.".into();
+        next["queue"]["recentFailures"] = 2.into();
+        next["queue"]["actions"]["resume"] = serde_json::json!({"enabled": true, "visible": true});
+    });
+    menu.shows("paused again", &framed(&[], &paused));
+
+    // A queue that cannot be reached: attention, said, and nothing offered that would change it.
+    std::fs::write(app.dir.join("down"), "").unwrap();
+    let mut unreachable = vec![line("Connection interrupted")];
+    unreachable.extend(paused.iter().map(|entry| match entry {
+        Entry::Item(text) if text == "Resume queue" => line(text),
+        other => other.clone(),
+    }));
+    menu.shows("unreachable", &framed(&[], &unreachable));
+    assert_eq!(menu.icon(), "agent-queue-attention-symbolic");
+    assert_eq!(menu.status(), "NeedsAttention");
+    assert_eq!(
+        menu.tooltip(),
+        "Agent Queue, 2 running, 1 waiting, queue unavailable"
+    );
+    std::fs::remove_file(app.dir.join("down")).unwrap();
+    status(&|_| {});
+    menu.shows("reachable again", &whole(&[]));
 
     menu.click("Quit");
     assert_eq!(next(&heard, "the helpers' stop"), r#"{"command":"stop"}"#);
@@ -559,7 +742,17 @@ fn the_menu_of_the_real_app_says_and_does_what_it_should() {
     );
     say(r#"{"type":"stopped"}"#);
     // The app's output closes when it ends.
-    while glib::MainContext::default().block_on(said.recv()).is_ok() {}
+    while let Ok(line) = glib::MainContext::default().block_on(said.recv()) {
+        notified.borrow_mut().push(line);
+    }
+    // The update notification, once, with About and updates behind its click.
+    assert_eq!(
+        *notified.borrow(),
+        [
+            "request: notification update-available opens page About and updates",
+            "request: notification update-available withdrawn",
+        ]
+    );
     assert!(app.child.wait().expect("the app ends").success());
     APP.store(0, std::sync::atomic::Ordering::SeqCst);
     owner.leave();

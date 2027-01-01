@@ -27,6 +27,8 @@ pub enum Request {
     Setup,
     /// A failure's notification: the Queue page with that job's detail open, or the Queue page when the job is gone.
     Job(i64),
+    /// The tray's "N failed recently": the Queue page at its Finished list.
+    Finished,
     /// Settings… (Ctrl+Comma, the tray): the Settings page the window is on, else General, as the Mac's `show(.settings)` does.
     Settings,
 }
@@ -275,11 +277,21 @@ pub fn serve(
     if !shows_window {
         return "background".into();
     }
+    if matches!(request, Request::Job(_) | Request::Finished) {
+        shell.decline_question();
+    }
+    if !matches!(request, Request::Present | Request::Setup) {
+        shell.show_content();
+    }
     let mut said = match request {
         Request::Present => "present".to_string(),
         Request::Page(page) => {
             shell.show(page);
             format!("page {}", page.title())
+        }
+        Request::Finished => {
+            shell.show(Page::Queue);
+            "finished".to_string()
         }
         Request::Job(id) => {
             shell.show(Page::Queue);
@@ -314,6 +326,10 @@ pub fn serve(
         shell.window.present();
         // A person opening the app sees a refusal that is still standing, in front of the window they opened.
         shell.setup_window().opened_app();
+    }
+    // After `present`: a window that was never shown has no frame to lay the list out in.
+    if request == Request::Finished {
+        shell.reveal_finished();
     }
     said
 }
