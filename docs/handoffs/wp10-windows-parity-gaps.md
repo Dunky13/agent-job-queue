@@ -9,7 +9,7 @@ A code inventory of the Mac app against the Windows app found these. The report-
 - **Window:** size and place while neither maximized nor minimized, and whether it was maximized, are kept in `%LOCALAPPDATA%\AgentQueue\app\window` when the window closes and on Quit. It comes back on the monitor it was most on, wholly inside its work area, or centred when no monitor has any of it (`WindowPlacement`). The title is "Page - Agent Queue"; the caption's "Agent Queue" is the `TitleBar`'s left header, because the control writes its own `Title` to the window.
 - **Open question:** it is redrawn from the current job or queue in Go's words (title, body, buttons, status line). New words or a button that turns off put the keyboard on the keeping button and are said; new words also drop a press under way. A job that left or was replaced under the same number turns the button off. Queue page and quick panel share this (`ConfirmDialog.AskAsync`, `OpenQuestion`); the job detail asks nothing of its own.
 - **Learning:** Ctrl+click picks a group or workload and says what is picked; a workload has the context menu. The two merge hints name Ctrl+click. A workload's name is no longer selectable, so the click and the menu reach the row.
-- **Queue page:** status, controls and meters stay above the scrolling lists; with less than about two rows left for the lists they scroll with them. The panel's "N failed recently" closes an open question and a detail that covers the lists, and scrolls to Finished.
+- **Queue page:** status, controls and meters stay above the scrolling lists; with less than about two rows left for the lists they scroll with them. The panel's "N failed recently" closes an open question and a detail that covers the lists, puts the keyboard on the first finished row and scrolls to Finished.
 - **Rows:** Queue and Learning share the chevron and the pointer-over look (fill and outline; the outline alone in a contrast theme).
 - **Small:** a ring in Refresh while it reads, at a fixed width, the tip on an overrun, help on Resume and Stop draining, "Resuming…".
 
@@ -28,5 +28,6 @@ A code inventory of the Mac app against the Windows app found these. The report-
 
 ## Limits
 
+- When a job ends while its row or button holds the keyboard of the main window behind another window, the page moves the keyboard and that brings the window forward (this also closes the quick panel). It predates this change; `ShowFinished` no longer leaves the keyboard where it can happen.
 - Signing out of Windows with the window open does not save its place.
 - Hover, High Contrast, Ctrl+click and right click with a real mouse, the ring, mixed-scale monitors and Narrator need a look on a PC.

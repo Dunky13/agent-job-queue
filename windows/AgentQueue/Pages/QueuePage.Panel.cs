@@ -45,6 +45,11 @@ internal sealed partial class QueuePage
         UpdateLayout();
         PlaceHead();
         UpdateLayout();
+        // The keyboard goes where the person asked to be. Left on a running job's row (where closing the detail puts it), it would be moved when that job ends,
+        // and moving it brings this window forward over whatever is used then, the panel included.
+        lists.BringIntoViewOnFocusChange = false;
+        _ = finished.Items.FirstOrDefault()?.FocusPart("row") ?? refresh.Focus(FocusState.Programmatic);
+        lists.BringIntoViewOnFocusChange = true;
         var top = finished.Root.TransformToVisual(body).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
         _ = lists.ChangeView(null, top, null, disableAnimation: true);
     }
