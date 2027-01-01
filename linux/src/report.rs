@@ -482,12 +482,13 @@ fn link(title: &str, fields: &[(&str, &str)], summary: &str) -> String {
 mod tests {
     use super::*;
 
-    const PLANTED: [&str; 5] = [
+    const PLANTED: [&str; 6] = [
         "jdoe",
         "jdoe-laptop",
-        "/home/jdoe/secret",
+        "secret",
+        "/srv/jdoe/secret",
         "ghp_0123456789abcdef",
-        ".cargo",
+        "cargo/registry",
     ];
 
     struct Scratch(PathBuf);
@@ -510,12 +511,12 @@ mod tests {
     fn backtrace() -> String {
         "   0: agent_queue::report::install::{{closure}}\n\
          \x20  1: core::panicking::panic_fmt\n\
-         \x20            at /home/jdoe/.cargo/registry/src/x.rs:1:1\n\
+         \x20            at /srv/jdoe/cargo/registry/src/x.rs:1:1\n\
          \x20  2: <agent_queue::tray::AgentTray as ksni::Tray>::menu::h0123456789abcdef\n\
-         \x20            at /home/jdoe/secret/linux/src/tray.rs:5:9\n\
+         \x20            at /srv/jdoe/secret/linux/src/tray.rs:5:9\n\
          \x20  3: agent_queue::ui::Shell::new::{{closure}}\n\
          \x20  4: agent_queue::ghp_0123456789abcdef@jdoe-laptop\n\
-         \x20  5: /home/jdoe/secret/agent_queue::x\n"
+         \x20  5: /srv/jdoe/secret/agent_queue::x\n"
             .to_string()
     }
 
@@ -577,7 +578,7 @@ mod tests {
     #[test]
     fn a_place_outside_the_crate_is_not_named() {
         assert_eq!(
-            own_location("/home/jdoe/.cargo/registry/src/a.rs", 1, 2),
+            own_location("/srv/jdoe/cargo/registry/src/a.rs", 1, 2),
             None
         );
         assert_eq!(own_location("library/core/src/panicking.rs", 1, 2), None);
@@ -604,11 +605,11 @@ mod tests {
         assert_eq!(store.pending_at(1_001 + OFFER_SECONDS), None);
         for altered in [
             Crash {
-                functions: vec!["agent_queue::x /home/jdoe".into()],
+                functions: vec!["agent_queue::x /srv/jdoe".into()],
                 ..crash.clone()
             },
             Crash {
-                location: Some("/home/jdoe/a.rs:1:1".into()),
+                location: Some("/srv/jdoe/a.rs:1:1".into()),
                 ..crash.clone()
             },
         ] {

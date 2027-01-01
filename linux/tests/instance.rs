@@ -532,7 +532,8 @@ fn a_panic_writes_one_entry_without_its_message() {
     let planted = [
         "jdoe",
         "jdoe-laptop",
-        "/home/jdoe/secret",
+        "secret",
+        "/srv/jdoe/secret",
         "ghp_0123456789abcdef",
     ];
     let message = planted.join(" ");
