@@ -49,6 +49,13 @@ $advice = Join-Path $root 'native/tests/fixtures/learning-advice.json'
 # The Scheduling page reads the headroom Go writes (learning-settings.json), and the Queue page's advice hint shows while the advice is about the
 # limit the queue has: Go's advice is about a limit of 2, so that capture reads the same recorded status with its limit at 2.
 $settings = Join-Path $root 'native/tests/fixtures/learning-settings.json'
+# The Learning page reads the groups and the group Go writes (learning-catalog.json, learning-empty-catalog.json, learning-detail.json and, for a group with parameters and
+# more workloads than a page, learning-significance.json, pinned by TestLearningContractGolden).
+$learningCatalog = Join-Path $root 'native/tests/fixtures/learning-catalog.json'
+$learningEmpty = Join-Path $root 'native/tests/fixtures/learning-empty-catalog.json'
+$learningDetail = Join-Path $root 'native/tests/fixtures/learning-detail.json'
+$learningSignificance = Join-Path $root 'native/tests/fixtures/learning-significance.json'
+$learningSignificantGroup = (Get-Content -Raw $learningSignificance | ConvertFrom-Json).profile.id
 # The Agents page reads the agents Go writes on Windows (agents-status-windows.json, and agents-status-registry-error-windows.json with a runner registry
 # that Go cannot load), pinned by TestWindowsIntegrationContractGolden.
 $agents = Join-Path $root 'native/tests/fixtures/agents-status-windows.json'
@@ -739,6 +746,52 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         if ($Prove -ne 'assist') { Assert-That (@($applies | Where-Object { [bool]$_.focused }).Count -eq 0) "UI Automation says $(@($applies | Where-Object { [bool]$_.focused } | ForEach-Object { $_.name }) -join ', ') has the keyboard." }
       } else {
         Assert-That ($applies.Count -eq 0) "UI Automation found Apply buttons before Send: $(($applies | ForEach-Object { $_.name }) -join ' | ')."
+      }
+    }
+    if ($Prove -like 'learning*') {
+      # Learning over the groups and the group Go wrote: what the page shows in the process, and with its proof how it behaves.
+      $learning = $result.learning
+      Assert-That ($null -ne $learning) 'the Learning page reported nothing.'
+      Assert-That ([bool]$result.learningListening) 'the Learning page is not listening to its session.'
+      Assert-That ($learning.error -eq '') "the Learning page shows the failure '$($learning.error)'."
+      Assert-That ($learning.text -cnotmatch 'Mac') "the Learning page names the Mac: $($learning.text)"
+      $groups = @(if ($learning.rows) { $learning.rows -split ' \| ' })
+      switch ($Prove) {
+        'learning-empty' {
+          Assert-That ($groups.Count -eq 0 -and $learning.status -eq 'Nothing learned yet | Learning fills as jobs run through the queue with resource monitoring on.') "the empty Learning page shows '$($learning.status)' and $($groups.Count) groups."
+          Assert-That ($learning.group -eq '' -and $learning.pageLabel -eq 'No learned workloads') "the empty page shows the group '$($learning.group)' and the label '$($learning.pageLabel)'."
+        }
+        default {
+          # The proof changes a recorded copy of the groups (a merge takes one away and two splits add two), so it ends with eight.
+          $count = if ($Prove -eq 'learning-proof') { 8 } else { 7 }
+          Assert-That ($groups.Count -eq $count -and $groups[0] -like 'Edited tests / Unknown confidence / big,Go,tests / 4 runs · 2 incomplete · peak 1 GiB · 1 CPU core · last run *') "the Learning page shows $($groups.Count) groups, the first '$($groups[0])'."
+          Assert-That ($learning.pageLabel -eq "1–$count of $count") "the page label is '$($learning.pageLabel)'."
+        }
+      }
+      switch ($Prove) {
+        'learning' { Assert-That ($learning.group -eq 'Edited tests' -and $learning.groupIsThePage -eq 'False' -and $learning.narrow -eq 'False') "the first group is '$($learning.group)', as the page: $($learning.groupIsThePage), narrow: $($learning.narrow)." }
+        'learning-parameters' {
+          Assert-That ($learning.group -eq 'project · go tests' -and $learning.groupIsThePage -eq 'False') "the group is '$($learning.group)', as the page: $($learning.groupIsThePage)."
+          foreach ($word in 'Pinned as significant', 'Kept apart by your pin. Only one workload has it.', 'Runs with it use 8× more memory than runs without it (8 against 8 runs).', 'Runs with it use 8× less memory than runs without it (8 against 8 runs).', 'Find a workload in this group') {
+            Assert-That ($learning.text.Contains($word)) "the group's parameters do not say '$word'."
+          }
+        }
+        'learning-narrow' { Assert-That ($learning.group -eq '' -and $learning.groupIsThePage -eq 'False' -and $learning.narrow -eq 'True') "a narrow window opened the group '$($learning.group)' over the list (as the page: $($learning.groupIsThePage))." }
+        'learning-group-narrow' { Assert-That ($learning.group -eq 'project · go tests' -and $learning.groupIsThePage -eq 'True' -and $learning.narrow -eq 'True') "the group '$($learning.group)' is not the page in a narrow window (as the page: $($learning.groupIsThePage))." }
+      }
+      if ($Prove -eq 'learning-proof') {
+        $proof = $result.learningProof
+        Assert-That ($null -ne $proof) 'the Learning page proof did not run.'
+        $checks = if ($proof.PSObject.Properties['Checks']) { @($proof.Checks.PSObject.Properties) } else { @() }
+        if ($proof.PSObject.Properties['Error'] -and $proof.Error) {
+          $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
+          $seenText = if ($proof.PSObject.Properties['Seen']) { $proof.Seen | ConvertTo-Json -Compress } else { '' }
+          throw "${Name}: the Learning page proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
+        }
+        # A proof that quietly checks nothing proves nothing: the page has this many named checks.
+        Assert-That ($checks.Count -ge 120) "the Learning page proof ran $($checks.Count) checks, expected at least 120."
+        $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
+        if ($failed.Count -gt 0) { throw "${Name}: the Learning page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.learning | ConvertTo-Json -Compress)" }
       }
     }
     if ($Prove -in 'permissions-state', 'permissions') {
@@ -1446,6 +1499,15 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "assist-answer-$theme" @('--theme', $theme, '--page', 'System', '--advice-fixture', $advice, '--assist-fixture', $assistPrepared, '--assist-answer', $assistAnswer, '--assist-open', '--assist-send') $true $false '' $false $false 'assist-answer' $windowsShifted $windowsNow 4 0
   Invoke-Case "assist-narrow-$theme" @('--theme', $theme, '--page', 'System', '--advice-fixture', $advice, '--assist-fixture', $assistPrepared, '--assist-answer', $assistAnswer, '--assist-open', '--assist-send', '--window-width', '700') $true $false '' $false $false 'assist-answer' $windowsShifted $windowsNow 4 0
   Invoke-Case "assist-walkthrough-$theme" @('--theme', $theme, '--page', 'System', '--advice-fixture', $advice, '--assist-fixture', $assistPrepared, '--assist-answer', $assistAnswer, '--assist-open', '--prove-assist') $true $false '' $false $false 'assist' $windowsShifted $windowsNow 4 0
+  # Learning over the groups and the group Go writes: the first group beside the list, a group with parameters and workloads to search, the list alone in a narrow window and the
+  # group as the page there, nothing learned yet, and the page's proof.
+  $learningArguments = @('--theme', $theme, '--page', 'Learning', '--learning-catalog', $learningCatalog, '--learning-detail', $learningDetail)
+  Invoke-Case "learning-$theme" $learningArguments $false $false '' $false $false 'learning' $windowsShifted $windowsNow 4 0
+  Invoke-Case "learning-parameters-$theme" @('--theme', $theme, '--page', 'Learning', '--learning-catalog', $learningCatalog, '--learning-detail', $learningSignificance, '--select-group', $learningSignificantGroup) $false $false '' $false $false 'learning-parameters' $windowsShifted $windowsNow 4 0
+  Invoke-Case "learning-narrow-$theme" ($learningArguments + @('--window-width', '700')) $false $false '' $false $false 'learning-narrow' $windowsShifted $windowsNow 4 0
+  Invoke-Case "learning-group-narrow-$theme" @('--theme', $theme, '--page', 'Learning', '--learning-catalog', $learningCatalog, '--learning-detail', $learningSignificance, '--select-group', $learningSignificantGroup, '--window-width', '700') $false $false '' $false $false 'learning-group-narrow' $windowsShifted $windowsNow 4 0
+  Invoke-Case "learning-empty-$theme" @('--theme', $theme, '--page', 'Learning', '--learning-catalog', $learningEmpty, '--learning-detail', $learningDetail) $false $false '' $false $false 'learning-empty' $windowsShifted $windowsNow 4 0
+  Invoke-Case "learning-proof-$theme" ($learningArguments + @('--prove-learning')) $false $false '' $false $false 'learning-proof' $windowsShifted $windowsNow 4 0
   Invoke-Case "permissions-allowed-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $ready, '--notifications-fixture', 'available') $false $false '' $false $false 'permissions-state' $windowsShifted $windowsNow 4 0 @{ firewallWord = 'Allowed'; notificationsWord = 'Available' }
   Invoke-Case "permissions-blocked-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $blocked, '--notifications-fixture', 'offForApp') $false $false '' $false $false 'permissions-state' $windowsShifted $windowsNow 4 0 @{ firewallWord = 'Blocked'; notificationsWord = 'Turned off' }
   Invoke-Case "permissions-changed-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $changed, '--notifications-fixture', 'available') $false $false '' $false $false 'permissions-state' $windowsShifted $windowsNow 4 0 @{ firewallWord = 'Changed'; notificationsWord = 'Available' }

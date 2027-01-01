@@ -39,6 +39,9 @@ internal interface IQueueBackend
 
     /// <summary>Ask agent's controller, harness and decoding of an answer, which a recorded queue answers from Go's recorded answers and runs no harness.</summary>
     IAssistBackend Assist { get; }
+
+    /// <summary>Learning's groups and a group, which a recorded queue answers from Go's recorded answers.</summary>
+    ILearningBackend Learning { get; }
 }
 
 internal sealed class CliBackend(QueueClient client) : IQueueBackend
@@ -54,13 +57,14 @@ internal sealed class CliBackend(QueueClient client) : IQueueBackend
     public Task<string> ReadLogAsync(string path, CancellationToken cancellation) => LogTail.ReadAsync(path, cancellation);
     public IDesktop Desktop { get; } = new ShellDesktop();
     public IAssistBackend Assist { get; } = new AssistBackend(client, new WindowsAssistHarness());
+    public ILearningBackend Learning { get; } = new LearningBackend(client);
 }
 
 /// <summary>
 /// A recorded status for the screenshots and the launch check. A change it accepts is applied to the recorded status, as
 /// the daemon would: Run next moves the job to the front of its lane, so the real change path can be exercised end to end.
 /// </summary>
-internal sealed class FixtureBackend(string path, string? advicePath = null, string? settingsPath = null, string? agentsPath = null, string? agentsRefusal = null, string? phonePath = null, Func<NotificationAnswer>? notificationReader = null, string? assistPath = null, string? assistAnswerPath = null) : IQueueBackend
+internal sealed class FixtureBackend(string path, string? advicePath = null, string? settingsPath = null, string? agentsPath = null, string? agentsRefusal = null, string? phonePath = null, Func<NotificationAnswer>? notificationReader = null, string? assistPath = null, string? assistAnswerPath = null, string? learningCatalogPath = null, string? learningDetailPath = null) : IQueueBackend
 {
     private System.Text.Json.Nodes.JsonObject? state, settings, agents;
 
@@ -273,6 +277,11 @@ internal sealed class FixtureBackend(string path, string? advicePath = null, str
 
     public IAssistBackend Assist => RecordedAssist;
 
+    /// <summary>Learning over Go's recorded catalog and group; with no recorded answers it has none to give.</summary>
+    public RecordedLearning? RecordedLearning { get; } = learningCatalogPath is not null && learningDetailPath is not null ? new RecordedLearning(learningCatalogPath, learningDetailPath) : null;
+
+    public ILearningBackend Learning => RecordedLearning is { } recorded ? recorded : new NoLearning();
+
     /// <summary>A read of a log to hold open and a status read to fail, which the launch check uses to prove what happens meanwhile.</summary>
     public TaskCompletionSource<string>? HeldRead { get; set; }
     public bool FailNextStatus { get; set; }
@@ -375,5 +384,17 @@ internal sealed class PendingBackend : IQueueBackend
     public IDesktop Desktop { get; } = new RecordingDesktop();
 
     public IAssistBackend Assist { get; } = new RecordedAssist(null, null);
+
+    public ILearningBackend Learning { get; } = new NoLearning();
 }
 #endif
+
+/// <summary>A recorded queue with no recorded groups: every read says so, and the page tells it.</summary>
+internal sealed class NoLearning : ILearningBackend
+{
+    public Task<LearningCatalog> CatalogAsync(int offset, string query, LearningFilter filter, CancellationToken cancellation) => throw new ClientException("The recorded queue has no learned workloads.");
+
+    public Task<LearningDetail> DetailAsync(string id, (string Query, int Offset)? members, CancellationToken cancellation) => throw new ClientException("The recorded queue has no learned workloads.");
+
+    public Task<LearningDetail> ChangeAsync(LearningChange change, CancellationToken cancellation) => throw new ClientException(LearningWords.Recorded);
+}

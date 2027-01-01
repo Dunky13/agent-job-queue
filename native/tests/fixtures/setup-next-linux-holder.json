@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "action": "ask",
+  "reason": "An unowned queue process holds queue-daemon.lock; setup refused: holder 7 runs /usr/bin/agent-heavy. Quit the process named above (pgrep -a agent- lists the queue's programs, but the other lines may be running jobs), then check again.",
+  "issues": [
+    {
+      "id": "queue-holder",
+      "title": "Review the running queue process",
+      "detail": "An unowned queue process holds queue-daemon.lock; setup refused: holder 7 runs /usr/bin/agent-heavy. Quit the process named above (pgrep -a agent- lists the queue's programs, but the other lines may be running jobs), then check again.",
+      "actions": []
+    }
+  ]
+}

@@ -69,7 +69,9 @@ fn command(bus_address: &str, dir: &Path, args: &[&str]) -> Command {
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("XDG_RUNTIME_DIR", dir)
         .env("GSK_RENDERER", "cairo")
-        .env("GTK_A11Y", "none");
+        .env("GTK_A11Y", "none")
+        // A debug build honors this; the live app must look only beside itself, where a test build has no `agent-heavy`.
+        .env_remove("AGENT_QUEUE_HEAVY");
     command
 }
 
@@ -83,11 +85,19 @@ impl Running {
     fn start(bus: &Bus, extra: &[&str]) -> Self {
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests/fixtures/queue.json");
-        Self::start_on(bus, &fixture, extra)
+        Self::start_on(bus, Some(&fixture), extra)
     }
 
-    fn start_on(bus: &Bus, fixture: &Path, extra: &[&str]) -> Self {
-        let mut args = vec!["--fixture", fixture.to_str().unwrap(), "--debug-requests"];
+    /// The live app: no recording, so it looks for `agent-heavy` beside itself.
+    fn start_live(bus: &Bus, extra: &[&str]) -> Self {
+        Self::start_on(bus, None, extra)
+    }
+
+    fn start_on(bus: &Bus, fixture: Option<&Path>, extra: &[&str]) -> Self {
+        let mut args = vec!["--debug-requests"];
+        if let Some(fixture) = fixture {
+            args.extend(["--fixture", fixture.to_str().unwrap()]);
+        }
         args.extend_from_slice(extra);
         let mut child = command(&bus.address, &bus.dir, &args)
             .stdout(Stdio::piped())
@@ -290,6 +300,23 @@ fn a_second_launch_reaches_the_app_that_is_open_and_asks_it_for_what_it_wants() 
     assert!(app.is_running(), "the first app is still the one running");
 }
 
+/// The program is missing (a test build has none beside it): the app does not exit silently, it opens and serves its requests, and the
+/// setup page (which the manager tests show it gets) says what to do.
+#[test]
+fn an_app_started_without_agent_heavy_still_opens_and_is_served() {
+    let _one = serial();
+    let bus = Bus::start("noheavy");
+    let mut app = Running::start_live(&bus, &[]);
+    assert_eq!(app.next("its own launch"), "request: present");
+    let (status, errors) = launch(&bus, &["--setup"]);
+    assert!(status.success(), "{status:?}: {errors}");
+    assert_eq!(app.next("--setup"), "request: setup");
+    assert!(
+        app.is_running(),
+        "the app did not exit for want of agent-heavy"
+    );
+}
+
 #[test]
 fn a_login_launch_runs_without_a_window_and_a_later_launch_shows_it() {
     let _one = serial();
@@ -464,7 +491,7 @@ fn a_state_that_needs_attention_is_a_notification_while_nothing_shows_it_and_the
     // A login launch has no window, and the private bus has no tray host: background mode. The queue needs attention from the
     // first reading, so the one notification is sent, with the Queue page as what it opens. Which of the two lines comes first
     // is the app's own order, so both are awaited.
-    let mut app = Running::start_on(&bus, &fixture, &["--background"]);
+    let mut app = Running::start_on(&bus, Some(&fixture), &["--background"]);
     let mut first = [app.next("its login launch"), app.next("the notification")];
     first.sort();
     assert_eq!(
@@ -489,7 +516,7 @@ fn a_launch_that_shows_the_window_sends_no_notification() {
     let _one = serial();
     let bus = Bus::start("attention-window");
     let fixture = attention_fixture(&bus);
-    let mut app = Running::start_on(&bus, &fixture, &[]);
+    let mut app = Running::start_on(&bus, Some(&fixture), &[]);
     assert_eq!(app.next("its own launch"), "request: present");
     // The next thing the app says is the next request it serves: a notification sent before it would be said first.
     let (status, errors) = launch(&bus, &["--page", "Scheduling"]);

@@ -22,8 +22,18 @@ internal sealed class JobListPeer(JobListPanel owner) : FrameworkElementAutomati
     protected override string GetClassNameCore() => nameof(JobListPanel);
 }
 
-// A row opens the job's detail, so it is invokable, and the row whose detail is open is the selected item of its list.
-internal sealed class JobRowPeer(JobRowView owner) : FrameworkElementAutomationPeer(owner), IInvokeProvider, ISelectionItemProvider
+/// <summary>A row that opens a detail beside its list: the Queue's job rows and Learning's groups.</summary>
+internal interface IDetailRow
+{
+    bool IsSelected { get; }
+
+    /// <summary>Shows the row's detail; <paramref name="moveFocus"/> says whether the keyboard goes into it.</summary>
+    void Activate(bool moveFocus);
+}
+
+// A row opens its detail, so it is invokable, and the row whose detail is open is the selected item of its list. One peer for every such row, so what it does cannot
+// differ between the pages.
+internal sealed class RowPeer<T>(T owner) : FrameworkElementAutomationPeer(owner), IInvokeProvider, ISelectionItemProvider where T : Control, IDetailRow
 {
     protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.ListItem;
 
@@ -39,7 +49,7 @@ internal sealed class JobRowPeer(JobRowView owner) : FrameworkElementAutomationP
 
     public bool IsSelected => owner.IsSelected;
 
-    // The sections are separate lists and only one job's detail is open, so there is no container to name.
+    // The sections are separate lists and only one detail is open, so there is no container to name.
     public IRawElementProviderSimple SelectionContainer => null!;
 
     // Selecting a row shows its detail without taking the keyboard from the screen reader's cursor.
@@ -56,7 +66,7 @@ internal sealed class JobRowPeer(JobRowView owner) : FrameworkElementAutomationP
         RaiseAutomationEvent(AutomationEvents.SelectionItemPatternOnElementSelected);
     }
 
-    protected override string GetClassNameCore() => nameof(JobRowView);
+    protected override string GetClassNameCore() => typeof(T).Name;
 
     protected override int GetPositionInSetCore() => AutomationProperties.GetPositionInSet(Owner);
 

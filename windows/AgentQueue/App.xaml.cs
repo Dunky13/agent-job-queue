@@ -76,7 +76,7 @@ public partial class App : Application, IDisposable
     {
         IQueueBackend backend = options.StatusFixture is { } fixture
             ? new FixtureBackend(fixture, options.AdviceFixture, options.SettingsFixture, options.AgentsFixture, options.AgentsUnavailable, options.PhoneFixture,
-                RecordedNotifications(options.NotificationsFixture), options.AssistFixture, options.AssistAnswer)
+                RecordedNotifications(options.NotificationsFixture), options.AssistFixture, options.AssistAnswer, options.LearningCatalog, options.LearningDetail)
 #if TEST_HOOKS
             : options.StartupFixture is not null ? new PendingBackend()
 #endif
