@@ -249,11 +249,14 @@ struct Question {
 /// Told the tray's update line.
 pub type LineHook = Box<dyn Fn(Option<String>)>;
 
+/// Copies the crash report; `false` when it could not.
+pub type CopyHook = Box<dyn Fn(&str) -> bool>;
+
 pub struct Shell {
     /// Where a crash waits to be offered.
     crash_store: RefCell<report::Store>,
     /// How the report is copied, when a test or capture replaces the clipboard.
-    crash_copy: RefCell<Option<Box<dyn Fn(&str) -> bool>>>,
+    crash_copy: RefCell<Option<CopyHook>>,
     selection: SelectionBar,
     /// The waiting jobs picked to move together.
     picked: RefCell<HashSet<i64>>,
@@ -3921,7 +3924,7 @@ impl Shell {
     }
 
     #[doc(hidden)]
-    pub fn set_crash_copy(&self, copy: Box<dyn Fn(&str) -> bool>) {
+    pub fn set_crash_copy(&self, copy: CopyHook) {
         *self.crash_copy.borrow_mut() = Some(copy);
     }
 
