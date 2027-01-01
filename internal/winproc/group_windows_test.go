@@ -390,12 +390,15 @@ func TestWindowsStartedGroupsLeaveNoHandlesOpen(t *testing.T) {
 		_ = cmd.Wait()
 	}
 	cycle()
-	const cycles = 20
+	const cycles = 40
 	before := handleCount(t)
 	for range cycles {
 		cycle()
 	}
-	if after := handleCount(t); after > before+cycles/4 {
-		t.Fatalf("%d cycles grew the handle count from %d to %d, a leak of about %d a cycle", cycles, before, after, (after-before)/cycles)
+	// A leak costs at least one handle a cycle, and the leak this test names, a process and a Job Object handle, costs two: the count grows by at least the number of
+	// cycles. Half of that is the limit, so one runtime handle that was open at the start and closed by the end cannot hide a leak, and it is well above the Go runtime's
+	// own threads and timers, which came and went with the cycles (a run once grew by 6).
+	if after := handleCount(t); after >= before+cycles/2 {
+		t.Fatalf("%d cycles grew the handle count from %d to %d, a leak of at least one handle every two cycles", cycles, before, after)
 	}
 }
