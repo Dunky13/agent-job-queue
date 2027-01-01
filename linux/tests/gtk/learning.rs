@@ -54,6 +54,31 @@ fn texts(widget: &impl IsA<gtk::Widget>) -> Vec<String> {
     out
 }
 
+/// A flow box wraps its children at the width it is given, so its height is the height that width asks for. One that measured a
+/// single line at the width of the page and was then given only its natural width, which is its widest child's (`halign` start),
+/// wrapped every chip onto its own line over what follows: seen on GNOME 46 and libadwaita 1.5.
+fn assert_flow_boxes_fit(widget: &gtk::Widget, what: &str) {
+    if !widget.is_visible() {
+        return;
+    }
+    if let Some(flow) = widget.downcast_ref::<gtk::FlowBox>()
+        && flow.width() > 0
+    {
+        let (needs, ..) = flow.measure(gtk::Orientation::Vertical, flow.width());
+        assert!(
+            flow.height() >= needs,
+            "{what}: a flow box is {}x{} and needs {needs} high at that width",
+            flow.width(),
+            flow.height()
+        );
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        assert_flow_boxes_fit(&c, what);
+        child = c.next_sibling();
+    }
+}
+
 fn has(texts: &[String], want: &str) -> bool {
     texts.iter().any(|t| t == want)
 }
@@ -327,6 +352,10 @@ fn recorded(app: &adw::Application) {
         has(first, "big") && has(first, "Go") && has(first, "tests"),
         "{first:?}"
     );
+    // The chips of each group lie on the lines their width gives them, and the row is as high as they are.
+    for (_, row) in &rows {
+        assert_flow_boxes_fit(row.upcast_ref(), "a group row, wide");
+    }
     assert_eq!(controls.page_label.text(), "1–7 of 7");
     assert!(!controls.previous.is_sensitive() && !controls.next.is_sensitive());
 
@@ -742,6 +771,10 @@ fn narrow_layout(app: &adw::Application) {
     assert!(row.has_css_class("aq-selected"));
     // The list under the pane takes no focus, on libadwaita 1.5 and 1.6 as on 1.7 (the Queue's inspector does the same).
     assert!(!page.content_can_focus(), "the covered list is inert");
+    assert!(
+        page.widget.sidebar().is_some_and(|pane| pane.can_focus()),
+        "an open pane takes focus"
+    );
     // The group fits the window, and the Close button is on screen.
     allocated(&shell, controls.close);
     assert!(
@@ -780,6 +813,10 @@ fn narrow_layout(app: &adw::Application) {
     pump();
     assert!(page.selected().is_none(), "the group closed with its pane");
     assert!(page.content_can_focus());
+    assert!(
+        page.widget.sidebar().is_some_and(|pane| !pane.can_focus()),
+        "a closed pane takes no focus"
+    );
     assert!(!row.has_css_class("aq-selected"));
     wait_for_focus(&shell, &row);
     assert!(!shell.escape(), "the next Escape is not swallowed");

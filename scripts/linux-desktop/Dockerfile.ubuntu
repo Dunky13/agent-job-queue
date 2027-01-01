@@ -1,0 +1,15 @@
+# Ubuntu 24.04 (libadwaita 1.5, GNOME Shell 46) with the AppIndicator extension, for scripts/linux-desktop.sh.
+# syntax=docker/dockerfile:1
+ARG BASE=ubuntu:24.04
+FROM ${BASE}
+ENV DEBIAN_FRONTEND=noninteractive
+RUN --mount=type=cache,target=/var/cache/apt --mount=type=cache,target=/var/lib/apt/lists \
+    rm -f /etc/apt/apt.conf.d/docker-clean && apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+      build-essential pkg-config libgtk-4-dev libadwaita-1-dev rustup ca-certificates curl \
+      dbus dbus-user-session at-spi2-core python3-gi gir1.2-atspi-2.0 orca speech-dispatcher \
+      xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk adwaita-icon-theme librsvg2-common \
+      gsettings-desktop-schemas dconf-gsettings-backend fonts-noto-core gnome-shell gnome-shell-extension-appindicator \
+      mutter-common jq procps util-linux locales libglib2.0-bin \
+      libgl1-mesa-dri libegl-mesa0 libglx-mesa0 libgbm1 xdg-utils xwayland x11-xkb-utils xvfb x11-utils openbox xdotool imagemagick dex \
+ && locale-gen en_US.UTF-8
+ENV LANG=en_US.UTF-8

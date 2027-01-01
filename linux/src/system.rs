@@ -175,6 +175,19 @@ pub fn announce_is_skipped(on: &impl IsA<gtk::Widget>) -> bool {
     context.is_none_or(|context| context.type_().name() == "GtkTestATContext")
 }
 
+/// Names a widget for a screen reader. `GtkButton`, `GtkToggleButton`, `GtkLinkButton`, `GtkDropDown` and the Adwaita rows are
+/// labelled by their own label through a `labelled-by` relation, and that relation outranks the label property in the name a screen
+/// reader gets (seen on GTK 4.14, Ubuntu 24.04): setting only the property left every row's button named "Cancel" where "Cancel
+/// job 7" was meant. So the relation goes first; it is no-op on a widget that has none.
+pub trait AccessibleName: IsA<gtk::Accessible> {
+    fn accessible_name(&self, name: &str) {
+        self.reset_relation(gtk::AccessibleRelation::LabelledBy);
+        self.update_property(&[gtk::accessible::Property::Label(name)]);
+    }
+}
+
+impl<T: IsA<gtk::Accessible>> AccessibleName for T {}
+
 /// The one way this app asks a screen reader to say something. Where GTK has no accessibility backend there is no screen
 /// reader to tell, so the call is left out (see `announce_is_skipped`); the visible text is shown either way.
 pub(crate) fn announce(
@@ -370,6 +383,11 @@ impl Meter {
             ])
             .hexpand(true)
             .halign(gtk::Align::End)
+            // The title, the pressure word and this add up to more than the 360 px window has; this is the one that gives, at
+            // its words (its least width is its longest word: broken inside a word it would be squeezed to a letter a line).
+            .wrap(true)
+            .xalign(1.0)
+            .justify(gtk::Justification::Right)
             .build();
         let header = gtk::Box::builder().spacing(8).build();
         header.append(&title);
@@ -454,6 +472,23 @@ impl Meter {
     }
 }
 
+/// A status page keeps its whole height. Its own scroller reports a least height of about 54 px (libadwaita 1.5), and a page that
+/// is taller than the window gives each child its least: the empty list under "Using the most", on any machine that has room, was
+/// squeezed to the top half of its icon, with its words gone. Without scrolling of its own its least height is its natural one.
+fn whole(page: &adw::StatusPage) {
+    fn walk(widget: &gtk::Widget) {
+        if let Some(scroller) = widget.downcast_ref::<gtk::ScrolledWindow>() {
+            scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Never);
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            walk(&c);
+            child = c.next_sibling();
+        }
+    }
+    walk(page.upcast_ref());
+}
+
 /// An app or category using much of the machine, with what to do about it (the Mac's `HogRow`). Rows open nothing.
 fn hog_row(hog: &Hog) -> (gtk::ListBoxRow, String) {
     let name = gtk::Label::builder()
@@ -484,6 +519,10 @@ fn hog_row(hog: &Hog) -> (gtk::ListBoxRow, String) {
             style::tone_class(Tone::Neutral).as_str(),
         ])
         .valign(gtk::Align::Center)
+        // The name, the kind and these numbers add up to more than a 360 px window has: the numbers are what wrap, at their words.
+        .wrap(true)
+        .xalign(1.0)
+        .justify(gtk::Justification::Right)
         .build();
     let top = gtk::Box::builder().spacing(8).build();
     top.append(&name);
@@ -516,7 +555,7 @@ fn hog_row(hog: &Hog) -> (gtk::ListBoxRow, String) {
         .selectable(false)
         .build();
     let spoken = spoken.join(", ");
-    row.update_property(&[gtk::accessible::Property::Label(&spoken)]);
+    row.accessible_name(&spoken);
     (row, spoken)
 }
 
@@ -570,12 +609,14 @@ impl System {
             group
         };
         let status = |icon: &str, title: &str, message: &str| {
-            adw::StatusPage::builder()
+            let page = adw::StatusPage::builder()
                 .icon_name(icon)
                 .title(title)
                 .description(words::platform(message))
                 .css_classes(["compact"])
-                .build()
+                .build();
+            whole(&page);
+            page
         };
 
         let unavailable_page = status(
@@ -602,6 +643,10 @@ impl System {
         let brake_word = gtk::Label::builder()
             .css_classes(["caption-heading"])
             .valign(gtk::Align::Center)
+            // Beside the row's title and reason in a 360 px window: wraps, at its words, before it pushes the row past the edge.
+            .wrap(true)
+            .xalign(1.0)
+            .justify(gtk::Justification::Right)
             .build();
         brake.add_suffix(&brake_word);
         let now = adw::ActionRow::builder()
@@ -931,6 +976,12 @@ impl System {
             self.hog_empty
                 .set_description(Some(&words::platform(message)));
         }
+    }
+
+    /// The empty list's status page, for the tests that look at its height.
+    #[doc(hidden)]
+    pub fn hogs_empty_page(&self) -> gtk::Widget {
+        self.hog_empty.clone().upcast()
     }
 
     fn advice_update(&self, view: &AdviceView) {
@@ -1280,8 +1331,7 @@ impl HostMeters {
         .filter(|part| !part.is_empty())
         .collect();
         let spoken = spoken.join(". ");
-        self.root
-            .update_property(&[gtk::accessible::Property::Label(&spoken)]);
+        self.root.accessible_name(&spoken);
         *self.spoken.borrow_mut() = spoken;
     }
 

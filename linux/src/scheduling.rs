@@ -10,6 +10,7 @@
 use crate::model::{Advice, ChoiceAction, Settings, Snapshot, Tone};
 use crate::pages::Page;
 use crate::style;
+use crate::system::AccessibleName;
 use crate::system::{Notice, caption};
 use crate::words;
 use adw::prelude::*;
@@ -176,7 +177,7 @@ impl Pickers {
             let dropdown = gtk::DropDown::builder()
                 .model(&gtk::StringList::new(&[]))
                 .build();
-            dropdown.update_property(&[gtk::accessible::Property::Label(name)]);
+            dropdown.accessible_name(name);
             dropdown
         };
         let limit = dropdown(copy::PICKERS[2]);
@@ -276,11 +277,10 @@ impl Pickers {
         if let Some(advice) = shown {
             self.hint.set_label(&advice.hint);
             self.hint.set_tooltip_text(Some(&advice.reason));
-            self.hint
-                .update_property(&[gtk::accessible::Property::Label(&words::fill(
-                    copy::PICKERS[5],
-                    &[advice.hint.clone(), advice.reason.clone()],
-                ))]);
+            self.hint.accessible_name(&words::fill(
+                copy::PICKERS[5],
+                &[advice.hint.clone(), advice.reason.clone()],
+            ));
         }
     }
 
@@ -393,7 +393,7 @@ impl Scheduling {
                 .model(&gtk::StringList::new(&[]))
                 .build();
             if let Some(name) = name {
-                row.update_property(&[gtk::accessible::Property::Label(name)]);
+                row.accessible_name(name);
             }
             row
         };
@@ -420,8 +420,8 @@ impl Scheduling {
         let memory = headroom_row(copy::HEADROOM[2], hooks, crate::client::Headroom::Memory);
         let cpu = headroom_row(copy::HEADROOM[3], hooks, crate::client::Headroom::Cpu);
         let name = |title: &str| words::fill(copy::HEADROOM_NAME, &[title.to_string()]);
-        memory.update_property(&[gtk::accessible::Property::Label(&name(copy::HEADROOM[2]))]);
-        cpu.update_property(&[gtk::accessible::Property::Label(&name(copy::HEADROOM[3]))]);
+        memory.accessible_name(&name(copy::HEADROOM[2]));
+        cpu.accessible_name(&name(copy::HEADROOM[3]));
         let headroom_missing =
             crate::system::label(&["callout", &style::tone_class(Tone::Neutral)]);
         headroom_missing.set_label(copy::READING);

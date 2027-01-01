@@ -221,9 +221,13 @@ fn main() {
         "row buttons follow Go's visible actions in order"
     );
 
-    // 3. Every page opens and its title follows.
+    // 3. Every page opens and its title follows. A name a screen reader is meant to get is the only one it can get: a widget that
+    // sets the label property and is also labelled by its own label (a button's, a drop-down's, a row's title) is named by the
+    // label, not by the property, so none may have both (`AccessibleName`; seen on GTK 4.14).
+    assert_no_competing_names(shell.window.upcast_ref(), "the Queue page");
     for page in Page::all() {
         shell.show(page);
+        assert_no_competing_names(shell.window.upcast_ref(), page.title());
     }
 
     // 4. Tone colors come from the tokens, light and dark.
@@ -354,6 +358,7 @@ fn main() {
     queue_rows(&shell);
     queue_review(&shell);
     the_overflow_guard_fires(&shell);
+    tab_skips_a_closed_inspector(&shell);
 
     // 12. The desktop routes the Queue page uses: the clipboard, and opening or showing a file.
     desktop_routes(&shell);
@@ -402,6 +407,9 @@ fn main() {
     // words with Go's requirements, and what it does as the answers change.
     setup::setup_page(&app);
 
+    // 26. Nothing is cut off: the narrowest window at the default text size, and the desktop's larger text sizes.
+    nothing_is_cut_off(&app);
+
     // Steps that count before and after assert their own span; this one is the whole run, so a warning in a step that does not
     // count (or between steps) fails too.
     assert_eq!(
@@ -411,7 +419,7 @@ fn main() {
         WARNED.lock().unwrap()
     );
 
-    println!("ok: 25 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    println!("ok: 26 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
 /// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,
@@ -722,6 +730,53 @@ fn queue_changes(shell: &Rc<Shell>) {
     render_and_check(shell, &done, "a finished job left the list");
 }
 
+/// Tab through the whole window with the job detail closed: focus is never in the pane. Seen on GNOME 46 (libadwaita 1.5), where
+/// Tab went from the last row into six controls of the closed job detail, Done and Open log among them, with nothing on the
+/// screen to show where focus was.
+fn tab_skips_a_closed_inspector(shell: &Rc<Shell>) {
+    shell.show(Page::Queue);
+    shell.hide_inspector_as_libadwaita_does();
+    frames(&shell.window, 10);
+    let pane = shell.inspector_pane().expect("the job detail pane");
+    for direction in [
+        gtk::DirectionType::TabForward,
+        gtk::DirectionType::TabBackward,
+    ] {
+        let mut stops = Vec::new();
+        for _ in 0..80 {
+            let moved = shell.window.child_focus(direction);
+            let focus = gtk::prelude::GtkWindowExt::focus(&shell.window);
+            // Focus is somewhere after every press: the last stop one way is followed by the first stop, not by nothing.
+            let Some(focus) = focus else {
+                panic!(
+                    "{direction:?}: focus was lost after {} stops (child_focus said {moved}); the last was {:?}",
+                    stops.len(),
+                    stops.last()
+                );
+            };
+            assert!(
+                !focus.is_ancestor(&pane) && focus != pane,
+                "{direction:?} moved focus into the closed job detail: a {} ({:?})",
+                focus.type_().name(),
+                focus.tooltip_text()
+            );
+            stops.push(format!(
+                "{} {:?}",
+                focus.type_().name(),
+                focus
+                    .downcast_ref::<gtk::Button>()
+                    .and_then(|b| b.label())
+                    .or_else(|| focus.tooltip_text())
+            ));
+        }
+        assert!(
+            stops.len() > 10,
+            "{direction:?} walked through {} stops",
+            stops.len()
+        );
+    }
+}
+
 /// The guard shown to catch, not only to pass: at 490 px, with the navigation pane held open as the old 400 sp breakpoint left it,
 /// the split view needs more width than the window gives it.
 fn the_overflow_guard_fires(shell: &Rc<Shell>) {
@@ -823,6 +878,31 @@ fn lookup(widget: &gtk::Label, name: &str) -> gtk::gdk::RGBA {
         .style_context()
         .lookup_color(name)
         .unwrap_or_else(|| panic!("{name} is not defined"))
+}
+
+/// Fails for a button with its own label, a drop-down, a link button or a toggle that has both a label property and a labelled-by
+/// relation: a screen reader takes the relation, so the name the app set never reaches it. (A button with another widget as its
+/// child is named by the property, and GTK puts the relation back on it when it is shown; that one is not the case.)
+fn assert_no_competing_names(widget: &gtk::Widget, on: &str) {
+    let accessible = widget.upcast_ref::<gtk::Accessible>();
+    let labelled_by_itself = widget.is::<gtk::DropDown>()
+        || widget
+            .downcast_ref::<gtk::Button>()
+            .is_some_and(|b| b.label().is_some());
+    assert!(
+        !(labelled_by_itself
+            && gtk::test_accessible_has_property(accessible, gtk::AccessibleProperty::Label)
+            && gtk::test_accessible_has_relation(accessible, gtk::AccessibleRelation::LabelledBy)),
+        "{on}: a {} ({:?}, {:?}) has a label property and a labelled-by relation, so a screen reader does not get the property",
+        widget.type_().name(),
+        widget.downcast_ref::<gtk::Button>().and_then(|b| b.label()),
+        widget.tooltip_text()
+    );
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        assert_no_competing_names(&c, on);
+        child = c.next_sibling();
+    }
 }
 
 /// The visible row action buttons, in widget order.
@@ -1265,6 +1345,172 @@ fn install_warning_watchers() {
             WARNED.lock().unwrap().push(message.to_string());
         },
     );
+}
+
+/// The narrowest window and the desktop's text size at 1.5 and at 2, with every page holding what a real reading gives it (the
+/// Mac's capture fixture and Go's recorded answers): no page has a label or button that starts inside the window and ends past
+/// its right edge, and the window's least width grows with the text (360 px is for the default size). Seen on GNOME 46: at a text
+/// scale of 2 the window stayed at 500 px and "1 running · 1 lease · 1 waiting", the Pause buttons and the Phone access switch
+/// were cut off; and the System page ran past even the 360 px window at the default text size.
+fn nothing_is_cut_off(app: &adw::Application) {
+    watch_allocation_warnings();
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests/fixtures");
+    let read =
+        |name: &str| std::fs::read(fixtures.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let shell = Shell::new(app, Source::Fixture(read("status-linux.json"), None, None));
+    shell.set_agents_recording(read("agents-status-linux.json"));
+    shell.set_phone_recording(read("remote-status-ready-linux.json"));
+    shell.set_updates_recording(read("update-check-available-linux.json"));
+    shell.set_learning_recording(read("learning-catalog.json"), read("learning-detail.json"));
+    shell.set_permissions_recording(
+        agent_queue::permissions::Environment::recorded("gnome-no-tray")
+            .expect("a recorded session"),
+    );
+    shell.window.present();
+    settle_first_layout(&shell);
+    shell.render(parse_status(&read("status-linux.json")).expect("Go's status of a Linux host"));
+    // A machine that has room names no app under "Using the most": the empty list keeps its whole height in a window shorter than
+    // the page, where it was squeezed to the top half of its icon (libadwaita 1.5).
+    let mut roomy: Value = serde_json::from_slice(&read("status-linux.json")).unwrap();
+    roomy["scheduler"]["hogs"] = Value::Null;
+    shell.render(parse_status(roomy.to_string().as_bytes()).expect("a reading with no hogs"));
+    shell.window.set_default_size(960, 420);
+    shell.show(Page::System);
+    frames(&shell.window, 30);
+    let empty = shell.system_page().hogs_empty_page();
+    let (_, natural, _, _) = empty.measure(gtk::Orientation::Vertical, empty.width());
+    assert!(
+        empty.is_mapped() && empty.height() >= natural,
+        "the empty list under \"Using the most\" is {} px high and needs {natural}",
+        empty.height()
+    );
+    shell.render(parse_status(&read("status-linux.json")).expect("Go's status of a Linux host"));
+    shell.window.set_default_size(960, 700);
+    let settings = gtk::Settings::default().expect("settings");
+    let original = settings.gtk_xft_dpi();
+    let decoration = shell.window.default_size().0 - shell.window.width();
+    let listed = WARNED.lock().unwrap().len();
+    for (scale, asked) in [(1.0_f64, 360), (1.5, 500), (2.0, 500)] {
+        settings.set_gtk_xft_dpi((scale * 96.0 * 1024.0) as i32);
+        shell.window.set_default_size(asked, 700);
+        // The window is as wide as it was asked or as its least allows, which grows with the text (`decoration` is what the window
+        // manager or the shadow takes): waited for by what it is, not by a count of frames.
+        let expected = asked.max(style::scaled(360)) - decoration;
+        for _ in 0..240 {
+            if shell.window.width() == expected {
+                break;
+            }
+            frames(&shell.window, 1);
+        }
+        assert_eq!(
+            shell.window.width(),
+            expected,
+            "at a text scale of {scale} the window asked for {asked} px is {} px wide, not {expected}",
+            shell.window.width()
+        );
+        for page in Page::all() {
+            shell.show(page);
+            frames(&shell.window, 20);
+            let mut cut = Vec::new();
+            reaches_past_the_edge(&shell.pages(), &shell.window, &mut cut);
+            let mut wide = Vec::new();
+            widest_minimums(&shell.pages(), shell.window.width() - 24, &mut wide);
+            assert!(
+                cut.is_empty(),
+                "at a text scale of {scale} the {} page reaches past the window's right edge ({} px): {cut:?}\nwhat cannot be narrower than that: {wide:?}",
+                page.title(),
+                shell.window.width()
+            );
+        }
+    }
+    settings.set_gtk_xft_dpi(original);
+    shell.window.destroy();
+    // Without a window manager the X11 window keeps 10 px for its shadow out of the request, so libadwaita says the page needs more
+    // than the window leaves it: the least the window asks for was right, and on Wayland (a real session) the window is exactly as
+    // wide as that and nothing is said. Those words are this step's, and only these.
+    let mut warned = WARNED.lock().unwrap();
+    let mut removed = 0;
+    for message in warned.split_off(listed) {
+        if message.contains("exceeds AdwApplicationWindow width") {
+            removed += 1;
+        } else {
+            warned.push(message);
+        }
+    }
+    WARNINGS.fetch_sub(removed, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The deepest shown widgets whose least width is over `limit`: what keeps a page from being narrower.
+fn widest_minimums(widget: &gtk::Widget, limit: i32, out: &mut Vec<String>) {
+    if !widget.is_mapped() {
+        return;
+    }
+    let least = widget.measure(gtk::Orientation::Horizontal, -1).0;
+    if least <= limit {
+        return;
+    }
+    let before = out.len();
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        widest_minimums(&c, limit, out);
+        child = c.next_sibling();
+    }
+    if out.len() == before {
+        let text = widget
+            .downcast_ref::<gtk::Label>()
+            .map(|l| l.text().to_string())
+            .unwrap_or_default();
+        let mut inside = Vec::new();
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            let label = c.downcast_ref::<gtk::Label>().map(|l| l.text().to_string());
+            inside.push(format!(
+                "{} {} px {label:?} wrap {:?}",
+                c.type_().name(),
+                c.measure(gtk::Orientation::Horizontal, -1).0,
+                c.downcast_ref::<gtk::Label>().map(|l| l.wraps())
+            ));
+            child = c.next_sibling();
+        }
+        out.push(format!(
+            "{} {least} px {text:?} {:?} in {:?}: {inside:?}",
+            widget.type_().name(),
+            widget.css_classes(),
+            widget.parent().map(|p| p.type_().name())
+        ));
+    }
+}
+
+/// The shown labels and buttons of the pages that run past the window's right edge: cut off.
+fn reaches_past_the_edge(
+    widget: &gtk::Widget,
+    window: &adw::ApplicationWindow,
+    out: &mut Vec<String>,
+) {
+    if !widget.is_mapped() {
+        return;
+    }
+    let text = widget
+        .downcast_ref::<gtk::Label>()
+        .map(|l| l.text().to_string())
+        .or_else(|| {
+            widget
+                .downcast_ref::<gtk::Button>()
+                .and_then(|b| b.label().map(|l| l.to_string()))
+        });
+    if let Some(text) = text.filter(|text| !text.is_empty())
+        && widget
+            .compute_bounds(window)
+            .is_some_and(|b| b.width() > 0.0 && b.x() + b.width() > window.width() as f32 + 1.0)
+    {
+        out.push(text);
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        reaches_past_the_edge(&c, window, out);
+        child = c.next_sibling();
+    }
 }
 
 /// Whether `widget` is shown and lies wholly inside `window`.
@@ -1731,6 +1977,9 @@ fn queue_review(shell: &Rc<Shell>) {
     }
     shell.set_compact(false);
     assert_eq!(shell.row_button_states(first), labelled);
+    // Setting a button's label again puts back the relation that names it by that label, over the name the row gave it: after the
+    // words come back the names are still the row's.
+    assert_no_competing_names(shell.window.upcast_ref(), "the rows after compact and back");
 
     // Actions Go shows but refuses send nothing, from the menu or the buttons.
     let mut refused = fresh();

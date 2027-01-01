@@ -15,6 +15,7 @@
 use crate::desktop::Request;
 use crate::setup::{self, Found, Issue, Kind, Outcome, Packager, Reinstall, Report};
 use crate::style;
+use crate::system::AccessibleName;
 use crate::system::announce;
 use adw::prelude::*;
 use gtk::glib;
@@ -359,9 +360,12 @@ impl SetupWindow {
             .title(copy::TITLE)
             .default_width(560)
             .default_height(520)
-            .width_request(360)
             .content(&toasts)
             .build();
+        // The least width is for the default text size, and grows with it (`style::scaled`).
+        style::follow_text_scale(&window, |window| {
+            window.set_width_request(style::scaled(360))
+        });
         style::follow_appearance(&window);
         let this = Rc::new(Self {
             window,
@@ -585,7 +589,7 @@ impl SetupWindow {
             .subtitle_selectable(true)
             .build();
         // The row is named by the requirement and described by its reason, as the Permissions rows are.
-        reason.update_property(&[gtk::accessible::Property::Label(&issue.title)]);
+        reason.accessible_name(&issue.title);
         reason.update_property(&[gtk::accessible::Property::Description(&issue.detail)]);
         self.reasons.borrow_mut().push(reason.clone());
         group.add(&reason);

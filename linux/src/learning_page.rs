@@ -12,6 +12,7 @@ use crate::client::ClientError;
 use crate::learning::{self, Backend, Catalog, Detail, Filter, PAGE_SIZE, Profile, copy};
 use crate::model::Tone;
 use crate::style;
+use crate::system::AccessibleName;
 use crate::system::{Notice, announce, caption, label};
 use crate::words;
 use adw::prelude::*;
@@ -170,9 +171,7 @@ fn tag_label(text: &str, significant: bool) -> gtk::Label {
         tag.add_css_class("aq-tag-accent");
         tag.add_css_class("aq-tag-significant");
         tag.set_tooltip_text(Some(&format!("{text}\n{}", copy::SIGNIFICANT_TAG_HELP)));
-        tag.update_property(&[gtk::accessible::Property::Label(
-            &copy::SIGNIFICANT_PARAMETER.replace("{}", text),
-        )]);
+        tag.accessible_name(&copy::SIGNIFICANT_PARAMETER.replace("{}", text));
     }
     tag
 }
@@ -200,7 +199,8 @@ fn flow() -> gtk::FlowBox {
         .column_spacing(4)
         .row_spacing(4)
         .max_children_per_line(12)
-        .halign(gtk::Align::Start)
+        // Not `halign` start: a flow box's natural width is its widest child's, so a start-aligned one is given that much and wraps
+        // every chip onto its own line, while its height was measured for one line at the width of the row (see the Queue's tags).
         .focusable(false)
         .build()
 }
@@ -223,7 +223,7 @@ fn clear(container: &impl IsA<gtk::Widget>) {
 }
 
 fn named(widget: &impl IsA<gtk::Accessible>, name: &str) {
-    widget.update_property(&[gtk::accessible::Property::Label(name)]);
+    widget.accessible_name(name);
 }
 
 fn icon_button(icon: &str, name: &str) -> gtk::Button {
@@ -690,6 +690,7 @@ impl LearningPage {
         // The page behind the pane takes no focus while the pane covers it, and a click on the dimmed page closes the group
         // as Close does (the same handling as the Queue's job detail).
         crate::overlay::keep_inert(&self.widget, &self.content);
+        crate::overlay::keep_pane_inert(&self.widget);
         crate::overlay::on_hidden_by_the_page(
             &self.widget,
             {
@@ -1308,7 +1309,7 @@ impl LearningPage {
             state.ungrouped_from = None;
         }
         self.member_search.set_text("");
-        self.widget.set_show_sidebar(true);
+        crate::overlay::set_pane_shown(&self.widget, true);
         self.focus_close(focus);
         self.render_list();
         self.render_detail();
@@ -1437,7 +1438,7 @@ impl LearningPage {
         // The group a change is about stays until the change is answered (the Mac's Close does nothing then); a pane that
         // libadwaita hid on a click on the list comes back.
         if mutating {
-            self.widget.set_show_sidebar(true);
+            crate::overlay::set_pane_shown(&self.widget, true);
             return true;
         }
         let opener = self.opener.borrow().clone();

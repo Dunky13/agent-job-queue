@@ -11,6 +11,7 @@ use crate::client::ClientError;
 use crate::model::Tone;
 use crate::pages::Page;
 use crate::style;
+use crate::system::AccessibleName;
 use crate::system::{Notice, announce, caption};
 use adw::prelude::*;
 use gtk::glib;
@@ -411,6 +412,10 @@ impl Phone {
         let word = gtk::Label::builder()
             .css_classes(["caption-heading"])
             .valign(gtk::Align::Center)
+            // "Available over HTTPS on your home LAN" beside the title is wider than a 360 px window: it is what wraps, at its words.
+            .wrap(true)
+            .xalign(1.0)
+            .justify(gtk::Justification::Right)
             .build();
         switch.add_suffix(&word);
         access.add(&switch);
@@ -438,7 +443,7 @@ impl Phone {
         let password = adw::PasswordEntryRow::builder()
             .title(copy::NEW_PASSWORD)
             .build();
-        password.update_property(&[gtk::accessible::Property::Label(copy::NEW_PASSWORD)]);
+        password.accessible_name(copy::NEW_PASSWORD);
         password.update_property(&[gtk::accessible::Property::Description(copy::PASSWORD_NOTE)]);
         sign_in.add(&username);
         sign_in.add(&password);
@@ -469,7 +474,7 @@ impl Phone {
             .valign(gtk::Align::Center)
             .tooltip_text(copy::COPY_ADDRESS)
             .build();
-        copy_address.update_property(&[gtk::accessible::Property::Label(copy::COPY_ADDRESS)]);
+        copy_address.accessible_name(copy::COPY_ADDRESS);
         let open_address = gtk::Button::builder()
             .label(copy::OPEN)
             .valign(gtk::Align::Center)
@@ -507,7 +512,7 @@ impl Phone {
             row.add_prefix(&number);
             // The step's number is part of its name: the number label draws only.
             let spoken = format!("{}. {title}", index + 1);
-            row.update_property(&[gtk::accessible::Property::Label(&spoken)]);
+            row.accessible_name(&spoken);
             row.update_property(&[gtk::accessible::Property::Description(explanation)]);
             if index == 0 {
                 row.add_suffix(&reveal);
@@ -659,8 +664,7 @@ impl Phone {
         } else {
             self.switch.reset_state(gtk::AccessibleState::Disabled);
         }
-        self.switch
-            .update_property(&[gtk::accessible::Property::Label(copy::ALLOW)]);
+        self.switch.accessible_name(copy::ALLOW);
         self.switch
             .update_property(&[gtk::accessible::Property::Description(word)]);
         *self.spoken.borrow_mut() = (copy::ALLOW.to_string(), word.to_string());
@@ -738,14 +742,14 @@ impl Phone {
                 .build();
             row.set_title_lines(0);
             row.set_widget_name(command);
-            row.update_property(&[gtk::accessible::Property::Label(command)]);
+            row.accessible_name(command);
             let button = gtk::Button::builder()
                 .icon_name("edit-copy-symbolic")
                 .css_classes(["flat", "circular"])
                 .valign(gtk::Align::Center)
                 .tooltip_text(copy::COPY_COMMAND)
                 .build();
-            button.update_property(&[gtk::accessible::Property::Label(copy::COPY_COMMAND)]);
+            button.accessible_name(copy::COPY_COMMAND);
             // Each button is told apart by the command it copies.
             button.update_property(&[gtk::accessible::Property::Description(command)]);
             let (weak, text) = (Rc::downgrade(self), command.clone());

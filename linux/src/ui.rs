@@ -27,6 +27,7 @@ use crate::scheduling::{self, Pickers, Scheduling};
 use crate::setup::Packager;
 use crate::setup_page::{self, SetupWindow};
 use crate::style;
+use crate::system::AccessibleName;
 use crate::system::copy::controls as controls_copy;
 use crate::system::{AdviceView, HostMeters, System, announce};
 use crate::updates::{self, Updates};
@@ -453,7 +454,7 @@ impl Shell {
             .primary(true)
             .tooltip_text("Main menu")
             .build();
-        menu_button.update_property(&[gtk::accessible::Property::Label("Main menu")]);
+        menu_button.accessible_name("Main menu");
         sidebar_bar.pack_end(&menu_button);
         let sidebar_view = adw::ToolbarView::new();
         sidebar_view.add_top_bar(&sidebar_bar);
@@ -526,7 +527,7 @@ impl Shell {
             .halign(gtk::Align::Start)
             .visible(false)
             .build();
-        drain_button.update_property(&[gtk::accessible::Property::Label(controls_copy::DRAIN[3])]);
+        drain_button.accessible_name(controls_copy::DRAIN[3]);
         let summary = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(12)
@@ -737,7 +738,7 @@ impl Shell {
                 ])
                 .valign(gtk::Align::Center)
                 .build();
-            count.update_property(&[gtk::accessible::Property::Label(&format!("{title} jobs"))]);
+            count.accessible_name(&format!("{title} jobs"));
             group.set_header_suffix(Some(&count));
             let list = gtk::ListBox::builder()
                 .selection_mode(gtk::SelectionMode::None)
@@ -839,13 +840,15 @@ impl Shell {
         queue_page.append(&clamped(&footer));
         let queue_bin = adw::BreakpointBin::builder()
             .child(&queue_page)
-            .width_request(MINIMUM_WIDTH)
             .height_request(MINIMUM_HEIGHT)
             .build();
+        style::follow_text_scale(&queue_bin, |bin| {
+            bin.set_width_request(style::scaled(MINIMUM_WIDTH))
+        });
         let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             f64::from(LABELLED_ACTIONS_WIDTH),
-            adw::LengthUnit::Px,
+            adw::LengthUnit::Sp,
         ));
         queue_bin.add_breakpoint(compact.clone());
         stack.add_named(&queue_bin, Some(Page::Queue.title()));
@@ -937,7 +940,7 @@ impl Shell {
             .tooltip_text("Refresh")
             .action_name("win.refresh")
             .build();
-        refresh.update_property(&[gtk::accessible::Property::Label("Refresh")]);
+        refresh.accessible_name("Refresh");
         // The Mac's AssistButton sits in the System page's header, beside Refresh.
         let ask_agent = gtk::Button::builder()
             .label(assist::copy::TITLE)
@@ -969,7 +972,9 @@ impl Shell {
             .build();
         // A window states its least size: on libadwaita 1.5 a breakpoint window with no request reports none, and logs a
         // warning on every size change.
-        window.set_width_request(MINIMUM_WIDTH);
+        style::follow_text_scale(&window, |window| {
+            window.set_width_request(style::scaled(MINIMUM_WIDTH))
+        });
         window.set_height_request(MINIMUM_HEIGHT);
         // libadwaita applies the last of the breakpoints whose condition holds (adw-breakpoint-bin.c), never several. So the
         // wider condition is added first and the narrower one after it carries everything that holds below it too: below
@@ -1143,6 +1148,7 @@ impl Shell {
             on_reading: RefCell::new(None),
         });
         *me.borrow_mut() = Rc::downgrade(&shell);
+        crate::overlay::keep_pane_inert(&shell.inspector);
         let weak = Rc::downgrade(&shell);
         shell.inspector.connect_show_sidebar_notify(move |_| {
             if let Some(shell) = weak.upgrade() {
@@ -1381,7 +1387,7 @@ impl Shell {
             None
         }
         if let Some(button) = find(banner.upcast_ref()) {
-            button.update_property(&[gtk::accessible::Property::Label(name)]);
+            button.accessible_name(name);
             button.set_tooltip_text(Some(help));
         }
         *spoken.borrow_mut() = name.to_string();
@@ -1420,7 +1426,7 @@ impl Shell {
         let wanted = page == Page::Queue && self.selected.get().is_some();
         if self.inspector.shows_sidebar() != wanted {
             self.hiding_inspector.set(true);
-            self.inspector.set_show_sidebar(wanted);
+            crate::overlay::set_pane_shown(&self.inspector, wanted);
             self.hiding_inspector.set(false);
         }
     }
@@ -1911,6 +1917,12 @@ impl Shell {
         self.restore_pending.get()
     }
 
+    /// The job detail pane, for the tests that ask whether focus can reach it.
+    #[doc(hidden)]
+    pub fn inspector_pane(&self) -> Option<gtk::Widget> {
+        self.inspector.sidebar()
+    }
+
     /// The least width the window's content allows, in pixels.
     #[doc(hidden)]
     pub fn window_minimum_width(&self) -> i32 {
@@ -2034,7 +2046,7 @@ impl Shell {
         {
             self.detail.show(job);
         }
-        self.inspector.set_show_sidebar(true);
+        crate::overlay::set_pane_shown(&self.inspector, true);
         self.apply_selection();
         // Focus moves into the inspector, to Done, which Return activates; closing it brings focus back to the row.
         self.window
@@ -2092,6 +2104,12 @@ impl Shell {
                 self.split.is_collapsed()
             )
         })
+    }
+
+    /// The stack of pages, for the tests that look at what a page draws.
+    #[doc(hidden)]
+    pub fn pages(&self) -> gtk::Widget {
+        self.stack.clone().upcast()
     }
 
     /// The header bar and each widget above it up to the window: type, and bounds in the window's coordinates against the
@@ -4167,11 +4185,14 @@ const NAVIGATION_COLLAPSES_BELOW: f64 = 560.0;
 /// The window width, in sp, below which the inspector overlays the page instead of sitting beside it.
 const INSPECTOR_OVERLAY_BELOW: f64 = 1100.0;
 
-/// The queue page's width, in pixels, below which the rows' buttons drop their words (the Mac's
-/// `ClickableRow.labelledActionsWidth`).
+/// The queue page's width, in sp (pixels at the default text size), below which the rows' buttons drop their words (the Mac's
+/// `ClickableRow.labelledActionsWidth`). In pixels the page's least width, which grows with the text, would pass it at a text scale
+/// of about 1.5, and the icons would never come when room is tightest.
 const LABELLED_ACTIONS_WIDTH: i32 = 560;
 
-/// The window's least size: libadwaita recommends 360 px wide and 294 px high so an adaptive window fits a phone.
+/// The window's least size: libadwaita recommends 360 px wide and 294 px high so an adaptive window fits a phone. The width is
+/// for the default text size and grows with it (`style::scaled`): at a text scale of 2 the pages need 720 px for the layout that
+/// 360 px holds at 1.
 const MINIMUM_WIDTH: i32 = 360;
 const MINIMUM_HEIGHT: i32 = 294;
 
@@ -4269,7 +4290,7 @@ fn build_empty(me: &Rc<RefCell<std::rc::Weak<Shell>>>) -> Empty {
         .css_classes(["flat", "circular"])
         .tooltip_text("Copy command")
         .build();
-    copy.update_property(&[gtk::accessible::Property::Label("Copy command")]);
+    copy.accessible_name("Copy command");
     let me = me.clone();
     copy.connect_clicked(move |_| {
         if let Some(shell) = me.borrow().upgrade() {

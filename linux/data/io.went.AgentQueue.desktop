@@ -7,3 +7,4 @@ Icon=io.went.AgentQueue
 Terminal=false
 Categories=System;Monitor;
 StartupNotify=true
+StartupWMClass=agent-queue

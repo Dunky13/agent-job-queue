@@ -5,6 +5,7 @@
 use crate::desktop;
 use crate::model::Job;
 use crate::style;
+use crate::system::AccessibleName;
 use crate::words;
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -157,7 +158,7 @@ impl Detail {
             .valign(gtk::Align::Start)
             .css_classes(["suggested-action"])
             .build();
-        done.update_property(&[gtk::accessible::Property::Label("Done")]);
+        done.accessible_name("Done");
         let title = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(5)
@@ -188,7 +189,7 @@ impl Detail {
             .top_margin(12)
             .bottom_margin(12)
             .build();
-        output.update_property(&[gtk::accessible::Property::Label("Output")]);
+        output.accessible_name("Output");
         let output_scroll = gtk::ScrolledWindow::builder()
             .child(&output)
             .vexpand(true)
