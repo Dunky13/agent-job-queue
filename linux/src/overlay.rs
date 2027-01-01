@@ -11,6 +11,24 @@ pub fn sync_inert(split: &adw::OverlaySplitView, content: &impl IsA<gtk::Widget>
     content.set_can_focus(!(split.is_collapsed() && split.shows_sidebar()));
 }
 
+/// A pane that is not shown takes no focus either. libadwaita 1.5 (GNOME 46, Ubuntu 24.04) keeps a closed pane in the focus chain:
+/// Tab went from the page into six controls of the closed job detail (Done, Refresh, Open log, its output...) with nothing on the
+/// screen to show where focus was. `can-focus` false on the pane keeps focus from it and all its descendants, and the pane is open
+/// again, and focusable, before the window moves focus into it.
+pub fn sync_pane_inert(split: &adw::OverlaySplitView) {
+    if let Some(pane) = split.sidebar() {
+        pane.set_can_focus(split.shows_sidebar());
+    }
+}
+
+/// `sync_pane_inert` now and whenever the pane opens or closes, or is replaced.
+pub fn keep_pane_inert(split: &adw::OverlaySplitView) {
+    sync_pane_inert(split);
+    for property in ["show-sidebar", "sidebar"] {
+        split.connect_notify_local(Some(property), |split, _| sync_pane_inert(split));
+    }
+}
+
 /// `sync_inert` now and after every change of what it depends on.
 pub fn keep_inert(
     split: &adw::OverlaySplitView,

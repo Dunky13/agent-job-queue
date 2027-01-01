@@ -1154,6 +1154,7 @@ impl Shell {
             on_reading: RefCell::new(None),
         });
         *me.borrow_mut() = Rc::downgrade(&shell);
+        crate::overlay::keep_pane_inert(&shell.inspector);
         let weak = Rc::downgrade(&shell);
         shell.inspector.connect_show_sidebar_notify(move |_| {
             if let Some(shell) = weak.upgrade() {
@@ -1920,6 +1921,12 @@ impl Shell {
     #[doc(hidden)]
     pub fn restoring_focus(&self) -> bool {
         self.restore_pending.get()
+    }
+
+    /// The job detail pane, for the tests that ask whether focus can reach it.
+    #[doc(hidden)]
+    pub fn inspector_pane(&self) -> Option<gtk::Widget> {
+        self.inspector.sidebar()
     }
 
     /// The least width the window's content allows, in pixels.

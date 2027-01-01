@@ -690,6 +690,7 @@ impl LearningPage {
         // The page behind the pane takes no focus while the pane covers it, and a click on the dimmed page closes the group
         // as Close does (the same handling as the Queue's job detail).
         crate::overlay::keep_inert(&self.widget, &self.content);
+        crate::overlay::keep_pane_inert(&self.widget);
         crate::overlay::on_hidden_by_the_page(
             &self.widget,
             {

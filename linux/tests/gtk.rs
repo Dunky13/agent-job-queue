@@ -358,6 +358,7 @@ fn main() {
     queue_rows(&shell);
     queue_review(&shell);
     the_overflow_guard_fires(&shell);
+    tab_skips_a_closed_inspector(&shell);
 
     // 12. The desktop routes the Queue page uses: the clipboard, and opening or showing a file.
     desktop_routes(&shell);
@@ -727,6 +728,53 @@ fn queue_changes(shell: &Rc<Shell>) {
     let last = done["jobs"].as_array().unwrap().len() - 1;
     done["jobs"].as_array_mut().unwrap().remove(last);
     render_and_check(shell, &done, "a finished job left the list");
+}
+
+/// Tab through the whole window with the job detail closed: focus is never in the pane. Seen on GNOME 46 (libadwaita 1.5), where
+/// Tab went from the last row into six controls of the closed job detail, Done and Open log among them, with nothing on the
+/// screen to show where focus was.
+fn tab_skips_a_closed_inspector(shell: &Rc<Shell>) {
+    shell.show(Page::Queue);
+    shell.hide_inspector_as_libadwaita_does();
+    frames(&shell.window, 10);
+    let pane = shell.inspector_pane().expect("the job detail pane");
+    for direction in [
+        gtk::DirectionType::TabForward,
+        gtk::DirectionType::TabBackward,
+    ] {
+        let mut stops = Vec::new();
+        for _ in 0..80 {
+            let moved = shell.window.child_focus(direction);
+            let focus = gtk::prelude::GtkWindowExt::focus(&shell.window);
+            // Focus is somewhere after every press: the last stop one way is followed by the first stop, not by nothing.
+            let Some(focus) = focus else {
+                panic!(
+                    "{direction:?}: focus was lost after {} stops (child_focus said {moved}); the last was {:?}",
+                    stops.len(),
+                    stops.last()
+                );
+            };
+            assert!(
+                !focus.is_ancestor(&pane) && focus != pane,
+                "{direction:?} moved focus into the closed job detail: a {} ({:?})",
+                focus.type_().name(),
+                focus.tooltip_text()
+            );
+            stops.push(format!(
+                "{} {:?}",
+                focus.type_().name(),
+                focus
+                    .downcast_ref::<gtk::Button>()
+                    .and_then(|b| b.label())
+                    .or_else(|| focus.tooltip_text())
+            ));
+        }
+        assert!(
+            stops.len() > 10,
+            "{direction:?} walked through {} stops",
+            stops.len()
+        );
+    }
 }
 
 /// The guard shown to catch, not only to pass: at 490 px, with the navigation pane held open as the old 400 sp breakpoint left it,
