@@ -13,7 +13,10 @@ trap 'docker exec "$name" pkill -u 1000 >/dev/null 2>&1 || true; docker stop -t 
 docker start "$name" >/dev/null
 docker exec "$name" bash -c 'rm -rf /opt/aq && mkdir -p /opt/aq && cp -a /code/scripts/linux-desktop/. /opt/aq/'
 docker exec "$name" /opt/aq/session.sh stop >/dev/null 2>&1 || true
-docker exec "$name" /opt/aq/session.sh start "$(case $session in kde-shots) echo kde ;; gnome-matrix) echo gnome ;; *) echo "$session" ;; esac)"
+# The session a check script runs in: kde-shots in kde, gnome-matrix in gnome.
+kind=${session%-shots}
+kind=${kind%-matrix}
+docker exec "$name" /opt/aq/session.sh start "$kind"
 case $session in
   gnome-appindicator) script=/opt/aq/checks.sh ;;
   gnome) script="/opt/aq/checks-background.sh && /opt/aq/matrix.sh $tag" ;;
