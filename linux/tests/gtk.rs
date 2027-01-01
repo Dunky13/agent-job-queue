@@ -293,7 +293,7 @@ fn main() {
 
     // 6. A refresh updates rows in place: the focused button is the same widget and keeps focus.
     shell.window.set_content(Some(&original));
-    step("pump");
+    step("system page layout");
     pump();
     let mapped = shell.window.is_mapped();
     assert!(mapped, "the window is shown");
@@ -303,7 +303,7 @@ fn main() {
         .expect("a Cancel button");
     focus_target.grab_focus();
     shell.render(parse_status(&fixture()).unwrap());
-    step("pump");
+    step("capture fixture layout");
     pump();
     assert!(focus_target.has_focus(), "focus survives a refresh");
     let after = row_buttons(shell.window.upcast_ref())
@@ -407,13 +407,14 @@ fn main() {
     step("bulk::several_waiting_jobs");
     bulk::several_waiting_jobs(&app);
 
-    // 12. The desktop routes the Queue page uses: the clipboard, and opening or showing a file.
+    // An open confirmation follows what Go says of its job.
     step("question::the_question_follows_the_job");
     question::the_question_follows_the_job(&app);
 
     step("report::the_crash_prompt");
     report::the_crash_prompt(&app);
 
+    // 12. The desktop routes the Queue page uses: the clipboard, and opening or showing a file.
     step("desktop_routes");
     desktop_routes(&shell);
 

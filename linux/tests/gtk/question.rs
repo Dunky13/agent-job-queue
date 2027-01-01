@@ -9,6 +9,14 @@ use agent_queue::ui::{Shell, Source};
 use gtk::glib;
 use serde_json::Value;
 
+const REASON: &str = "This job has already finished.";
+
+fn until(done: impl Fn() -> bool) {
+    while !done() {
+        glib::MainContext::default().iteration(true);
+    }
+}
+
 pub fn the_question_follows_the_job(app: &adw::Application) {
     let shell = Shell::new(app, Source::Fixture(fixture(), None, None));
     shell.window.present();
@@ -27,12 +35,14 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
     job["state"] = "running".into();
     job["actions"]["cancel"]["confirm"]["body"] = "This stops the running command.".into();
     let mut finished = running.clone();
-    finished["jobs"]
+    let cancel = &mut finished["jobs"]
         .as_array_mut()
         .unwrap()
         .iter_mut()
         .find(|job| job["id"] == id)
-        .unwrap()["actions"]["cancel"]["enabled"] = false.into();
+        .unwrap()["actions"]["cancel"];
+    cancel["enabled"] = false.into();
+    cancel["reason"] = REASON.into();
     let render = |value: &Value| {
         shell.render(parse_status(value.to_string().as_bytes()).expect("a status"));
         pump();
@@ -46,7 +56,7 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
 
     render(&waiting);
     shell.menu_action("cancel", id);
-    pump();
+    until(|| shell.question_shown());
     let old = open().expect("Cancel asks first");
     let words = old.body();
     let on_the_safe_button = |dialog: &adw::AlertDialog| {
@@ -84,27 +94,115 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
     );
 
     step("question: the answers");
-    // A press meant for the old words goes nowhere; the new question's answer is sent.
+    // A press meant for the old words goes nowhere; the new question's answer is sent, once it has been shown.
+    step("question: the answers");
     let sent = shell.actions_sent();
     old.emit_by_name::<()>("response", &[&"accept"]);
     assert_eq!(shell.actions_sent(), sent);
+    until(|| new.is_response_enabled("accept") && shell.question_shown());
     new.emit_by_name::<()>("response", &[&"accept"]);
     assert_eq!(shell.actions_sent(), sent + 1);
     // Emitting the answer does not close the dialog, as a press would.
     new.force_close();
-    while shell.actions_locked() || shell.is_refreshing() {
-        glib::MainContext::default().iteration(true);
-    }
+    until(|| !shell.actions_locked() && !shell.is_refreshing());
 
-    step("question: no longer allowed");
-    // A job Go no longer lets the person cancel takes its question with it.
+    // A pointer held while the words change: the new answer stays off until it is released.
+    step("question: a held pointer");
     render(&waiting);
     shell.menu_action("cancel", id);
-    pump();
-    assert!(open().is_some());
+    until(|| shell.question_shown());
+    assert!(
+        open().unwrap().is_response_enabled("accept"),
+        "a question the person opened"
+    );
+    shell.pointer_pressed(true);
+    render(&running);
+    let new = open().expect("the replacement");
+    assert!(!new.is_response_enabled("accept"));
+    until(|| shell.question_shown());
+    assert!(
+        !new.is_response_enabled("accept"),
+        "the pointer is still held"
+    );
+    shell.pointer_pressed(false);
+    assert!(new.is_response_enabled("accept"));
+
+    // Words that change before the dialog has opened (libadwaita 1.5 cannot close it yet): the same dialog takes them,
+    // and no second one is left under it.
+    step("question: changed before it opened");
+    new.force_close();
+    render(&waiting);
+    shell.menu_action("cancel", id);
+    let early = open().expect("Cancel asks first");
+    render(&running);
+    assert_eq!(open().as_ref(), Some(&early));
+    assert_eq!(early.body(), "This stops the running command.");
+    assert!(!early.is_response_enabled("accept"));
+    until(|| shell.question_shown() && early.is_response_enabled("accept"));
+    assert!(on_the_safe_button(&early));
+    assert_eq!(shell.window.dialogs().n_items(), 1);
+    let new = early;
+
+    // A read that failed: the button is off, the question says why, and nothing is sent.
+    step("question: a failed read");
+    let words = new.body();
+    shell.render_error("the queue did not answer");
+    assert!(!new.is_response_enabled("accept"));
+    assert!(
+        new.body().contains("the queue did not answer"),
+        "{}",
+        new.body()
+    );
+    assert!(on_the_safe_button(&new));
+    let sent = shell.actions_sent();
+    new.emit_by_name::<()>("response", &[&"accept"]);
+    assert_eq!(shell.actions_sent(), sent);
+    new.force_close();
+    render(&running);
+    shell.menu_action("cancel", id);
+    until(|| shell.question_shown());
+    let dialog = open().unwrap();
+    shell.render_error("the queue did not answer");
+    render(&running);
+    assert!(
+        dialog.is_response_enabled("accept") && dialog.body() == words,
+        "read again"
+    );
+
+    // Go no longer allows it: the question stays with Go's reason, its answer off.
+    step("question: no longer allowed");
     render(&finished);
-    while open().is_some() {
-        glib::MainContext::default().iteration(true);
-    }
+    assert_eq!(open().as_ref(), Some(&dialog));
+    assert!(!dialog.is_response_enabled("accept"));
+    assert!(dialog.body().ends_with(REASON), "{}", dialog.body());
+    assert!(
+        shell
+            .copy_announced()
+            .last()
+            .is_some_and(|text| text == REASON)
+    );
+    // A job that left the queue, in the Mac's words.
+    let mut gone = waiting.clone();
+    gone["jobs"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|job| job["id"] != id);
+    render(&gone);
+    assert!(dialog.body().contains("no longer in the current queue"));
+    assert!(!dialog.is_response_enabled("accept"));
+    dialog.force_close();
+
+    // Dismissed and still closing (animations on): a reading with other words opens nothing.
+    step("question: dismissed");
+    render(&waiting);
+    let settings = gtk::Settings::default().unwrap();
+    settings.set_gtk_enable_animations(true);
+    shell.menu_action("cancel", id);
+    until(|| shell.question_shown());
+    let dismissed = open().unwrap();
+    dismissed.close();
+    render(&running);
+    assert!(open().is_none_or(|dialog| dialog == dismissed));
+    settings.set_gtk_enable_animations(false);
     shell.window.destroy();
 }

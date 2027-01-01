@@ -34,7 +34,7 @@ const LIFELINE_FD: RawFd = 3;
 const LIFELINE_ENV: &str = "AGENT_QUEUE_LIFELINE";
 /// How long a graceful stop may take before the child is ended: Go forces its helpers after
 /// eight seconds and gives up two seconds later.
-const STOP_GRACE: Duration = Duration::from_secs(12);
+pub const STOP_GRACE: Duration = Duration::from_secs(12);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct SupervisorError(pub String);
@@ -415,6 +415,8 @@ pub struct Settings {
     pub env: Vec<(String, String)>,
     /// The least time between two starts of `supervise`, as the Mac's ten seconds.
     pub throttle: Duration,
+    /// How long a stopping `supervise` is waited for before it is ended: `STOP_GRACE`.
+    pub grace: Duration,
     pub own_build: u32,
 }
 
@@ -669,7 +671,7 @@ impl Manager {
                     if !asked {
                         return self.closed();
                     }
-                    self.closing = Some(Instant::now() + STOP_GRACE);
+                    self.closing = Some(Instant::now() + self.settings.grace);
                 }
                 Some(Msg::Control(control)) => self.control(control),
                 // Nothing is asked or launched once Quit is under way.

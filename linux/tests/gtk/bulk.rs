@@ -283,6 +283,12 @@ pub fn several_waiting_jobs(app: &adw::Application) {
         top,
         gtk::AccessibleProperty::Label
     ));
+    for button in [top, end] {
+        assert!(
+            !gtk::test_accessible_has_relation(button, gtk::AccessibleRelation::LabelledBy),
+            "the label the button dropped still names it"
+        );
+    }
     assert_eq!(shell.layout_overflows(), None);
     for widget in [
         bar.count.upcast_ref::<gtk::Widget>(),

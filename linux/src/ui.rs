@@ -244,7 +244,17 @@ struct Question {
     id: i64,
     words: Confirmation,
     destructive: bool,
+    /// Why it cannot be answered now: the queue could not be read, or Go no longer allows the action.
+    note: Option<String>,
+    /// A replacement takes a press on its answer only once it has been shown and no pointer button is held, so that a press
+    /// begun on the old words never counts for the new ones. The first one a person opened is both from the start.
+    shown: bool,
+    armed: bool,
 }
+
+/// The Mac's words for a question about a job that left the queue (`QueueStore.swift`).
+const JOB_GONE: &str =
+    "This job is no longer in the current queue. Return to the queue to see its latest status.";
 
 /// Told the tray's update line.
 pub type LineHook = Box<dyn Fn(Option<String>)>;
@@ -277,6 +287,8 @@ pub struct Shell {
     follow: RefCell<Option<(u32, Vec<i64>)>>,
     /// The confirmation that is open.
     question: RefCell<Option<Question>>,
+    /// Whether a pointer button or a finger is down on the window.
+    pointer_down: Cell<bool>,
     queue_scroll: gtk::ScrolledWindow,
     pub window: adw::ApplicationWindow,
     pub sidebar: gtk::ListBox,
@@ -1096,6 +1108,7 @@ impl Shell {
             selection_shown: RefCell::default(),
             follow: RefCell::default(),
             question: RefCell::default(),
+            pointer_down: Cell::new(false),
             queue_scroll,
             window,
             sidebar,
@@ -1444,6 +1457,24 @@ impl Shell {
                 }
             });
         }
+        // Seen before any widget takes it: an open question's replacement waits for the release.
+        let pointer = gtk::EventControllerLegacy::new();
+        pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&shell);
+        pointer.connect_event(move |_, event| {
+            let down = match event.event_type() {
+                gdk::EventType::ButtonPress | gdk::EventType::TouchBegin => Some(true),
+                gdk::EventType::ButtonRelease
+                | gdk::EventType::TouchEnd
+                | gdk::EventType::TouchCancel => Some(false),
+                _ => None,
+            };
+            if let (Some(down), Some(shell)) = (down, weak.upgrade()) {
+                shell.pointer_pressed(down);
+            }
+            glib::Propagation::Proceed
+        });
+        shell.window.add_controller(pointer);
         // The Mac's accessibility labels and help for the banner buttons.
         shell.name_banner_button(
             &shell.banner,
@@ -1812,7 +1843,7 @@ impl Shell {
         self.update_empties(&snapshot);
         self.apply_fold_for(&snapshot);
         self.apply_sensitivity();
-        self.sync_question(&snapshot);
+        self.sync_question(Some(&snapshot));
         // Before focus is given back: a checkbox that hides here is not a widget to return to.
         self.sync_selection(&snapshot);
         if moved_focus.is_some() || neighbour.is_some() {
@@ -2540,7 +2571,7 @@ impl Shell {
     }
 
     #[doc(hidden)]
-    pub fn render_error(&self, message: &str) {
+    pub fn render_error(self: &Rc<Self>, message: &str) {
         if self.last.borrow().is_some() {
             // The rows stay as last received, with their actions off, as on the Mac.
             self.offline.set(true);
@@ -2556,6 +2587,7 @@ impl Shell {
             self.update_footer();
             self.landed();
             self.update_scheduling(None);
+            self.sync_question(None);
             return;
         }
         // With nothing received yet the read still failed: the footer's dot says so, as on the Mac (`store.error != nil`).
@@ -4650,10 +4682,11 @@ impl Shell {
             return;
         };
         let words = (title, body, decline, accept);
-        self.ask(from.upcast_ref(), command, id, words, destructive);
+        self.ask(from.upcast_ref(), command, id, words, destructive, true);
     }
 
-    /// Opens the confirmation in Go's words. It follows the job: `sync_question` replaces it when the words change.
+    /// Opens the confirmation in Go's words. It follows the job: `sync_question` changes it when what Go says changes.
+    /// `answerable` is false for a replacement, which arms itself once shown (`arm_when_shown`).
     fn ask(
         self: &Rc<Self>,
         from: &gtk::Widget,
@@ -4661,6 +4694,7 @@ impl Shell {
         id: i64,
         words: Confirmation,
         destructive: bool,
+        answerable: bool,
     ) {
         let (title, body, decline, accept) = &words;
         let dialog = adw::AlertDialog::new(Some(title), Some(body));
@@ -4677,6 +4711,7 @@ impl Shell {
         // Destructive is never the default button (spec section 2).
         dialog.set_default_response(Some("decline"));
         dialog.set_close_response("decline");
+        dialog.set_response_enabled("accept", answerable);
         let shell = Rc::clone(self);
         dialog.connect_response(None, move |dialog, response| {
             // A dialog that was replaced no longer speaks for the person.
@@ -4688,10 +4723,21 @@ impl Shell {
             if !current {
                 return;
             }
-            shell.question.take();
-            if response == "accept" {
-                shell.send(command, id);
+            let Some(question) = shell.question.take() else {
+                return;
+            };
+            if response != "accept"
+                || shell.offline.get()
+                || !question.armed
+                || question.note.is_some()
+            {
+                return;
             }
+            if shell.busy.get() {
+                shell.toast("The queue is still applying the last change.");
+                return;
+            }
+            shell.send(command, id);
         });
         *self.question.borrow_mut() = Some(Question {
             dialog: dialog.clone(),
@@ -4699,70 +4745,207 @@ impl Shell {
             id,
             words,
             destructive,
+            note: None,
+            shown: false,
+            armed: answerable,
         });
         dialog.present(Some(from));
         // The dialog gives no button the keyboard by itself: it starts on the safe one.
         if let Some(button) = dialog.default_widget() {
             button.grab_focus();
         }
+        self.arm_when_shown(dialog);
     }
 
-    /// An open confirmation says what the job is now: a waiting job's words must not end a job that started meanwhile. New
-    /// words come in a new dialog, on its safe button, so that a press aimed at the old one reaches nothing. When Go no longer
-    /// allows the action the question goes.
-    fn sync_question(self: &Rc<Self>, snapshot: &Snapshot) {
-        let Some((command, id)) = self
+    /// Shown is when the safe button is on screen and has stayed in one place for two painted frames: the dialog has
+    /// finished opening. Then a replacement's answer is armed, or as soon as the pointer is released.
+    fn arm_when_shown(self: &Rc<Self>, dialog: adw::AlertDialog) {
+        let Some(clock) = self.window.frame_clock() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
+        let own = handler.clone();
+        let last: Cell<Option<gtk::graphene::Rect>> = Cell::new(None);
+        *handler.borrow_mut() = Some(clock.connect_after_paint(move |clock| {
+            let shell = weak.upgrade();
+            let open = shell.as_ref().is_some_and(|shell| {
+                shell
+                    .question
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|question| question.dialog == dialog)
+            });
+            if let Some(shell) = shell.filter(|_| open) {
+                let now = dialog
+                    .default_widget()
+                    .filter(|button| button.is_mapped())
+                    .and_then(|button| button.compute_bounds(&shell.window))
+                    .filter(|bounds| bounds.width() > 0.0);
+                if now.is_none() || last.replace(now) != now {
+                    shell.window.queue_draw();
+                    clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
+                    return;
+                }
+                if let Some(question) = shell.question.borrow_mut().as_mut() {
+                    question.shown = true;
+                }
+                shell.try_arm();
+            }
+            if let Some(id) = own.borrow_mut().take() {
+                clock.disconnect(id);
+            }
+        }));
+        self.window.queue_draw();
+        clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
+    }
+
+    /// A pointer button or a finger went down or up on the window.
+    #[doc(hidden)]
+    pub fn pointer_pressed(&self, down: bool) {
+        self.pointer_down.set(down);
+        if !down {
+            self.try_arm();
+        }
+    }
+
+    /// Whether the open question has been shown, for the tests.
+    #[doc(hidden)]
+    pub fn question_shown(&self) -> bool {
+        self.question.borrow().as_ref().is_some_and(|q| q.shown)
+    }
+
+    fn try_arm(&self) {
+        if self.pointer_down.get() {
+            return;
+        }
+        if let Some(question) = self.question.borrow_mut().as_mut() {
+            question.armed |= question.shown;
+        }
+        self.enable_answer();
+    }
+
+    fn enable_answer(&self) {
+        let Some((dialog, on)) = self
             .question
             .borrow()
             .as_ref()
-            .map(|question| (question.command, question.id))
+            .map(|q| (q.dialog.clone(), q.armed && q.note.is_none()))
         else {
             return;
         };
-        let now = snapshot
-            .jobs
-            .iter()
-            .find(|job| job.id == id)
-            .and_then(|job| {
-                let action = match command {
-                    "next" => &job.actions.next,
-                    "start" => &job.actions.start,
-                    _ => &job.actions.cancel,
-                };
-                action.confirm.as_ref().filter(|_| action.enabled)
-            })
-            .map(|c| {
-                (
-                    c.title.clone(),
-                    c.body.clone(),
-                    c.decline.clone(),
-                    c.action.clone(),
-                )
-            });
-        if self.question.borrow().as_ref().map(|q| &q.words) == now.as_ref() {
-            return;
+        dialog.set_response_enabled("accept", on);
+        // A button that turns off under the keyboard would leave it nowhere.
+        if !on && let Some(button) = dialog.default_widget() {
+            button.grab_focus();
         }
-        let Some(old) = self.question.take() else {
+    }
+
+    fn tell(&self, text: String, priority: gtk::AccessibleAnnouncementPriority) {
+        if self.window.is_mapped() {
+            announce(&self.window, &text, priority);
+            self.copy_announced.borrow_mut().push(text);
+        }
+    }
+
+    /// An open question is always about what Go says now; `None` is a read that failed. New words come in a new dialog, on
+    /// its safe button, so that a press aimed at the old one reaches nothing. When the action cannot be taken the question
+    /// stays, says why and its answer is off.
+    fn sync_question(self: &Rc<Self>, snapshot: Option<&Snapshot>) {
+        let Some((dialog, command, id)) = self
+            .question
+            .borrow()
+            .as_ref()
+            .map(|q| (q.dialog.clone(), q.command, q.id))
+        else {
             return;
         };
-        old.dialog.force_close();
-        if let Some(words) = now {
+        // Dismissed, and still closing: libadwaita answers only once it has closed. It must not come back.
+        if self.window.visible_dialog().as_ref() != Some(dialog.upcast_ref()) {
+            self.question.take();
+            return;
+        }
+        let (words, note) = match snapshot {
+            None => (None, Some(self.error_banner.title().to_string())),
+            Some(snapshot) => match snapshot.jobs.iter().find(|job| job.id == id) {
+                None => (None, Some(JOB_GONE.to_string())),
+                Some(job) => {
+                    let action = match command {
+                        "next" => &job.actions.next,
+                        "start" => &job.actions.start,
+                        _ => &job.actions.cancel,
+                    };
+                    let words = action.confirm.as_ref().map(|c| {
+                        (
+                            c.title.clone(),
+                            c.body.clone(),
+                            c.decline.clone(),
+                            c.action.clone(),
+                        )
+                    });
+                    let note = (!action.enabled).then(|| {
+                        action
+                            .reason
+                            .clone()
+                            .filter(|reason| !reason.is_empty())
+                            .unwrap_or_else(|| JOB_GONE.to_string())
+                    });
+                    (words, note)
+                }
+            },
+        };
+        let replaced = words.filter(|words| {
+            self.question
+                .borrow()
+                .as_ref()
+                .is_some_and(|q| q.words != *words)
+        });
+        if let Some(words) = replaced {
             let text = format!("{} {}", words.0, words.1);
-            self.ask(
-                self.window.clone().upcast_ref(),
-                command,
-                id,
-                words,
-                old.destructive,
-            );
-            if self.window.is_mapped() {
-                announce(
-                    &self.window,
-                    &text,
-                    gtk::AccessibleAnnouncementPriority::High,
+            if self.question_shown() {
+                let Some(old) = self.question.take() else {
+                    return;
+                };
+                old.dialog.force_close();
+                self.ask(
+                    self.window.clone().upcast_ref(),
+                    command,
+                    id,
+                    words,
+                    old.destructive,
+                    false,
                 );
-                self.copy_announced.borrow_mut().push(text);
+            } else {
+                // libadwaita 1.5 opens a dialog on its second frame, and until then closing it does nothing: it would stay
+                // under a replacement. Nothing of it has been seen or pressed, so it takes the new words itself.
+                dialog.set_heading(Some(&words.0));
+                dialog.set_body(&words.1);
+                dialog.set_response_label("decline", &words.2);
+                dialog.set_response_label("accept", &words.3);
+                if let Some(question) = self.question.borrow_mut().as_mut() {
+                    question.words = words;
+                    question.note = None;
+                    question.armed = false;
+                }
+                self.enable_answer();
             }
+            self.tell(text, gtk::AccessibleAnnouncementPriority::High);
+        }
+        let changed = self.question.borrow_mut().as_mut().and_then(|q| {
+            (q.note != note).then(|| {
+                q.note.clone_from(&note);
+                (q.dialog.clone(), q.words.1.clone())
+            })
+        });
+        if let Some((dialog, body)) = changed {
+            match &note {
+                Some(note) => {
+                    dialog.set_body(&format!("{body}\n\n{note}"));
+                    self.tell(note.clone(), gtk::AccessibleAnnouncementPriority::High);
+                }
+                None => dialog.set_body(&body),
+            }
+            self.enable_answer();
         }
     }
 

@@ -306,6 +306,7 @@ const SCENARIOS: &[(&str, &str)] = &[
     ("changed", ALWAYS_EXITS),
     ("setup-pace", SETUP_ASKS),
     ("setup-busy", SETUP_BUSY),
+    ("deaf", IGNORES_STOP),
 ];
 
 fn scenario(name: &str) -> PathBuf {
@@ -362,6 +363,8 @@ fn manager(name: &str, own_build: u32, build_on_disk: &str, throttle: Duration) 
         client: Client::new(dir.join("agent-heavy")),
         env: Vec::new(),
         throttle,
+        // Short: only a stand-in that ignores `stop` ever uses it up.
+        grace: Duration::from_millis(100),
         own_build,
     };
     let (handle, thread) = supervisor::start(settings, sender);
@@ -775,6 +778,7 @@ fn manager_without_a_program(throttle: Duration) -> Run {
             client: Client::new(dir.join("agent-heavy")),
             env: Vec::new(),
             throttle,
+            grace: Duration::from_millis(100),
             own_build: 7,
         },
         sender,
@@ -1179,4 +1183,43 @@ fn asks_while_a_question_is_in_flight_are_one_more_question() {
         2,
         "the question in flight and one for all the asks that came meanwhile"
     );
+}
+
+/// `supervise` ignores `stop`: it keeps a FIFO open for as long as it lives, and waits on another for good.
+const IGNORES_STOP: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup) echo '{"schemaVersion":1,"action":"none"}' ;;
+  version) cat "$dir/build" ;;
+  supervise)
+    exec 3>"$dir/alive"
+    echo '{"type":"startup","state":"starting"}'
+    echo '{"type":"startup","state":"ready"}'
+    exec cat <>"$dir/never" ;;
+esac
+"#;
+
+#[test]
+fn quit_ends_a_supervise_that_ignores_stop_once_the_grace_is_up() {
+    let dir = scenario("deaf");
+    for fifo in ["alive", "never"] {
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.join(fifo))
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+    let alive = dir.join("alive");
+    // Opening waits for `supervise`, and reading ends when it is gone.
+    let (gone, ended) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = std::fs::read(alive);
+        let _ = gone.send_blocking(());
+    });
+    let run = manager("deaf", 7, "7\n", Duration::from_secs(600));
+    run.ready("supervise up");
+    run.finish();
+    within_a_minute("the deaf supervise to be ended", move || {
+        ended.recv_blocking().unwrap()
+    });
 }
