@@ -119,6 +119,7 @@ try {
     Get-Content -ErrorAction SilentlyContinue (Join-Path $logs 'feed-server.log'), (Join-Path $logs 'feed-server.err') | Out-Host
     if (Test-Path $updatesFile) { Get-Content $updatesFile | Out-Host }
     throw
+  }
   Wait-Until { (Build-Of $installDir) -eq '12' } 240 'the installer to put build 12 in place'
   Wait-Until { @(Installed-Processes | Where-Object { $_.Name -eq 'AgentQueue.exe' -and $_.ProcessId -ne $oldApp }).Count -ge 1 } 240 'the new app to run'
   Wait-Until { (Test-Path $updatesFile) -and ((Get-Content -Raw $updatesFile | ConvertFrom-Json).pendingBuild -eq 0) } 240 'the new app to finish the update (it reads the marker once its helpers are up)'
