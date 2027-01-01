@@ -179,6 +179,13 @@ func (c *Controller) latestHost() (Object, error) {
 	return host, nil
 }
 
+// hostIsFresh says the host sample is recent enough to decide by. Its age is read on the wall clock that stamped it, which is the system's in a
+// running controller, so a test that drives the sampler's clocks drives this too.
+func (c *Controller) hostIsFresh(host Object) bool {
+	age := c.sampler.wallClock() - metric(host["sampledAt"])
+	return age >= 0 && age <= resourceFreshSeconds
+}
+
 // brakeSnapshot is the brake for one tick. A brake whose last sample is older
 // than the freshness limit holds extras back, as one that has not observed yet:
 // the sampler stopped, and nothing says the Mac is calm.
@@ -866,8 +873,7 @@ func (c *Controller) Tick() (Object, error) {
 	if e != nil {
 		return nil, e
 	}
-	hostAge := resourceNow() - metric(host["sampledAt"])
-	hostFresh := hostAge >= 0 && hostAge <= resourceFreshSeconds
+	hostFresh := c.hostIsFresh(host)
 	admissionReady := hostFresh && boolean(host["complete"]) && host["memoryPressure"] == "normal" && !time.Now().Before(c.recoveryDeadline())
 	pass := &admissionPass{current: current, tasks: tasks, host: host, hostFresh: hostFresh, admissionReady: admissionReady, settings: settings, brake: c.tickBrake.engaged, brakeObserving: c.tickBrake.reason == brakeReasonObserving, active: active, activeLanes: activeLanes, measured: sampledActive, candidates: candidates, grants: obj(admissions["grants"])}
 	if e = c.admit(pass); e != nil {
@@ -908,7 +914,7 @@ func (c *Controller) Tick() (Object, error) {
 		}
 		return value, nil
 	}
-	available := boolean(host["complete"]) && resourceNow()-metric(host["sampledAt"]) >= 0 && resourceNow()-metric(host["sampledAt"]) <= resourceFreshSeconds
+	available := boolean(host["complete"]) && c.hostIsFresh(host)
 	if !available {
 		reason = "Collecting a complete resource interval"
 	}

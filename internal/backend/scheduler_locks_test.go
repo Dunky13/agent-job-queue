@@ -543,7 +543,7 @@ func TestTickBumpsTheLeaseGenerationOnceBeforeItsFirstStart(t *testing.T) {
 	if e := os.WriteFile(leaseGenerationPath(f.g), []byte("{"), 0o600); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := f.controller.Tick(); e == nil {
+	if _, e := f.tickError(); e == nil {
 		t.Fatal("a tick that could not read the lease generation went on")
 	}
 	if got := f.starts(t); len(got) != 0 {

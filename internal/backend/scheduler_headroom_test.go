@@ -12,21 +12,40 @@ import (
 
 // headroomFixture is a controller over a fake queue whose single floor slot is
 // held by a lease, so every queued command is a candidate for an extra start.
+//
+// The time of its host samples is the fixture's own, not the runner's: the
+// sampler's clocks move by one controller interval (2 s) for each tick and by
+// nothing else, so a test that takes a long time on a slow machine (a database
+// that is slow to write, a scanner, a paused VM) still has samples that make a
+// complete interval, a brake that has observed without a gap, and a host that is
+// fresh. The wall clock starts a little before the system's, so a sample is
+// never dated in the future.
 type headroomFixture struct {
 	g          *Gate
 	snapshot   Object
 	controller *Controller
 	tokens     []string
 	ticks      int
+	steady     float64
 }
+
+const headroomTickSeconds = 2.0
 
 func newHeadroomFixture(t *testing.T) *headroomFixture {
 	t.Helper()
-	g, snapshot, controller := laneControllerFixture(t, Object{"qa": fixtureLane("qa", 2, 0, 1, true, 0)}, true)
+	g, snapshot, controller := laneControllerFixture(t, Object{"qa": fixtureLane("qa", 2, 0, 1, true, 0)}, false)
+	f := &headroomFixture{g: g, snapshot: snapshot, controller: controller, steady: 1000}
+	sampler := controller.sampler
+	wall := resourceNow() - 5 - f.steady
+	sampler.clock = func() float64 { return f.steady }
+	sampler.wallClock = func() float64 { return wall + f.steady }
+	// The sample a tick's interval begins at; the host's CPU counters then advance, so the first tick's sample is complete.
+	mustHost(t, sampler)
+	sampler.backend.(*fakeResourceBackend).raw["cpuTicks"] = []any{110, 100, 290, 100}
 	snapshot["groups"] = Object{"default": Object{"parallel_tasks": 1, "status": "Running"}}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	obj(snapshot["tasks"])["100"] = Object{"kind": "lease", "lane": "qa", "label": "session", "priority": 0, "created_at": now, "status": Object{"Running": Object{"start": now}}, "lease": Object{"state": "held", "ttlSeconds": 0, "meta": Object{}}}
-	return &headroomFixture{g: g, snapshot: snapshot, controller: controller}
+	return f
 }
 
 // job queues a command with its own workload identity, known or not.
@@ -58,17 +77,28 @@ func (f *headroomFixture) starts(t *testing.T) []string {
 	return started
 }
 
-// tick runs one controller interval: the host's CPU counters advance, so its
-// sample is complete.
+// interval moves the fixture's clocks on by one controller interval and the
+// host's CPU counters with them, so the next sample is complete.
+func (f *headroomFixture) interval() {
+	f.ticks++
+	f.steady += headroomTickSeconds
+	f.controller.sampler.backend.(*fakeResourceBackend).raw["cpuTicks"] = []any{110 + 10*f.ticks, 100, 290 + 90*f.ticks, 100}
+}
+
+// tick runs one controller interval.
 func (f *headroomFixture) tick(t *testing.T) Object {
 	t.Helper()
-	f.ticks++
-	f.controller.sampler.backend.(*fakeResourceBackend).raw["cpuTicks"] = []any{110 + 10*f.ticks, 100, 290 + 90*f.ticks, 100}
-	state, e := f.controller.Tick()
+	state, e := f.tickError()
 	if e != nil {
 		t.Fatal(e)
 	}
 	return state
+}
+
+// tickError is a tick whose error the test looks at.
+func (f *headroomFixture) tickError() (Object, error) {
+	f.interval()
+	return f.controller.Tick()
 }
 
 func decisionOf(state Object, token string) Object {
