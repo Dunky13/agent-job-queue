@@ -1040,7 +1040,6 @@ impl Shell {
         narrow.add_setter(&learning.widget, "collapsed", Some(&true.to_value()));
         window.add_breakpoint(narrow);
         style::follow_appearance(&window);
-        // Closing the window never stops the queue or the app: it hides (spec section 2, app presence).
         // The last crash is offered when the window comes on screen, after what brought it there has also opened the setup
         // window, if it does.
         let mapped = me.clone();
@@ -1060,6 +1059,7 @@ impl Shell {
                 shell.offer_crash();
             }
         });
+        // Closing the window never stops the queue or the app: it hides (spec section 2, app presence).
         window.connect_close_request(|window| {
             window.set_visible(false);
             glib::Propagation::Stop
