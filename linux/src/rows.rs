@@ -43,6 +43,24 @@ pub const ROW_BUTTONS: [(&str, &str, &str, &str); 5] = [
 /// The menu's words for Pause and Resume, as the shared copy's `queueRows.jobState` words them.
 pub const PAUSE_MENU: &str = "Pause job";
 pub const RESUME_MENU: &str = "Resume job";
+/// The Mac's words for moving several waiting jobs at once (`QueueSection.swift`).
+pub const PICK_HELP: &str = "Select to move together with other waiting jobs";
+pub const CLEAR: &str = "Clear";
+/// Command, label, help and the icon a narrow page shows instead of the label.
+pub const MOVES: [(&str, &str, &str, &str); 2] = [
+    (
+        "next",
+        "Move to top",
+        "Run the selected jobs next, in the order they have",
+        "go-top-symbolic",
+    ),
+    (
+        "last",
+        "Move to end",
+        "Run the selected jobs last, in the order they have",
+        "go-bottom-symbolic",
+    ),
+];
 const OPEN_LOG_ICON: &str = "document-open-symbolic";
 const OPEN_LOG_LABEL: &str = "Open log";
 
@@ -75,6 +93,8 @@ pub struct JobRow {
     tone: Cell<Tone>,
     pub actions: Vec<ActionButton>,
     pub open_log: gtk::Button,
+    /// Picks a waiting job to move together with others; shown while that is possible (the window decides).
+    pub pick: gtk::CheckButton,
     pub menu: gtk::PopoverMenu,
     /// The context menu's actions (`job.details`, `job.next`, ...), which the window connects.
     pub menu_actions: gtk::gio::SimpleActionGroup,
@@ -181,6 +201,15 @@ impl JobRow {
             .valign(gtk::Align::Center)
             .accessible_role(gtk::AccessibleRole::Presentation)
             .build();
+        let pick = gtk::CheckButton::builder()
+            .valign(gtk::Align::Center)
+            .tooltip_text(PICK_HELP)
+            .visible(false)
+            .build();
+        pick.update_property(&[gtk::accessible::Property::Label(&format!(
+            "Select job {}",
+            job.id
+        ))]);
         let content = gtk::Box::builder()
             .spacing(12)
             .margin_top(8)
@@ -188,6 +217,7 @@ impl JobRow {
             .margin_start(12)
             .margin_end(12)
             .build();
+        content.append(&pick);
         content.append(&lead);
         content.append(&text);
         content.append(&buttons);
@@ -221,6 +251,7 @@ impl JobRow {
             tone: Cell::new(Tone::Neutral),
             actions,
             open_log,
+            pick,
             menu,
             menu_actions,
         }
@@ -457,5 +488,73 @@ impl JobRow {
         self.position
             .is_visible()
             .then(|| self.position.label().to_string())
+    }
+}
+
+/// What the picked waiting jobs can do together, below the lists so the first pick does not shift the rows under the pointer.
+pub struct SelectionBar {
+    pub widget: gtk::ActionBar,
+    /// Go's refusal of a move, whole: a toast cuts a long one off. It sits on the bar, where the person is looking.
+    pub refused: gtk::Label,
+    pub count: gtk::Label,
+    pub clear: gtk::Button,
+    /// Move to top and Move to end, in the order of `MOVES`.
+    pub moves: [gtk::Button; 2],
+}
+
+impl SelectionBar {
+    pub fn new() -> Self {
+        let widget = gtk::ActionBar::builder().revealed(false).build();
+        let count = gtk::Label::builder().css_classes(["numeric"]).build();
+        widget.pack_start(&count);
+        // One box, so Tab walks the buttons in the order they are drawn.
+        let buttons = gtk::Box::builder().spacing(6).build();
+        let clear = gtk::Button::with_label(CLEAR);
+        buttons.append(&clear);
+        let moves = MOVES.map(|(_, label, help, _)| {
+            let button = gtk::Button::builder()
+                .label(label)
+                .tooltip_text(help)
+                .build();
+            button.update_property(&[gtk::accessible::Property::Label(label)]);
+            buttons.append(&button);
+            button
+        });
+        widget.pack_end(&buttons);
+        let refused = gtk::Label::builder()
+            .css_classes(["caption", "error"])
+            .wrap(true)
+            .xalign(0.0)
+            .margin_top(6)
+            .margin_start(12)
+            .margin_end(12)
+            .visible(false)
+            .build();
+        Self {
+            widget,
+            refused,
+            count,
+            clear,
+            moves,
+        }
+    }
+
+    /// On a narrow page the moves show their icons, as the rows' buttons do, so the bar fits 360 px.
+    pub fn set_compact(&self, compact: bool) {
+        for (button, (_, label, _, icon)) in self.moves.iter().zip(MOVES) {
+            if compact {
+                button.set_icon_name(icon);
+                // GTK keeps naming the button by the label it just dropped, which outranks the name set in `new`.
+                button.reset_relation(gtk::AccessibleRelation::LabelledBy);
+            } else {
+                button.set_label(label);
+            }
+        }
+    }
+}
+
+impl Default for SelectionBar {
+    fn default() -> Self {
+        Self::new()
     }
 }

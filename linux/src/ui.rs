@@ -22,7 +22,9 @@ use crate::model::{Advice, Job, List, Settings, Snapshot, Tone};
 use crate::pages::{Page, SETTINGS_HEADING};
 use crate::permissions::{self, Permissions};
 use crate::phone::{self, Phone};
-use crate::rows::{Confirmation, JobRow, PAUSE_MENU, RESUME_MENU, ROW_BUTTONS};
+use crate::rows::{
+    Confirmation, JobRow, MOVES, PAUSE_MENU, RESUME_MENU, ROW_BUTTONS, SelectionBar,
+};
 use crate::scheduling::{self, Pickers, Scheduling};
 use crate::setup::Packager;
 use crate::setup_page::{self, SetupWindow};
@@ -34,7 +36,7 @@ use crate::words::{self, Clock};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// Where status comes from: the real controller, or a recorded reading for screenshots and tests.
@@ -234,7 +236,41 @@ const SNIPPET: &str = "agent-heavy run -- <command>";
 /// What the Copy button next to it says it did (Linux-only words: the Mac's component copies without a word).
 pub const COMMAND_COPIED: &str = "Command copied";
 
+/// An open confirmation and what it asks about.
+struct Question {
+    dialog: adw::AlertDialog,
+    command: &'static str,
+    id: i64,
+    words: Confirmation,
+    destructive: bool,
+    /// Why it cannot be answered now: the queue could not be read, or Go no longer allows the action.
+    note: Option<String>,
+    /// A replacement takes a press on its answer only once it has been shown and no pointer button is held, so that a press
+    /// begun on the old words never counts for the new ones. The first one a person opened is both from the start.
+    shown: bool,
+    armed: bool,
+}
+
+/// The Mac's words for a question about a job that left the queue (`QueueStore.swift`).
+const JOB_GONE: &str =
+    "This job is no longer in the current queue. Return to the queue to see its latest status.";
+
+/// Told the tray's update line.
+pub type LineHook = Box<dyn Fn(Option<String>)>;
+
 pub struct Shell {
+    selection: SelectionBar,
+    /// The waiting jobs picked to move together.
+    picked: RefCell<HashSet<i64>>,
+    /// The picked jobs the bar stands for, in the queue's order.
+    selection_shown: RefCell<Vec<i64>>,
+    /// The jobs just moved, and the first read that can show them moved: the keyboard goes with them.
+    follow: RefCell<Option<(u32, Vec<i64>)>>,
+    /// The confirmation that is open.
+    question: RefCell<Option<Question>>,
+    /// Whether a pointer button or a finger is down on the window.
+    pointer_down: Cell<bool>,
+    queue_scroll: gtk::ScrolledWindow,
     pub window: adw::ApplicationWindow,
     pub sidebar: gtk::ListBox,
     pub split: adw::NavigationSplitView,
@@ -414,6 +450,8 @@ pub struct Shell {
     offline: Cell<bool>,
     /// Told of each reading with the one before it: the tray and the notifications follow it.
     pub on_reading: RefCell<Option<ReadingHook>>,
+    /// Told the tray's update line each time the updates state changes.
+    pub on_update_line: RefCell<Option<LineHook>>,
 }
 
 impl Shell {
@@ -835,6 +873,9 @@ impl Shell {
         queue_page.append(&clamped(&controls));
         queue_page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         queue_page.append(&queue_scroll);
+        let selection = SelectionBar::new();
+        queue_page.append(&selection.refused);
+        queue_page.append(&selection.widget);
         queue_page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         queue_page.append(&clamped(&footer));
         let queue_bin = adw::BreakpointBin::builder()
@@ -1010,6 +1051,15 @@ impl Shell {
         });
 
         let shell = Rc::new(Self {
+            selection,
+
+            picked: RefCell::default(),
+
+            selection_shown: RefCell::default(),
+            follow: RefCell::default(),
+            question: RefCell::default(),
+            pointer_down: Cell::new(false),
+            queue_scroll,
             window,
             sidebar,
             split,
@@ -1141,6 +1191,7 @@ impl Shell {
             busy: Cell::new(false),
             offline: Cell::new(false),
             on_reading: RefCell::new(None),
+            on_update_line: RefCell::new(None),
         });
         *me.borrow_mut() = Rc::downgrade(&shell);
         let weak = Rc::downgrade(&shell);
@@ -1340,6 +1391,40 @@ impl Shell {
                 shell.read_login();
             }
         });
+        let weak = Rc::downgrade(&shell);
+        shell.selection.clear.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.picked.borrow_mut().clear();
+                shell.selection.refused.set_visible(false);
+                shell.resync_selection();
+            }
+        });
+        for (button, (command, ..)) in shell.selection.moves.iter().zip(MOVES) {
+            let weak = Rc::downgrade(&shell);
+            button.connect_clicked(move |_| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.move_picked(command);
+                }
+            });
+        }
+        // Seen before any widget takes it: an open question's replacement waits for the release.
+        let pointer = gtk::EventControllerLegacy::new();
+        pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&shell);
+        pointer.connect_event(move |_, event| {
+            let down = match event.event_type() {
+                gdk::EventType::ButtonPress | gdk::EventType::TouchBegin => Some(true),
+                gdk::EventType::ButtonRelease
+                | gdk::EventType::TouchEnd
+                | gdk::EventType::TouchCancel => Some(false),
+                _ => None,
+            };
+            if let (Some(down), Some(shell)) = (down, weak.upgrade()) {
+                shell.pointer_pressed(down);
+            }
+            glib::Propagation::Proceed
+        });
+        shell.window.add_controller(pointer);
         // The Mac's accessibility labels and help for the banner buttons.
         shell.name_banner_button(
             &shell.banner,
@@ -1542,10 +1627,14 @@ impl Shell {
             self.error_page.set_visible(true);
         }
         let (shell, source) = (Rc::clone(self), self.source.clone());
+        let read = self.reads.get();
         glib::spawn_future_local(async move {
             let result = gtk::gio::spawn_blocking(move || source.read()).await;
             match result {
-                Ok(Ok(snapshot)) => shell.render(snapshot),
+                Ok(Ok(snapshot)) => {
+                    shell.render(snapshot);
+                    shell.follow_moved(read);
+                }
                 Ok(Err(error)) => shell.render_error(&error.to_string()),
                 Err(_) => shell.render_error("The status reader stopped unexpectedly."),
             }
@@ -1704,6 +1793,9 @@ impl Shell {
         self.update_empties(&snapshot);
         self.apply_fold_for(&snapshot);
         self.apply_sensitivity();
+        self.sync_question(Some(&snapshot));
+        // Before focus is given back: a checkbox that hides here is not a widget to return to.
+        self.sync_selection(&snapshot);
         if moved_focus.is_some() || neighbour.is_some() {
             self.cancel_restore();
         }
@@ -1859,6 +1951,212 @@ impl Shell {
         }
     }
 
+    fn set_picked(&self, id: i64, on: bool) {
+        let changed = if on {
+            self.picked.borrow_mut().insert(id)
+        } else {
+            self.picked.borrow_mut().remove(&id)
+        };
+        // A checkbox set by `sync_selection` already matches, and changes nothing here.
+        if changed {
+            self.selection.refused.set_visible(false);
+            self.resync_selection();
+            // The checkbox says it is checked; the bar that counts it is elsewhere on the page.
+            let count = self.selection_shown.borrow().len();
+            if count > 0 && self.window.is_mapped() {
+                let text = selected_text(count);
+                announce(
+                    &self.window,
+                    &text,
+                    gtk::AccessibleAnnouncementPriority::Low,
+                );
+                self.copy_announced.borrow_mut().push(text);
+            }
+        }
+    }
+
+    fn keyboard_is_with(&self, ids: &[i64]) -> bool {
+        let Some(focus) = gtk::prelude::GtkWindowExt::focus(&self.window) else {
+            return false;
+        };
+        focus.is_ancestor(&self.selection.widget)
+            || ids.iter().any(|id| {
+                self.rows.borrow().get(id).is_some_and(|row| {
+                    focus == *row.row.upcast_ref::<gtk::Widget>() || focus.is_ancestor(&row.row)
+                })
+            })
+    }
+
+    /// After the reading that shows a move: focus to the first moved job, out from behind the fold and scrolled into view,
+    /// unless the person has gone elsewhere meanwhile.
+    fn follow_moved(self: &Rc<Self>, read: u32) {
+        if self.follow.borrow().as_ref().is_none_or(|f| read < f.0) {
+            return;
+        }
+        let Some((_, ids)) = self.follow.take() else {
+            return;
+        };
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        let on_fold = focus.as_ref() == Some(self.fold.upcast_ref());
+        if focus.is_some() && !on_fold && !self.keyboard_is_with(&ids) {
+            return;
+        }
+        // In the queue's order, which the reading now has.
+        let first = self.last.borrow().as_ref().and_then(|snapshot| {
+            snapshot
+                .jobs
+                .iter()
+                .find(|job| job.list == List::Waiting && ids.contains(&job.id))
+                .map(|job| job.id)
+        });
+        let Some((id, hidden)) = first.and_then(|id| {
+            let rows = self.rows.borrow();
+            rows.get(&id).map(|row| (id, !row.row.is_visible()))
+        }) else {
+            return;
+        };
+        if hidden {
+            self.show_all_waiting.set(true);
+            self.apply_fold();
+        }
+        let rows = self.rows.borrow();
+        let Some(row) = rows.get(&id) else { return };
+        let target: gtk::Widget = if row.pick.is_visible() {
+            row.pick.clone().upcast()
+        } else {
+            row.row.clone().upcast()
+        };
+        self.cancel_restore();
+        target.grab_focus();
+        self.scroll_to_after_layout(row.row.clone().upcast());
+    }
+
+    /// Rows that just moved or appeared have no place until the next frame is laid out.
+    fn scroll_to_after_layout(&self, widget: gtk::Widget) {
+        let Some(clock) = self.window.frame_clock() else {
+            return;
+        };
+        let scroll = self.queue_scroll.clone();
+        let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
+        let own = handler.clone();
+        *handler.borrow_mut() = Some(clock.connect_after_paint(move |clock| {
+            if let Some(id) = own.borrow_mut().take() {
+                clock.disconnect(id);
+            }
+            if let Some(content) = scroll.child()
+                && let Some(bounds) = widget.compute_bounds(&content)
+            {
+                // The bounds are in the viewport, which has the scroll taken off already.
+                let adjustment = scroll.vadjustment();
+                let top = adjustment.value() + f64::from(bounds.y());
+                adjustment.clamp_page(top, top + f64::from(bounds.height()));
+            }
+        }));
+        self.window.queue_draw();
+        clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
+    }
+
+    /// The scrolled lists, for the tests.
+    #[doc(hidden)]
+    pub fn queue_scroll(&self) -> &gtk::ScrolledWindow {
+        &self.queue_scroll
+    }
+
+    /// The bar of the picked jobs, for the tests.
+    #[doc(hidden)]
+    pub fn selection_bar(&self) -> &SelectionBar {
+        &self.selection
+    }
+
+    /// The checkbox of job `id`'s row, for the tests.
+    #[doc(hidden)]
+    pub fn pick_box(&self, id: i64) -> Option<gtk::CheckButton> {
+        self.rows.borrow().get(&id).map(|row| row.pick.clone())
+    }
+
+    /// Picks jobs from the start (`--pick`, a capture).
+    pub fn preselect(&self, ids: &[i64]) {
+        self.picked.borrow_mut().extend(ids);
+        self.resync_selection();
+    }
+
+    fn resync_selection(&self) {
+        if let Some(snapshot) = self.last.borrow().as_ref() {
+            self.sync_selection(snapshot);
+        }
+    }
+
+    /// The checkboxes and the bar follow the reading: a job that no longer waits leaves the selection.
+    fn sync_selection(&self, snapshot: &Snapshot) {
+        let waiting: Vec<&Job> = snapshot
+            .jobs
+            .iter()
+            .filter(|job| job.list == List::Waiting)
+            .collect();
+        // One waiting job has nowhere to move. Which job may move is Go's word.
+        let pickable: Vec<i64> = waiting
+            .iter()
+            .filter(|job| waiting.len() > 1 && job.actions.next.enabled)
+            .map(|job| job.id)
+            .collect();
+        self.picked.borrow_mut().retain(|id| pickable.contains(id));
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        for (id, row) in self.rows.borrow().iter() {
+            let on = pickable.contains(id);
+            if !on && focus.as_ref() == Some(row.pick.upcast_ref()) {
+                self.cancel_restore();
+                row.row.grab_focus();
+            }
+            row.pick.set_visible(on);
+            // Read first: setting the checkbox calls back into `set_picked`.
+            let active = self.picked.borrow().contains(id);
+            row.pick.set_active(active);
+        }
+        let selection: Vec<i64> = pickable
+            .into_iter()
+            .filter(|id| self.picked.borrow().contains(id))
+            .collect();
+        let before = self.selection_shown.replace(selection.clone());
+        if selection.is_empty() {
+            // The bar goes: focus that is in it goes back to the jobs it stood for.
+            if focus.is_some_and(|f| f.is_ancestor(&self.selection.widget)) {
+                self.cancel_restore();
+                self.focus_job(&before);
+            }
+        } else {
+            self.selection
+                .count
+                .set_label(&selected_text(selection.len()));
+        }
+        if selection.is_empty() {
+            self.selection.refused.set_visible(false);
+        }
+        self.selection.widget.set_revealed(!selection.is_empty());
+    }
+
+    /// The checkbox or row of the first of `ids` on screen, else the fold's button, else any row.
+    fn focus_job(&self, ids: &[i64]) {
+        let rows = self.rows.borrow();
+        let shown = ids
+            .iter()
+            .filter_map(|id| rows.get(id))
+            .find(|row| row.row.is_visible());
+        if let Some(row) = shown {
+            if row.pick.is_visible() {
+                row.pick.grab_focus();
+            } else {
+                row.row.grab_focus();
+            }
+        } else if self.fold.is_visible() {
+            self.fold.grab_focus();
+        } else if let Some(row) = [1, 0, 2]
+            .into_iter()
+            .find_map(|group: usize| self.lists[group].row_at_index(0))
+        {
+            row.grab_focus();
+        }
+    }
+
     fn apply_selection(&self) {
         let selected = self.selected.get();
         for (id, row) in self.rows.borrow().iter() {
@@ -1887,6 +2185,7 @@ impl Shell {
     /// Narrow or wide: the rows' buttons show icons or words.
     pub fn set_compact(&self, compact: bool) {
         if self.compact.replace(compact) != compact {
+            self.selection.set_compact(compact);
             for row in self.rows.borrow().values() {
                 row.set_compact(compact);
             }
@@ -2222,7 +2521,7 @@ impl Shell {
     }
 
     #[doc(hidden)]
-    pub fn render_error(&self, message: &str) {
+    pub fn render_error(self: &Rc<Self>, message: &str) {
         if self.last.borrow().is_some() {
             // The rows stay as last received, with their actions off, as on the Mac.
             self.offline.set(true);
@@ -2238,6 +2537,7 @@ impl Shell {
             self.update_footer();
             self.landed();
             self.update_scheduling(None);
+            self.sync_question(None);
             return;
         }
         // With nothing received yet the read still failed: the footer's dot says so, as on the Mac (`store.error != nil`).
@@ -3348,7 +3648,12 @@ impl Shell {
     }
 
     fn update_updates(&self) {
-        self.updates.update(&self.updates_state.borrow().view());
+        let state = self.updates_state.borrow();
+        let view = state.view();
+        self.updates.update(&view);
+        if let Some(hook) = self.on_update_line.borrow().as_ref() {
+            hook(updates::available_title(view.checked));
+        }
     }
 
     /// Shows a recorded answer of `update-check` instead of asking Go (a capture, a test).
@@ -3388,6 +3693,11 @@ impl Shell {
     /// and for a screen reader the sentence, unless libadwaita 1.6 or later, whose toast overlay announces each toast itself.
     pub fn copy(self: &Rc<Self>, text: String, done: &str) {
         self.desktop(Request::Copy(text));
+        self.say(done);
+    }
+
+    /// A toast, and the sentence for a screen reader where the toast does not announce itself (libadwaita before 1.6).
+    fn say(&self, done: &str) {
         self.toast(done);
         if adw::minor_version() < 6 && self.window.is_mapped() {
             announce(
@@ -3777,6 +4087,12 @@ impl Shell {
                 shell.open_log_of(id);
             }
         });
+        let (weak, id) = (Rc::downgrade(self), job.id);
+        row.pick.connect_toggled(move |pick| {
+            if let Some(shell) = weak.upgrade() {
+                shell.set_picked(id, pick.is_active());
+            }
+        });
         // The context menu: a secondary click, a long press, the Menu key or Shift+F10.
         for name in [
             "details", "learning", "log", "next", "last", "start", "pause", "resume", "cancel",
@@ -4076,6 +4392,12 @@ impl Shell {
         let allowed = !self.offline.get();
         // The queue's own controls follow the row buttons: off while the last read failed.
         self.banner.set_sensitive(allowed);
+        if !allowed && self.selection.moves.iter().any(|button| button.has_focus()) {
+            self.selection.clear.grab_focus();
+        }
+        for button in &self.selection.moves {
+            button.set_sensitive(allowed);
+        }
         self.drain_banner.set_sensitive(allowed);
         // Go's own refusal of Drain is applied with each reading (`sync_drain`); only a failed read turns it off here.
         if !allowed {
@@ -4113,9 +4435,25 @@ impl Shell {
             self.send(command, id);
             return;
         };
-        let dialog = adw::AlertDialog::new(Some(&title), Some(&body));
-        dialog.add_response("decline", &decline);
-        dialog.add_response("accept", &accept);
+        let words = (title, body, decline, accept);
+        self.ask(from.upcast_ref(), command, id, words, destructive, true);
+    }
+
+    /// Opens the confirmation in Go's words. It follows the job: `sync_question` changes it when what Go says changes.
+    /// `answerable` is false for a replacement, which arms itself once shown (`arm_when_shown`).
+    fn ask(
+        self: &Rc<Self>,
+        from: &gtk::Widget,
+        command: &'static str,
+        id: i64,
+        words: Confirmation,
+        destructive: bool,
+        answerable: bool,
+    ) {
+        let (title, body, decline, accept) = &words;
+        let dialog = adw::AlertDialog::new(Some(title), Some(body));
+        dialog.add_response("decline", decline);
+        dialog.add_response("accept", accept);
         dialog.set_response_appearance(
             "accept",
             if destructive {
@@ -4127,31 +4465,298 @@ impl Shell {
         // Destructive is never the default button (spec section 2).
         dialog.set_default_response(Some("decline"));
         dialog.set_close_response("decline");
+        dialog.set_response_enabled("accept", answerable);
         let shell = Rc::clone(self);
-        dialog.connect_response(None, move |_, response| {
-            if response == "accept" {
-                shell.send(command, id);
+        dialog.connect_response(None, move |dialog, response| {
+            // A dialog that was replaced no longer speaks for the person.
+            let current = shell
+                .question
+                .borrow()
+                .as_ref()
+                .is_some_and(|question| question.dialog == *dialog);
+            if !current {
+                return;
             }
+            let Some(question) = shell.question.take() else {
+                return;
+            };
+            if response != "accept"
+                || shell.offline.get()
+                || !question.armed
+                || question.note.is_some()
+            {
+                return;
+            }
+            if shell.busy.get() {
+                shell.toast("The queue is still applying the last change.");
+                return;
+            }
+            shell.send(command, id);
+        });
+        *self.question.borrow_mut() = Some(Question {
+            dialog: dialog.clone(),
+            command,
+            id,
+            words,
+            destructive,
+            note: None,
+            shown: false,
+            armed: answerable,
         });
         dialog.present(Some(from));
+        // The dialog gives no button the keyboard by itself: it starts on the safe one.
+        if let Some(button) = dialog.default_widget() {
+            button.grab_focus();
+        }
+        self.arm_when_shown(dialog);
+    }
+
+    /// Shown is when the safe button is on screen and has stayed in one place for two painted frames: the dialog has
+    /// finished opening. Then a replacement's answer is armed, or as soon as the pointer is released.
+    fn arm_when_shown(self: &Rc<Self>, dialog: adw::AlertDialog) {
+        let Some(clock) = self.window.frame_clock() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
+        let own = handler.clone();
+        let last: Cell<Option<gtk::graphene::Rect>> = Cell::new(None);
+        *handler.borrow_mut() = Some(clock.connect_after_paint(move |clock| {
+            let shell = weak.upgrade();
+            let open = shell.as_ref().is_some_and(|shell| {
+                shell
+                    .question
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|question| question.dialog == dialog)
+            });
+            if let Some(shell) = shell.filter(|_| open) {
+                let now = dialog
+                    .default_widget()
+                    .filter(|button| button.is_mapped())
+                    .and_then(|button| button.compute_bounds(&shell.window))
+                    .filter(|bounds| bounds.width() > 0.0);
+                if now.is_none() || last.replace(now) != now {
+                    shell.window.queue_draw();
+                    clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
+                    return;
+                }
+                if let Some(question) = shell.question.borrow_mut().as_mut() {
+                    question.shown = true;
+                }
+                shell.try_arm();
+            }
+            if let Some(id) = own.borrow_mut().take() {
+                clock.disconnect(id);
+            }
+        }));
+        self.window.queue_draw();
+        clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
+    }
+
+    /// A pointer button or a finger went down or up on the window.
+    #[doc(hidden)]
+    pub fn pointer_pressed(&self, down: bool) {
+        self.pointer_down.set(down);
+        if !down {
+            self.try_arm();
+        }
+    }
+
+    /// Whether the open question has been shown, for the tests.
+    #[doc(hidden)]
+    pub fn question_shown(&self) -> bool {
+        self.question.borrow().as_ref().is_some_and(|q| q.shown)
+    }
+
+    fn try_arm(&self) {
+        if self.pointer_down.get() {
+            return;
+        }
+        if let Some(question) = self.question.borrow_mut().as_mut() {
+            question.armed |= question.shown;
+        }
+        self.enable_answer();
+    }
+
+    fn enable_answer(&self) {
+        let Some((dialog, on)) = self
+            .question
+            .borrow()
+            .as_ref()
+            .map(|q| (q.dialog.clone(), q.armed && q.note.is_none()))
+        else {
+            return;
+        };
+        dialog.set_response_enabled("accept", on);
+        // A button that turns off under the keyboard would leave it nowhere.
+        if !on && let Some(button) = dialog.default_widget() {
+            button.grab_focus();
+        }
+    }
+
+    fn tell(&self, text: String, priority: gtk::AccessibleAnnouncementPriority) {
+        if self.window.is_mapped() {
+            announce(&self.window, &text, priority);
+            self.copy_announced.borrow_mut().push(text);
+        }
+    }
+
+    /// An open question is always about what Go says now; `None` is a read that failed. New words come in a new dialog, on
+    /// its safe button, so that a press aimed at the old one reaches nothing. When the action cannot be taken the question
+    /// stays, says why and its answer is off.
+    fn sync_question(self: &Rc<Self>, snapshot: Option<&Snapshot>) {
+        let Some((dialog, command, id)) = self
+            .question
+            .borrow()
+            .as_ref()
+            .map(|q| (q.dialog.clone(), q.command, q.id))
+        else {
+            return;
+        };
+        // Dismissed, and still closing: libadwaita answers only once it has closed. It must not come back.
+        if self.window.visible_dialog().as_ref() != Some(dialog.upcast_ref()) {
+            self.question.take();
+            return;
+        }
+        let (words, note) = match snapshot {
+            None => (None, Some(self.error_banner.title().to_string())),
+            Some(snapshot) => match snapshot.jobs.iter().find(|job| job.id == id) {
+                None => (None, Some(JOB_GONE.to_string())),
+                Some(job) => {
+                    let action = match command {
+                        "next" => &job.actions.next,
+                        "start" => &job.actions.start,
+                        _ => &job.actions.cancel,
+                    };
+                    let words = action.confirm.as_ref().map(|c| {
+                        (
+                            c.title.clone(),
+                            c.body.clone(),
+                            c.decline.clone(),
+                            c.action.clone(),
+                        )
+                    });
+                    let note = (!action.enabled).then(|| {
+                        action
+                            .reason
+                            .clone()
+                            .filter(|reason| !reason.is_empty())
+                            .unwrap_or_else(|| JOB_GONE.to_string())
+                    });
+                    (words, note)
+                }
+            },
+        };
+        let replaced = words.filter(|words| {
+            self.question
+                .borrow()
+                .as_ref()
+                .is_some_and(|q| q.words != *words)
+        });
+        if let Some(words) = replaced {
+            let text = format!("{} {}", words.0, words.1);
+            if self.question_shown() {
+                let Some(old) = self.question.take() else {
+                    return;
+                };
+                old.dialog.force_close();
+                self.ask(
+                    self.window.clone().upcast_ref(),
+                    command,
+                    id,
+                    words,
+                    old.destructive,
+                    false,
+                );
+            } else {
+                // libadwaita 1.5 opens a dialog on its second frame, and until then closing it does nothing: it would stay
+                // under a replacement. Nothing of it has been seen or pressed, so it takes the new words itself.
+                dialog.set_heading(Some(&words.0));
+                dialog.set_body(&words.1);
+                dialog.set_response_label("decline", &words.2);
+                dialog.set_response_label("accept", &words.3);
+                if let Some(question) = self.question.borrow_mut().as_mut() {
+                    question.words = words;
+                    question.note = None;
+                    question.armed = false;
+                }
+                self.enable_answer();
+            }
+            self.tell(text, gtk::AccessibleAnnouncementPriority::High);
+        }
+        let changed = self.question.borrow_mut().as_mut().and_then(|q| {
+            (q.note != note).then(|| {
+                q.note.clone_from(&note);
+                (q.dialog.clone(), q.words.1.clone())
+            })
+        });
+        if let Some((dialog, body)) = changed {
+            match &note {
+                Some(note) => {
+                    dialog.set_body(&format!("{body}\n\n{note}"));
+                    self.tell(note.clone(), gtk::AccessibleAnnouncementPriority::High);
+                }
+                None => dialog.set_body(&body),
+            }
+            self.enable_answer();
+        }
     }
 
     fn send(self: &Rc<Self>, command: &'static str, id: i64) {
+        self.submit(command, vec![id], false);
+    }
+
+    /// Moves the picked jobs in one change; the selection stays when that fails.
+    fn move_picked(self: &Rc<Self>, command: &'static str) {
+        if self.busy.get() {
+            self.toast("The queue is still applying the last change.");
+            return;
+        }
+        let ids = self.selection_shown.borrow().clone();
+        if self.offline.get() || ids.is_empty() {
+            return;
+        }
+        self.selection.refused.set_visible(false);
+        self.submit(command, ids, true);
+    }
+
+    fn submit(self: &Rc<Self>, command: &'static str, ids: Vec<i64>, picked: bool) {
         self.set_busy(true);
         self.sent.set(self.sent.get() + 1);
         let (shell, source) = (Rc::clone(self), self.source.clone());
         glib::spawn_future_local(async move {
+            let sent = ids.clone();
             let result = gtk::gio::spawn_blocking(move || match source {
-                Source::Live(client) => client.job_action(command, id),
+                Source::Live(client) => client.jobs_action(command, &sent),
                 Source::Fixture(..) => Err(ClientError::Unavailable(
                     "A recorded status cannot change the queue.".into(),
                 )),
             })
             .await;
-            match result {
-                Ok(Ok(message)) => shell.toast(&message),
-                Ok(Err(error)) => shell.toast(&error.to_string()),
-                Err(_) => shell.toast("The action stopped unexpectedly."),
+            let moved = matches!(result, Ok(Ok(_)));
+            let message = match result {
+                Ok(Ok(message)) => message,
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => "The action stopped unexpectedly.".into(),
+            };
+            if picked && moved {
+                let here = shell.keyboard_is_with(&ids);
+                shell.picked.borrow_mut().retain(|id| !ids.contains(id));
+                shell.resync_selection();
+                if here {
+                    // The read asked for below is the first that started after the move.
+                    *shell.follow.borrow_mut() = Some((shell.reads.get() + 1, ids));
+                }
+            }
+            if picked {
+                if !moved {
+                    shell.selection.refused.set_label(&message);
+                    shell.selection.refused.set_visible(true);
+                }
+                shell.say(&message);
+            } else {
+                shell.toast(&message);
             }
             shell.set_busy(false);
             shell.refresh();
@@ -4174,6 +4779,11 @@ const LABELLED_ACTIONS_WIDTH: i32 = 560;
 /// The window's least size: libadwaita recommends 360 px wide and 294 px high so an adaptive window fits a phone.
 const MINIMUM_WIDTH: i32 = 360;
 const MINIMUM_HEIGHT: i32 = 294;
+
+/// The bar's count, in the Mac's words.
+fn selected_text(count: usize) -> String {
+    format!("{count} selected")
+}
 
 /// Switches a row's menu items on or off by Go's `enabled` flag of each action; all off while `locked`.
 fn set_menu_enabled(row: &JobRow, job: &Job, locked: bool) {

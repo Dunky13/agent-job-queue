@@ -3,12 +3,19 @@
 //! its tests in (`dbus-run-session`), with no watcher, then puts a fake one on the bus and takes it off again. Each change is
 //! waited for on the service's own channel, so nothing here sleeps. A watcher alone is not a host: the tray is up only while a
 //! tray host is registered with the watcher, and the second case follows that with the watcher staying on the bus.
+//!
+//! The third case runs the real app with a stand-in `agent-heavy` beside that watcher, reads its menu as a host does
+//! (`com.canonical.dbusmenu`), clicks the items and sees what each one does.
 
 use agent_queue::tray::{self, AgentTray};
 use gio::prelude::*;
 use gtk::gio;
 use gtk::glib;
 use std::cell::{Cell, RefCell};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -118,10 +125,36 @@ fn next<T>(channel: &async_channel::Receiver<T>, what: &str) -> T {
 /// One test runs both cases, in turn on one thread: they share the bus, the watcher's name and the default main context, and
 /// GIO hands what an owned name was given back to whichever thread next runs that context, which a second test thread would
 /// not be.
+/// How long the whole test may take; it runs in seconds.
+const BOUND: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// The app the third case started, for the watchdog to end: 0 while there is none.
+static APP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Every wait below is inside this one: a thread of its own ends the process when the test does not finish, and the app it
+/// started with it. `next` fails sooner for what it awaits, with its name.
+fn watchdog() -> std::sync::mpsc::Sender<()> {
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if wait.recv_timeout(BOUND) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("FAILED: the tray test did not finish within {BOUND:?}");
+            let app = APP.load(std::sync::atomic::Ordering::SeqCst);
+            if app > 0 {
+                // SAFETY: a signal to the one process this test started, by its ID, before it has been waited for.
+                unsafe { libc::kill(app, libc::SIGKILL) };
+            }
+            std::process::exit(101);
+        }
+    });
+    done
+}
+
 #[test]
 fn the_tray_follows_its_host() {
+    let _done = watchdog();
     the_tray_waits_for_a_watcher_that_comes_late_and_follows_it_away_and_back();
     a_watcher_without_a_host_is_no_tray_until_a_host_registers_and_again_when_it_leaves();
+    the_menu_of_the_real_app_says_and_does_what_it_should();
 }
 
 fn the_tray_waits_for_a_watcher_that_comes_late_and_follows_it_away_and_back() {
@@ -196,4 +229,338 @@ fn a_watcher_without_a_host_is_no_tray_until_a_host_registers_and_again_when_it_
     );
     owner.leave();
     handle.shutdown().wait();
+}
+
+/// One menu entry as a host draws it.
+#[derive(Debug, Clone, PartialEq)]
+enum Entry {
+    /// A line to read: it cannot be chosen.
+    Line(String),
+    Item(String),
+    Separator,
+}
+
+fn line(text: &str) -> Entry {
+    Entry::Line(text.into())
+}
+
+fn item(text: &str) -> Entry {
+    Entry::Item(text.into())
+}
+
+/// The app's menu over D-Bus: every signal of it says to read it again.
+struct Menu {
+    connection: gio::DBusConnection,
+    service: String,
+    changed: async_channel::Receiver<()>,
+    _signals: gio::SignalSubscription,
+}
+
+impl Menu {
+    fn of(connection: gio::DBusConnection, service: String) -> Self {
+        let (tell, changed) = async_channel::unbounded();
+        let signals = connection.subscribe_to_signal(
+            None,
+            Some("com.canonical.dbusmenu"),
+            None,
+            Some("/MenuBar"),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |_| {
+                let _ = tell.send_blocking(());
+            },
+        );
+        Self {
+            connection,
+            service,
+            changed,
+            _signals: signals,
+        }
+    }
+
+    fn call(&self, method: &str, arguments: glib::Variant) -> glib::Variant {
+        glib::MainContext::default()
+            .block_on(self.connection.call_future(
+                Some(&self.service),
+                "/MenuBar",
+                "com.canonical.dbusmenu",
+                method,
+                Some(&arguments),
+                None,
+                gio::DBusCallFlags::NONE,
+                -1,
+            ))
+            .unwrap_or_else(|error| panic!("{method}: {error}"))
+    }
+
+    /// The items in order, with the ID a click names.
+    fn read(&self) -> Vec<(i32, Entry)> {
+        let reply = self.call(
+            "GetLayout",
+            (0_i32, -1_i32, Vec::<String>::new()).to_variant(),
+        );
+        let children = reply.child_value(1).child_value(2);
+        (0..children.n_children())
+            .map(|index| {
+                let node = children.child_value(index).child_value(0);
+                let id = node.child_value(0).get::<i32>().expect("an id");
+                let properties = glib::VariantDict::new(Some(&node.child_value(1)));
+                let text = |name: &str| properties.lookup::<String>(name).expect("a string");
+                let on = |name: &str| {
+                    properties
+                        .lookup::<bool>(name)
+                        .expect("a boolean")
+                        .unwrap_or(true)
+                };
+                assert!(on("visible"), "nothing in the menu is hidden");
+                let label = text("label").unwrap_or_default();
+                let entry = if text("type").as_deref() == Some("separator") {
+                    Entry::Separator
+                } else if on("enabled") {
+                    Entry::Item(label)
+                } else {
+                    Entry::Line(label)
+                };
+                (id, entry)
+            })
+            .collect()
+    }
+
+    /// Waits until the menu is exactly `want`, reading it again at each of its signals.
+    fn shows(&self, what: &str, want: &[Entry]) {
+        loop {
+            let now: Vec<Entry> = self.read().into_iter().map(|(_, entry)| entry).collect();
+            if now == want {
+                return;
+            }
+            next(
+                &self.changed,
+                &format!("{what}; the menu last read {now:#?}"),
+            );
+        }
+    }
+
+    fn click(&self, label: &str) {
+        let (id, _) = self
+            .read()
+            .into_iter()
+            .find(|(_, entry)| *entry == item(label))
+            .unwrap_or_else(|| panic!("no item {label}"));
+        self.call(
+            "Event",
+            (id, "clicked", 0_i32.to_variant(), 0_u32).to_variant(),
+        );
+    }
+}
+
+/// The app process and its scratch directory.
+struct App {
+    child: Child,
+    dir: PathBuf,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The lines written to `from` (the app's output, or a FIFO opened again after each writer), on a channel.
+fn lines_of(
+    open: impl Fn() -> Option<Box<dyn std::io::Read>> + Send + 'static,
+) -> async_channel::Receiver<String> {
+    let (tell, lines) = async_channel::unbounded();
+    std::thread::spawn(move || {
+        while let Some(from) = open() {
+            for line in BufReader::new(from).lines() {
+                let Ok(line) = line else { return };
+                if tell.send_blocking(line).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    lines
+}
+
+/// `supervise` says what the test writes to `say`, and passes each command it is given on to `heard`. Setup refuses until the
+/// test makes `cleared`.
+fn stand_in(dir: &Path) {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests/fixtures");
+    let script = format!(
+        r#"#!/bin/sh
+d='{dir}'
+case "$1" in
+setup)
+  if [ -e "$d/cleared" ]; then echo '{{"schemaVersion":1,"action":"none"}}'
+  else echo '{{"schemaVersion":1,"action":"ask","reason":"Review it","issues":[{{"id":"queue-holder","title":"Review the running queue process","detail":"Quit that process.","actions":[]}}]}}'; fi ;;
+version) echo 7 ;;
+status) cat '{fixtures}/queue.json' ;;
+update-check) cat '{fixtures}/update-check-available-linux.json' ;;
+supervise)
+  cat <>"$d/say" &
+  say=$!
+  echo '{{"type":"startup","state":"starting"}}'
+  while read -r command; do
+    echo "$command" >"$d/heard"
+  done
+  kill $say ;;
+*) exit 9 ;;
+esac
+"#,
+        dir = dir.display(),
+        fixtures = fixtures.display(),
+    );
+    let path = dir.join("agent-heavy");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for fifo in ["say", "heard"] {
+        let made = Command::new("mkfifo").arg(dir.join(fifo)).status().unwrap();
+        assert!(made.success());
+    }
+}
+
+fn the_menu_of_the_real_app_says_and_does_what_it_should() {
+    let (registered, items) = async_channel::unbounded();
+    let (named, named_inbox) = async_channel::unbounded();
+    let owner = own_watcher(registered, Rc::new(Cell::new(true)), named);
+    let connection = next(&named_inbox, "the watcher's name");
+
+    let dir = std::env::temp_dir().join(format!("agent-queue-tray-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("state/agent-queue")).unwrap();
+    // Automatic checks are on and none was made, so one is made at once.
+    std::fs::write(
+        dir.join("state/agent-queue/updates.json"),
+        r#"{"automatic":true}"#,
+    )
+    .unwrap();
+    stand_in(&dir);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_agent-queue"))
+        .args(["--background", "--debug-requests"])
+        .env("AGENT_QUEUE_HEAVY", dir.join("agent-heavy"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("XDG_RUNTIME_DIR", &dir)
+        .env("GSK_RENDERER", "cairo")
+        .env("GTK_A11Y", "none")
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the app starts");
+    APP.store(
+        i32::try_from(child.id()).expect("a process id"),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    let stdout = std::sync::Mutex::new(child.stdout.take());
+    let said = lines_of(move || {
+        stdout
+            .lock()
+            .unwrap()
+            .take()
+            .map(|out| Box::new(out) as Box<dyn std::io::Read>)
+    });
+    let mut app = App { child, dir };
+    let heard_path = app.dir.join("heard");
+    let heard = lines_of(move || {
+        std::fs::File::open(&heard_path)
+            .ok()
+            .map(|fifo| Box::new(fifo) as Box<dyn std::io::Read>)
+    });
+    let say_path = app.dir.join("say");
+    // Opened for reading too, so that opening does not wait for `supervise`, and what is said before it starts is kept.
+    let say = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&say_path)
+        .unwrap();
+    let say = |line: &str| writeln!(&say, "{line}").unwrap();
+
+    let menu = Menu::of(connection, next(&items, "the app's tray item"));
+    // The queue's summary, the window's items and Quit are in every state; `head` is what the helpers add above them.
+    let whole = |head: &[Entry]| {
+        let mut all = head.to_vec();
+        all.extend([
+            line("Running · 1 running · 1 lease · 1 waiting"),
+            line("Fixture validation · Running"),
+            line("QA session · Leased"),
+            line("Fixture validation · Waiting"),
+            Entry::Separator,
+            item("Open window"),
+            line("Agent Queue 0.1.0 · build 7 is available"),
+            item("Settings…"),
+            Entry::Separator,
+            line(agent_queue::QUIT_EXPLANATION),
+            item("Quit"),
+        ]);
+        all
+    };
+
+    menu.shows(
+        "a setup requirement",
+        &whole(&[
+            line("Setup needs attention: Review it"),
+            item("Retry"),
+            Entry::Separator,
+        ]),
+    );
+
+    // The requirement clears, Retry asks again, and the helpers start.
+    std::fs::write(app.dir.join("cleared"), "").unwrap();
+    menu.click("Retry");
+    menu.shows("starting", &whole(&[line("Starting…"), Entry::Separator]));
+
+    say(r#"{"type":"startup","state":"failed","message":"Cannot start the queue."}"#);
+    menu.shows(
+        "failed",
+        &whole(&[
+            line("Cannot start the queue."),
+            item("Retry"),
+            Entry::Separator,
+        ]),
+    );
+    menu.click("Retry");
+    assert_eq!(next(&heard, "the retry"), r#"{"command":"retry"}"#);
+
+    say(r#"{"type":"startup","state":"ready"}"#);
+    menu.shows("ready", &whole(&[]));
+
+    // A helper that finishes while the app stays, as when phone access is turned off, is waited for by nobody: Go would
+    // refuse `stop-waiting`, so nothing is offered. The failure after it shows the app has read that line.
+    say(r#"{"type":"helper","helper":"remote","phase":"stopping"}"#);
+    say(r#"{"type":"startup","state":"failed","message":"Later."}"#);
+    menu.shows(
+        "a helper stopping on its own",
+        &whole(&[line("Later."), item("Retry"), Entry::Separator]),
+    );
+    say(r#"{"type":"helper","helper":"remote","phase":"stopped"}"#);
+    say(r#"{"type":"startup","state":"ready"}"#);
+    menu.shows("ready again", &whole(&[]));
+
+    // What the login launch itself asked for.
+    assert_eq!(next(&said, "the launch"), "request: background");
+    menu.click("Open window");
+    assert_eq!(next(&said, "the window"), "request: present");
+    menu.click("Settings…");
+    assert_eq!(next(&said, "the settings"), "request: settings General");
+
+    menu.click("Quit");
+    assert_eq!(next(&heard, "the helpers' stop"), r#"{"command":"stop"}"#);
+    // While everything stops, Go accepts it: offered, and it reaches `supervise`.
+    say(r#"{"type":"helper","helper":"queue","phase":"stopping"}"#);
+    menu.shows(
+        "finishing",
+        &whole(&[item("Stop waiting"), Entry::Separator]),
+    );
+    menu.click("Stop waiting");
+    assert_eq!(
+        next(&heard, "stop waiting"),
+        r#"{"command":"stop-waiting"}"#
+    );
+    say(r#"{"type":"stopped"}"#);
+    // The app's output closes when it ends.
+    while glib::MainContext::default().block_on(said.recv()).is_ok() {}
+    assert!(app.child.wait().expect("the app ends").success());
+    APP.store(0, std::sync::atomic::Ordering::SeqCst);
+    owner.leave();
 }

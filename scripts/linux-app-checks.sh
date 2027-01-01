@@ -77,6 +77,9 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     capture queue-narrow 500x700 "$appearance"
     capture job-detail-wide 1400x800 "$appearance" --select 101
     capture job-detail-narrow 700x500 "$appearance" --select 101
+    # Several waiting jobs picked: the bar below the lists, wide and at the least width.
+    capture queue-picked-wide 1400x800 "$appearance" --pick 102,103
+    capture queue-picked-narrow 360x700 "$appearance" --pick 102,103
   done
   # The System row group (WP10): the System page, and the Queue page with its controls and the host meters, from Go's status of a
   # Linux host, light and dark, wide and narrow. The advice is the Mac's own recorded reading.

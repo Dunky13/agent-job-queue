@@ -157,6 +157,17 @@ pub struct Preference {
     pub notified_build: u32,
 }
 
+/// The tray's line for a newer build, in the About page's words; nothing unless the last check found one.
+pub fn available_title(checked: Option<&Report>) -> Option<String> {
+    let latest = checked
+        .filter(|report| report.state == Kind::Available)
+        .and_then(|report| report.latest.as_ref())?;
+    Some(crate::words::fill(
+        copy::AVAILABLE_TITLE,
+        &[display(Some(&latest.version), Some(latest.build), true)],
+    ))
+}
+
 /// Whether a scheduled check is due. A clock set back makes it due, so an attempt time in the future cannot stop checks.
 pub fn due(preference: &Preference, now: u64) -> bool {
     preference.automatic
