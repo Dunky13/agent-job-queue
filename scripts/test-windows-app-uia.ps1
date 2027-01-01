@@ -1,7 +1,7 @@
 # Reads the running app's Queue page the way a screen reader does, through UI Automation, and prints what it
 # finds as JSON: each List with its name and the ListItems inside it, with their names and their place in the set.
 # Run with Windows PowerShell (powershell.exe), whose .NET Framework ships the UI Automation client.
-param([Parameter(Mandatory)][int]$ProcessId, [switch]$Meters, [switch]$Controls, [switch]$Dialog, [switch]$Selected, [switch]$Accelerators, [string]$Focus = '')
+param([Parameter(Mandatory)][int]$ProcessId, [switch]$Meters, [switch]$Controls, [switch]$Dialog, [switch]$Selected, [switch]$Accelerators, [string]$Focus = '', [switch]$Flyout, [string]$Invoke = '')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $automation = [System.Windows.Automation.AutomationElement]
@@ -41,6 +41,40 @@ public static class DialogWaiter {
   $ok.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
   ConvertTo-Json -Compress -InputObject ([pscustomobject]@{ title = $caption; text = (@($text) -join "`n") })
   exit 0
+}
+if ($Flyout) {
+  # The app's flyouts as a screen reader meets them: every top-level window of the process other than the main window (the quick panel, the icon menu's host and the
+  # popup its menu is drawn in), each with the controls in its control view (name, type, whether it can be used, whether it holds the keyboard, where it is), and the element
+  # that holds the keyboard on the desktop.
+  # An element that is not on screen has an infinite rectangle: it is -1 here, not a number a cast refuses.
+  function Px($value) { if ([double]::IsInfinity($value) -or [double]::IsNaN($value)) { -1 } else { [int]$value } }
+  $own = New-Object System.Windows.Automation.PropertyCondition($automation::ProcessIdProperty, $ProcessId)
+  $tops = foreach ($top in $automation::RootElement.FindAll('Children', $own)) {
+    if ($top.Current.Name -eq 'Agent Queue') { continue }
+    $items = foreach ($element in $top.FindAll('Descendants', [System.Windows.Automation.Automation]::ControlViewCondition)) {
+      $box = $element.Current.BoundingRectangle
+      [pscustomobject]@{ name = $element.Current.Name; type = $element.Current.ControlType.ProgrammaticName; enabled = $element.Current.IsEnabled; focused = $element.Current.HasKeyboardFocus; x = (Px $box.X); y = (Px $box.Y); width = (Px $box.Width); height = (Px $box.Height) }
+    }
+    $frame = $top.Current.BoundingRectangle
+    [pscustomobject]@{ window = $top.Current.Name; handle = $top.Current.NativeWindowHandle; offscreen = $top.Current.IsOffscreen; x = (Px $frame.X); y = (Px $frame.Y); width = (Px $frame.Width); height = (Px $frame.Height); items = @($items) }
+  }
+  $focused = $automation::FocusedElement
+  ConvertTo-Json -Depth 6 -Compress -InputObject ([pscustomobject]@{ windows = @($tops); focused = [pscustomobject]@{ name = $focused.Current.Name; type = $focused.Current.ControlType.ProgrammaticName; processId = $focused.Current.ProcessId } })
+  exit 0
+}
+if ($Invoke) {
+  # Invokes the named control of one of the app's flyouts through UI Automation's Invoke pattern, as a screen reader's "activate" does.
+  $own = New-Object System.Windows.Automation.PropertyCondition($automation::ProcessIdProperty, $ProcessId)
+  foreach ($top in $automation::RootElement.FindAll('Children', $own)) {
+    if ($top.Current.Name -eq 'Agent Queue') { continue }
+    $named = New-Object System.Windows.Automation.PropertyCondition($automation::NameProperty, $Invoke)
+    $target = $top.FindFirst('Descendants', $named)
+    if ($null -eq $target) { continue }
+    $target.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    ConvertTo-Json -Compress -InputObject ([pscustomobject]@{ invoked = $Invoke })
+    exit 0
+  }
+  throw "no flyout has a control named '$Invoke'."
 }
 $window = $automation::FromHandle((Get-Process -Id $ProcessId).MainWindowHandle)
 if ($Selected) {

@@ -136,6 +136,9 @@ internal sealed partial class AssistDialog
 
     internal bool SendIsDefault => dialog.DefaultButton == ContentDialogButton.Primary;
 
+    /// <summary>Whether Send is drawn in the accent fill: a different fill from the Close button's, which is a plain button.</summary>
+    internal bool SendHasAccentFill => ButtonNamed(AssistWords.Send)?.Background is SolidColorBrush send && ButtonNamed(AssistWords.Close)?.Background is SolidColorBrush plain && send.Color != plain.Color;
+
     internal bool NoDefaultButton => dialog.DefaultButton == ContentDialogButton.None;
 
     internal bool StopShown => dialog.SecondaryButtonText.Length > 0;

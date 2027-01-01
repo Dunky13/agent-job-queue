@@ -6,6 +6,9 @@ namespace AgentQueue.Tray;
 /// <summary>What the icon's menu can ask the app to do (the Mac's status item menu, without its update lines).</summary>
 internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3, Retry = 4 }
 
+/// <summary>What the person did to the icon, which the quick panel and the themed menu answer.</summary>
+internal enum TrayGesture { Select, KeySelect, ContextMenu, ButtonDown, DoubleClick, Other }
+
 /// <summary>
 /// The notification-area icon, on <c>Shell_NotifyIcon</c> with version 4 callbacks. It owns a hidden top-level
 /// window (message-only windows get no <c>TaskbarCreated</c> broadcast) that receives the icon's events, the
@@ -14,7 +17,7 @@ internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3, Retry = 4 }
 internal sealed class TrayIcon : IDisposable
 {
     private const uint CallbackMessage = WM_APP + 1;
-    public const string QuitExplanation = "Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.";
+    public const string QuitExplanation = AgentQueue.Core.Shell.TrayMenuItems.QuitExplanation;
     private const uint IconId = 1, RetryTimerId = 1, RetryMilliseconds = 2000, WM_TIMER = 0x113;
 
     private readonly WndProc procedure;
@@ -29,6 +32,21 @@ internal sealed class TrayIcon : IDisposable
     private bool disposed;
     private string startupLine = "";
     private bool canRetry;
+
+    /// <summary>
+    /// Answers a gesture at a screen point (the anchor Windows sends, the pointer or the focused icon) and says whether it did. A gesture nobody answers falls
+    /// back to the old behavior: Select opens the window, and the context menu is the native one.
+    /// </summary>
+    public Func<TrayGesture, int, int, bool>? Gesture { get; set; }
+
+    /// <summary>The helpers' startup line the menu and the panel show ("Starting…", or a failure), and whether Retry is offered with it.</summary>
+    public (string Line, bool CanRetry) Startup => (startupLine, canRetry);
+
+    /// <summary>Raised when the startup line changes.</summary>
+    public event Action? StartupChanged;
+
+    /// <summary>Raised when the monitors, their scale or the work area changed, so a flyout placed at the icon places itself again.</summary>
+    public event Action? DisplayChanged;
 
     public TrayIcon(Action<TrayCommand> onCommand, Action themeChanged, Action<Exception> onFault)
     {
@@ -62,7 +80,7 @@ internal sealed class TrayIcon : IDisposable
     /// <summary>Opens the context menu at the icon, as a right click would; the launch check captures it open.</summary>
     public void ShowMenuAtIcon()
     {
-        if (Bounds() is { } rect) ShowMenu((rect.Left + rect.Right) / 2, rect.Top);
+        if (Bounds() is { } rect) ContextMenu((rect.Left + rect.Right) / 2, rect.Top);
     }
 
     public void Update(string markState, string text)
@@ -74,7 +92,12 @@ internal sealed class TrayIcon : IDisposable
     }
 
     /// <summary>The helpers' startup line the menu shows above its items ("Starting…", or a failure), with Retry for a failure.</summary>
-    public void SetStartup(string line, bool retry) => (startupLine, canRetry) = (line, retry);
+    public void SetStartup(string line, bool retry)
+    {
+        if ((startupLine, canRetry) == (line, retry)) return;
+        (startupLine, canRetry) = (line, retry);
+        StartupChanged?.Invoke();
+    }
 
     private NotifyIconData Data(uint flags)
     {
@@ -148,6 +171,7 @@ internal sealed class TrayIcon : IDisposable
             Add();
             return IntPtr.Zero;
         }
+        if (message is WM_DISPLAYCHANGE or WM_DPICHANGED || (message == WM_SETTINGCHANGE && (ulong)wParam == SPI_SETWORKAREA)) DisplayChanged?.Invoke();
         if (message == WM_SETTINGCHANGE)
         {
             Update(state, tooltip); // the taskbar theme may have changed
@@ -156,13 +180,28 @@ internal sealed class TrayIcon : IDisposable
         }
         if (message == CallbackMessage)
         {
+            var (x, y) = ((short)((ulong)wParam & 0xFFFF), (short)(((ulong)wParam >> 16) & 0xFFFF));
+            // Every event of the icon reaches the flyouts (the order of the press, the selection and the rest is what tells a click that closed the panel from one that opens it);
+            // a gesture nobody answers falls back to what the icon did before: Select and KeySelect open the window, the context menu is the native one.
             switch ((uint)((long)lParam & 0xFFFF))
             {
-                case NIN_SELECT or NIN_KEYSELECT:
-                    onCommand(TrayCommand.OpenWindow); // the quick panel replaces this with the port
+                case NIN_SELECT:
+                    if (Gesture?.Invoke(TrayGesture.Select, x, y) != true) onCommand(TrayCommand.OpenWindow);
+                    break;
+                case NIN_KEYSELECT:
+                    if (Gesture?.Invoke(TrayGesture.KeySelect, x, y) != true) onCommand(TrayCommand.OpenWindow);
                     break;
                 case WM_CONTEXTMENU:
-                    ShowMenu((short)((ulong)wParam & 0xFFFF), (short)(((ulong)wParam >> 16) & 0xFFFF));
+                    ContextMenu(x, y);
+                    break;
+                case WM_LBUTTONDOWN:
+                    _ = Gesture?.Invoke(TrayGesture.ButtonDown, x, y);
+                    break;
+                case WM_LBUTTONDBLCLK:
+                    _ = Gesture?.Invoke(TrayGesture.DoubleClick, x, y);
+                    break;
+                default:
+                    _ = Gesture?.Invoke(TrayGesture.Other, x, y);
                     break;
             }
             return IntPtr.Zero;
@@ -170,22 +209,30 @@ internal sealed class TrayIcon : IDisposable
         return DefWindowProcW(window, message, wParam, lParam);
     }
 
-    private void ShowMenu(int x, int y)
+    // A right click or the menu key. The themed menu (a flyout) answers it; the native one is what a person gets where the flyout could not open.
+    private void ContextMenu(int x, int y)
+    {
+        if (Gesture?.Invoke(TrayGesture.ContextMenu, x, y) != true) ShowNativeMenu(x, y);
+    }
+
+    /// <summary>The native menu, drawn by Windows in the light theme whatever the system theme is; the themed flyout falls back to it when it cannot open.</summary>
+    public void ShowNativeMenu(int x, int y)
     {
         var menu = CreatePopupMenu();
         try
         {
-            if (startupLine.Length > 0)
+            foreach (var item in AgentQueue.Core.Shell.TrayMenuItems.For(startupLine, canRetry))
             {
-                _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, UIntPtr.Zero, startupLine);
-                if (canRetry) _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Retry, "Retry");
-                _ = AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
+                _ = item.Kind switch
+                {
+                    AgentQueue.Core.Shell.TrayMenuKind.Separator => AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null),
+                    AgentQueue.Core.Shell.TrayMenuKind.Retry => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Retry, item.Label),
+                    AgentQueue.Core.Shell.TrayMenuKind.OpenWindow => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.OpenWindow, item.Label),
+                    AgentQueue.Core.Shell.TrayMenuKind.Settings => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Settings, item.Label),
+                    AgentQueue.Core.Shell.TrayMenuKind.Quit => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Quit, item.Label),
+                    _ => AppendMenuW(menu, MF_STRING | MF_GRAYED, UIntPtr.Zero, item.Label),
+                };
             }
-            _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.OpenWindow, AgentQueue.Core.Shell.CommandWords.OpenWindow);
-            _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Settings, AgentQueue.Core.Shell.AppCommands.Settings.Label);
-            _ = AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
-            _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, UIntPtr.Zero, QuitExplanation);
-            _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Quit, AgentQueue.Core.Shell.CommandWords.Quit);
             // Without the foreground window the menu would not close when the user clicks elsewhere.
             _ = SetForegroundWindow(hwnd);
             var command = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_NONOTIFY | TPM_RETURNCMD, x, y, 0, hwnd, IntPtr.Zero);
@@ -197,6 +244,12 @@ internal sealed class TrayIcon : IDisposable
             _ = DestroyMenu(menu);
         }
     }
+
+#if TEST_HOOKS
+    /// <summary>Delivers an event of the icon as Explorer does, to the window that owns it through its window procedure, so the launch check drives the real dispatch.</summary>
+    public void Deliver(uint notification, int x = 0, int y = 0) =>
+        _ = SendMessageW(hwnd, CallbackMessage, (UIntPtr)(uint)((y << 16) | (x & 0xFFFF)), (IntPtr)notification);
+#endif
 
     public void Dispose()
     {

@@ -336,7 +336,7 @@ internal sealed partial class LearningPage : UserControl
     /// <summary>Merge…: the selection as it is reviewed here, the group to keep, and what will happen; the merge sends what was reviewed or says why not.</summary>
     internal async Task MergeQuestionAsync(string? preset)
     {
-        if (DialogGate.IsOpen) return;
+        if (DialogGate.IsOpen(XamlRoot)) return;
         var reviewed = session.Merge.Items.ToList();
         var targets = session.Merge.Targets;
         var content = Ui.Column(Ui.Space(2));
@@ -416,7 +416,7 @@ internal sealed partial class LearningPage : UserControl
 
     private void AskSplit(LearningDetail detail, LearningMember member)
     {
-        if (DialogGate.IsOpen) return;
+        if (DialogGate.IsOpen(XamlRoot)) return;
         var body = Ui.Text(Words.Fill(LearningWords.SplitBody, member.Label));
         var (id, revision, family) = (detail.Profile.Id, detail.Revision, member.Family);
         var dialog = Question(LearningWords.SplitTitle, body, LearningWords.Split, destructive: false);
@@ -425,7 +425,7 @@ internal sealed partial class LearningPage : UserControl
 
     private void AskReset(LearningDetail detail)
     {
-        if (DialogGate.IsOpen) return;
+        if (DialogGate.IsOpen(XamlRoot)) return;
         var (id, revision) = (detail.Profile.Id, detail.Revision);
         var dialog = Question(LearningWords.ResetTitle, Ui.Text(LearningWords.ResetBody), LearningWords.Reset, destructive: true);
         Fault.Run(() => AskAsync(dialog, () => session.ConfirmResetAsync(id, revision)));

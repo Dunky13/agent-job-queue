@@ -359,8 +359,12 @@ internal sealed class FixtureBackend(string path, string? advicePath = null, str
 /// <summary>A queue that has not answered yet, for the startup captures: the page shows "Connecting to queue".</summary>
 internal sealed class PendingBackend : IQueueBackend
 {
+    /// <summary>A queue that answers every read with a failure at once, which the launch check uses to see what asks for a read before the helpers are ready.</summary>
+    public bool Fails { get; init; }
+
     public async Task<(Snapshot Snapshot, string Raw)> ReadStatusAsync(CancellationToken cancellation)
     {
+        if (Fails) throw new ClientException("The queue did not answer.");
         await Task.Delay(Timeout.Infinite, cancellation).ConfigureAwait(false);
         throw new InvalidOperationException("unreachable: the delay only ends by cancellation");
     }
