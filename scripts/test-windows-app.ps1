@@ -1669,7 +1669,7 @@ $version = (Get-Content -Raw (Join-Path $root 'VERSION')).Trim()
 function Get-Report([string]$Name) { Get-Content -Raw (Join-Path $Output "$Name.json") | ConvertFrom-Json }
 foreach ($run in @(@{ name = 'crash-report'; more = @(); copies = 1 }, @{ name = 'crash-report-not-copied'; more = @('--refuse-copy'); copies = 0 })) {
   Remove-Item -ErrorAction SilentlyContinue "$crashLog.seen"
-  Invoke-Case $run.name (@('--crash-log', $crashLog, '--press-report') + $run.more) $false
+  Invoke-Case $run.name (@('--crash-log', $crashLog, '--press-report') + $run.more) $false -CapturedBy 'queue-light'
   $result = Get-Report $run.name
   if (-not $result.crashReported) { throw "$($run.name): Report did not run to its end: $($result.crashTrace -join ' / ')" }
   $copied = @($result.desktopRequests | Where-Object { $_.Kind -eq 'copy' })
@@ -1682,11 +1682,11 @@ foreach ($run in @(@{ name = 'crash-report'; more = @(); copies = 1 }, @{ name =
   foreach ($secret in $planted) { if ($all -like "*$secret*") { throw "$($run.name): '$secret' from the record reached the report: $all" } }
   if ($all -notlike '*AgentQueue.Pages.QueuePage.<Apply>d__9.MoveNext*' -or $opened[0].Value -notlike 'https://github.com/Dunky13/agent-job-queue/issues/new?template=problem.yml&*' -or $opened[0].Value.Length -ge 2000) { throw "$($run.name): the report is not the crash's: $all" }
 }
-Invoke-Case 'crash-report-seen' @('--crash-log', $crashLog) $false
+Invoke-Case 'crash-report-seen' @('--crash-log', $crashLog) $false -CapturedBy 'queue-light'
 if ((Get-Report 'crash-report-seen').crashSummary) { throw 'a crash already offered was offered again.' }
 # The prompt waits for the setup page and for another question, and the crash stays unseen.
 Remove-Item -ErrorAction SilentlyContinue "$crashLog.seen"
-Invoke-Case 'crash-behind-setup' @('--crash-log', $crashLog, '--setup-fixture', (Join-Path $root 'native/tests/fixtures/setup-next-windows-ask.json'), '--status-fixture', $fixture) $false $false '' $true $false 'setup-issue' $windowsShifted $windowsNow 4 0
+Invoke-Case 'crash-behind-setup' @('--crash-log', $crashLog, '--setup-fixture', (Join-Path $root 'native/tests/fixtures/setup-next-windows-ask.json'), '--status-fixture', $fixture) $false $false '' $true $false 'setup-issue' $windowsShifted $windowsNow 4 0 -CapturedBy 'setup-issue-light'
 Invoke-Case 'crash-behind-question' @('--crash-log', $crashLog, '--crash-behind-question') $true
 foreach ($name in 'crash-behind-setup', 'crash-behind-question') {
   if ((Get-Report $name).crashSummary) { throw "${name}: the crash prompt opened over what was there." }
@@ -1703,7 +1703,7 @@ try {
   if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
 }
 # Report a Problem on About and updates opens the form with this build's version.
-Invoke-Case 'report-problem' @('--page', 'About and updates', '--press-report-problem') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+Invoke-Case 'report-problem' @('--page', 'About and updates', '--press-report-problem') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0 -CapturedBy 'updates-light'
 $opened = @((Get-Report 'report-problem').desktopRequests | Where-Object { $_.Kind -eq 'issue' })
 $named = [Uri]::EscapeDataString($version + ' (build')
 if ($opened.Count -ne 1 -or $opened[0].Value -notlike ('*app_version=' + $named + '*')) { throw "report-problem: the button opened $($opened | ConvertTo-Json -Compress), expected the form with version $version." }

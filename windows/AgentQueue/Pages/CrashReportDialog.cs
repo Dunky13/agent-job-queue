@@ -16,6 +16,13 @@ internal static class CrashReportDialog
     public const string CopyFailedBody = "The clipboard still holds what it held, so do not paste it into the form. The form opens with the summary only.";
     public const string OpenForm = "Open the Form";
 
+    // WinUI can raise Opened before the dialog is loaded, when its buttons are not there to be found yet.
+    private static void WhenShown(ContentDialog dialog, Action act) => dialog.Opened += (_, _) =>
+    {
+        if (dialog.IsLoaded) act();
+        else dialog.Loaded += (_, _) => act();
+    };
+
     public static ContentDialog CopyFailed(XamlRoot root) => new() { XamlRoot = root, Title = CopyFailedTitle, Content = Ui.Text(CopyFailedBody), CloseButtonText = OpenForm, DefaultButton = ContentDialogButton.Close };
 
     public static ContentDialog Create(XamlRoot root, string summary)
@@ -41,7 +48,7 @@ internal static class CrashReportDialog
             DefaultButton = ContentDialogButton.Primary,
         };
         // The keyboard starts on Report, not in the text box that happens to come first, so that a screen reader starts at the question.
-        dialog.Opened += (_, _) => _ = (Ui.FindPart(dialog, "PrimaryButton") as Button)?.Focus(FocusState.Programmatic);
+        WhenShown(dialog, () => _ = (Ui.FindPart(dialog, "PrimaryButton") as Button)?.Focus(FocusState.Programmatic));
         return dialog;
     }
 
@@ -66,12 +73,8 @@ internal static class CrashReportDialog
             new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button).Invoke();
             Step("pressed");
         });
-        dialog.Opened += (_, _) =>
-        {
-            Step(dialog.IsLoaded ? "opened, loaded" : "opened");
-            if (dialog.IsLoaded) Invoke();
-            else dialog.Loaded += (_, _) => Invoke();
-        };
+        dialog.Opened += (_, _) => Step(dialog.IsLoaded ? "opened, loaded" : "opened");
+        WhenShown(dialog, Invoke);
         dialog.PrimaryButtonClick += (_, _) => Step("primary click");
         dialog.CloseButtonClick += (_, _) => Step("close click");
         dialog.Closed += (_, _) => Step("closed");

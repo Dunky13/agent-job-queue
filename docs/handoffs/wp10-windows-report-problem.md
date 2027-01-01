@@ -15,6 +15,8 @@ The Mac's change is [crash-report-prompt.md](crash-report-prompt.md). Nothing is
 
 ## Proof
 
+- WinUI can raise `ContentDialog.Opened` before the dialog is loaded: it did for the second dialog (copy failed), so the launch check's press found no button there. The app's dialog was right. Anything that looks for a template part waits for `Loaded` (`CrashReportDialog.WhenShown`).
+- Cases whose end state is another case's page name it (`-CapturedBy`): they are still required to be drawn and unchanging.
 - Core tests: `ProblemReportTests.cs`: a thrown, nested, async exception through the writer to the report, with planted user, computer, path, serial, token and job text.
 - Launch check: `crash-report`, `crash-report-not-copied`, `crash-report-seen`, `crash-behind-setup`, `crash-behind-question`, `crash-background`, `report-problem`, `crash-prompt-*`, `updates-*`, and the menu's Report a Problem in the panel proof.
 
