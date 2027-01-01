@@ -51,6 +51,9 @@ public partial class App : Application, IDisposable
             Environment.Exit(2);
             throw;
         }
+        // The installer or the uninstaller asks this app to quit, as its own Quit does (QuitCommand); the pipe answers only for the program installed beside it.
+        var ui = DispatcherQueue.GetForCurrentThread();
+        SingleInstance.AcceptQuit(() => ui.TryEnqueue(() => Fault.Run(() => QuitAsync(null))));
         Commands.LogPath = options.CommandLog;
         if (options.FixedNow is { } now) Clock.Now = () => now;
         // Captures pin the culture, so the dates and times of both platforms' screenshots read the same way.
