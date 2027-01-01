@@ -28,6 +28,9 @@ start_system_bus() {
 }
 
 prepare() {
+  # Xwayland (GNOME Shell starts it for X clients, and Orca needs one) makes its socket here, as any X server does: the directory is
+  # the sticky, world-writable one a login creates, and a fresh container does not have it so (the runners' did not).
+  install -d -m 1777 /tmp/.X11-unix
   start_system_bus
   id "$user" >/dev/null 2>&1 || useradd -m -u $uid -s /bin/bash "$user"
   install -d -o "$user" "$home"
