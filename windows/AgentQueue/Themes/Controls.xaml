@@ -9,6 +9,9 @@
        gap, never by color alone; every other pair is held to 3:1 by the launch check (and by a test for the contrast themes). -->
   <ResourceDictionary.ThemeDictionaries>
     <ResourceDictionary x:Key="Light">
+      <SolidColorBrush x:Key="AqRowPointerFillBrush" Color="{ThemeResource SystemListLowColor}" />
+      <SolidColorBrush x:Key="AqRowPointerStrokeBrush" Color="{ThemeResource SystemBaseMediumLowColor}" />
+      <SolidColorBrush x:Key="AqRowSelectedPointerStrokeBrush" Color="{ThemeResource SystemAccentColorDark1}" />
       <SolidColorBrush x:Key="AqMeterQueueBrush" Color="{ThemeResource SystemAccentColorDark1}" />
       <SolidColorBrush x:Key="AqMeterOtherBrush" Color="{ThemeResource SystemBaseMediumColor}" />
       <SolidColorBrush x:Key="AqMeterTrackBrush" Color="{ThemeResource SystemListLowColor}" />
@@ -17,6 +20,9 @@
       <SolidColorBrush x:Key="AqMeterMarkOutlineBrush" Color="{ThemeResource SystemAltHighColor}" />
     </ResourceDictionary>
     <ResourceDictionary x:Key="Dark">
+      <SolidColorBrush x:Key="AqRowPointerFillBrush" Color="{ThemeResource SystemListLowColor}" />
+      <SolidColorBrush x:Key="AqRowPointerStrokeBrush" Color="{ThemeResource SystemBaseMediumLowColor}" />
+      <SolidColorBrush x:Key="AqRowSelectedPointerStrokeBrush" Color="{ThemeResource SystemAccentColorLight2}" />
       <SolidColorBrush x:Key="AqMeterQueueBrush" Color="{ThemeResource SystemAccentColorLight2}" />
       <SolidColorBrush x:Key="AqMeterOtherBrush" Color="{ThemeResource SystemBaseMediumColor}" />
       <SolidColorBrush x:Key="AqMeterTrackBrush" Color="{ThemeResource SystemListLowColor}" />
@@ -25,6 +31,9 @@
       <SolidColorBrush x:Key="AqMeterMarkOutlineBrush" Color="{ThemeResource SystemAltHighColor}" />
     </ResourceDictionary>
     <ResourceDictionary x:Key="HighContrast">
+      <SolidColorBrush x:Key="AqRowPointerFillBrush" Color="{ThemeResource SystemColorWindowColor}" />
+      <SolidColorBrush x:Key="AqRowPointerStrokeBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+      <SolidColorBrush x:Key="AqRowSelectedPointerStrokeBrush" Color="{ThemeResource SystemColorHotlightColor}" />
       <SolidColorBrush x:Key="AqMeterQueueBrush" Color="{ThemeResource SystemColorHighlightColor}" />
       <SolidColorBrush x:Key="AqMeterOtherBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
       <SolidColorBrush x:Key="AqMeterTrackBrush" Color="{ThemeResource SystemColorWindowColor}" />
@@ -38,12 +47,21 @@
     <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
     <Setter Property="BorderThickness" Value="1" />
   </Style>
+  <!-- A row under the pointer: a stronger fill and outline than at rest; in a contrast theme the fill stays the window's and the outline changes. -->
+  <Style x:Key="AqRowCardPointerStyle" TargetType="Border" BasedOn="{StaticResource AqRowCardStyle}">
+    <Setter Property="Background" Value="{ThemeResource AqRowPointerFillBrush}" />
+    <Setter Property="BorderBrush" Value="{ThemeResource AqRowPointerStrokeBrush}" />
+  </Style>
   <!-- The frame around a settings control while its value is refused: drawn in the caution color of the theme the window is in. -->
   <Style x:Key="AqInvalidFrameStyle" TargetType="Border">
     <Setter Property="BorderBrush" Value="{ThemeResource AqCautionBrush}" />
   </Style>
   <Style x:Key="AqRowCardSelectedStyle" TargetType="Border" BasedOn="{StaticResource AqRowCardStyle}">
     <Setter Property="BorderBrush" Value="{ThemeResource AccentFillColorDefaultBrush}" />
+  </Style>
+  <Style x:Key="AqRowCardSelectedPointerStyle" TargetType="Border" BasedOn="{StaticResource AqRowCardSelectedStyle}">
+    <Setter Property="Background" Value="{ThemeResource AqRowPointerFillBrush}" />
+    <Setter Property="BorderBrush" Value="{ThemeResource AqRowSelectedPointerStrokeBrush}" />
   </Style>
   <Style x:Key="AqChipStyle" TargetType="Border">
     <Setter Property="Background" Value="{ThemeResource ControlFillColorDefaultBrush}" />

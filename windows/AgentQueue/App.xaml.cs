@@ -92,7 +92,7 @@ public partial class App : Application, IDisposable
             Pages.AgentsPage.StillSpinner = true;
             // The Phone access page's poll would read between a proof's steps; the proof reads by hand and checks the poll on its own.
             Pages.PhonePage.PollEnabled = false;
-            if (options.AgentsJournal) TestJournal.Open(smoke + ".journal");
+            if (options.AgentsJournal || options.Journal) TestJournal.Open(smoke + ".journal");
             if (backend is FixtureBackend recordedQueue)
             {
                 recordedQueue.RefuseNextChange = options.AgentsRefuse;
@@ -115,7 +115,7 @@ public partial class App : Application, IDisposable
         tray = new TrayIcon(OnTrayCommand, () => window.RefreshIcon(), Fault.Report);
         // A left click on the icon opens the quick panel and a right click the themed menu; the window and the helpers' Retry are reached through the same commands as the menu's.
         flyouts = new TrayFlyouts(tray, monitor, new PanelActions(
-            () => window.Reveal(), () => window.ShowSettings(), id => window.ShowJob(id), () => window.ShowPage("queue"), () => window.ShowPage("system"), () => OnTrayCommand(TrayCommand.Retry)), OnTrayCommand);
+            () => window.Reveal(), () => window.ShowSettings(), id => window.ShowJob(id), () => window.ShowFinished(), () => window.ShowPage("system"), () => OnTrayCommand(TrayCommand.Retry), () => OnTrayCommand(TrayCommand.StopWaiting)), OnTrayCommand);
         var queue = DispatcherQueue.GetForCurrentThread();
         // A later launch's request, and any that waited while this one started, are served on this thread; the launch ends once it was.
         SingleInstance.AcceptRequests(request => Serve(queue, request));
@@ -137,6 +137,15 @@ public partial class App : Application, IDisposable
             supervisor.Changed += () => queue.TryEnqueue(OnSupervisorChanged);
             Fault.Run(() => supervisor.StartAsync()); // off the UI thread inside: the restore, the build probe and the setup question start processes and read files
         }
+#if TEST_HOOKS
+        if (options.SlowHelpers)
+        {
+            var slow = new SlowStopSupervise();
+            supervisor = new HelperSupervisor(AppContext.BaseDirectory, AppBuild.Number, slow, slow);
+            supervisor.Changed += () => queue.TryEnqueue(OnSupervisorChanged);
+            Fault.Run(() => supervisor.StartAsync());
+        }
+#endif
         // With helpers to supervise, the first read waits for supervise to report Ready or Failed: before that no daemon
         // answers, and the read would only show a "Cannot load the queue" error under the Starting bar.
         if (supervisor is null) StartMonitor();
@@ -145,7 +154,10 @@ public partial class App : Application, IDisposable
         if (options.StartupFixture is { } recorded) ShowRecordedStartup(recorded);
         // A recorded answer of `setup next` for the screenshots and the proof: the real parser and the real page, with no helpers.
         if (options.SetupFixture is { } recordedSetup) ShowRecordedSetup(recordedSetup);
+        if (options.RefuseCopy && backend.Desktop is RecordingDesktop refusing) refusing.RefuseCopy = "The clipboard is in use.";
 #endif
+        // With no helpers there is no setup question to wait for; with them, their first Ready or Failed has its answer (OnSupervisorChanged).
+        if (supervisor is null) window.StartupSettled();
 #if TEST_HOOKS
         if (options.SmokeReport is not null) StartSmokeReport(queue);
 #endif
@@ -166,6 +178,8 @@ public partial class App : Application, IDisposable
 
     private void OnTrayCommand(TrayCommand command)
     {
+        // A quit takes nothing but Stop waiting, also from the fallback of a panel that could not open.
+        if (Volatile.Read(ref quitting) == 1 && command != TrayCommand.StopWaiting) return;
         switch (command)
         {
             case TrayCommand.OpenWindow:
@@ -174,8 +188,14 @@ public partial class App : Application, IDisposable
             case TrayCommand.Settings:
                 window?.ShowSettings();
                 break;
+            case TrayCommand.Report:
+                window?.ReportProblem();
+                break;
             case TrayCommand.Retry:
                 if (supervisor is { } retrying) Fault.Run(retrying.RetryAsync);
+                break;
+            case TrayCommand.StopWaiting:
+                if (supervisor is { } finishing) Fault.Run(finishing.StopWaitingAsync);
                 break;
             case TrayCommand.Quit:
                 Fault.Run(() => QuitAsync(null));
@@ -225,6 +245,7 @@ public partial class App : Application, IDisposable
     private async Task QuitAsync(TimeSpan? grace)
     {
         if (Interlocked.Exchange(ref quitting, 1) == 1) return;
+        window?.StopAsking();
         SingleInstance.BeginQuitting(); // a launch from here on is told so, and does not start a second app beside this one
 #if TEST_HOOKS
         var alive = supervisor is { } known ? RecordHelpers(known) : null; // as they stand at the moment of quitting
@@ -235,7 +256,7 @@ public partial class App : Application, IDisposable
         // Out of the handler that asked (the menu's Closed event, a button's Click), which stands on what the steps close.
         await Task.Yield();
         var steps = new QuitSteps(Fault.Note);
-        steps.Run("the flyouts", () => flyouts?.Stop()); // the panel and the menu close, and the icon opens nothing while the helpers stop
+        steps.Run("the flyouts", () => flyouts?.Stop()); // the panel and the menu close; the icon opens them again only to offer Stop waiting
         // A harness that Ask agent started is ended with its whole tree and its private directory removed: it is nobody's to keep.
         if (window is { } assisting) await steps.RunAsync("Ask agent", assisting.QuitAssistAsync, AssistStep);
         if (helpersStopping is { } stoppingHelpers)
@@ -282,13 +303,22 @@ public partial class App : Application, IDisposable
     // The helpers' startup: the tray menu's line and Retry, the window's bar, and the tooltip while they are not ready.
     private void OnSupervisorChanged()
     {
-        // A change that comes after the quit began (the helpers stopping) has nothing left to show: the window and the icon are closing.
-        if (disposed || Volatile.Read(ref quitting) == 1 || supervisor is not { } helpers || tray is null) return;
-        var failed = helpers.Startup == Startup.Failed;
-        tray.SetStartup(helpers.Startup is Startup.Starting or Startup.Failed ? helpers.Message : "", failed);
-        window?.ShowStartup(helpers.Startup, helpers.Message, helpers.RetryAsync);
+        if (disposed || supervisor is not { } helpers || tray is null) return; // a late change must not touch what the quit has closed
+        var line = PanelStartup.From(helpers.Startup, helpers.Message, helpers.CanStopWaiting);
+        tray.SetStartup(line);
+        // The wait is over: a panel or menu opened for Stop waiting has nothing left to offer.
+        if (Volatile.Read(ref quitting) == 1 && !line.CanStopWaiting) flyouts?.Stop();
+        window?.ShowStartup(line, helpers.RetryAsync, helpers.StopWaitingAsync);
+#if TEST_HOOKS
+        if (line.CanStopWaiting) OpenPanelDuringTheWait();
+#endif
         window?.ShowSetup(helpers.Setup, helpers.CheckAgainAsync, helpers.SuperviseProcessId != 0);
-        if (helpers.Startup is Startup.Ready or Startup.Failed) StartMonitor();
+        // A quit brings these changes too (Stop waiting), and starts nothing.
+        if ((helpers.Startup is Startup.Ready or Startup.Failed) && Volatile.Read(ref quitting) == 0)
+        {
+            StartMonitor();
+            window?.StartupSettled();
+        }
         OnQueueChanged();
     }
 
@@ -300,15 +330,17 @@ public partial class App : Application, IDisposable
         monitor.Start();
     }
 
-    // The tooltip and the mark come from Go's words: the queue's mark, status word and count line.
+    // The tooltip and the mark come from Go's words: the queue's mark, its counts and the scheduler's notes.
     private void OnQueueChanged()
     {
         if (tray is null || monitor is null) return;
         if (supervisor is { Startup: Startup.Starting or Startup.Failed } starting)
             tray.Update(starting.Startup == Startup.Failed ? "attention" : "idle", $"Agent Queue, {starting.Message}");
-        else if (monitor.Latest is { } snapshot)
-            tray.Update(snapshot.Queue.Mark.ToString().ToLowerInvariant(), $"Agent Queue, {snapshot.Queue.StatusWord}. {snapshot.Queue.ActiveText}");
-        else if (monitor.Error is not null)
-            tray.Update("attention", "Agent Queue cannot reach the queue.");
+        else if (monitor.HasOutcome)
+        {
+            // The Mac's rule and words: what was last read, or that the queue cannot be read, and the scheduler's pressure notes.
+            var model = PanelModel.From(monitor.Latest, monitor.Error);
+            tray.Update(model.Icon.ToString().ToLowerInvariant(), model.Announcement);
+        }
     }
 }

@@ -7,7 +7,8 @@ namespace AgentQueue.Flyouts;
 /// <summary>
 /// The two flyouts the notification-area icon opens, wired to it: a left click or Enter opens the quick panel, a right click or the menu key opens the themed menu (and closes the panel
 /// first, as the Mac's status item does), a double click opens the window. A gesture one of them cannot answer falls back to what the icon did before: the window for a click, the native
-/// menu for the menu. Once the app is quitting the icon answers every gesture and does nothing (the Mac's tear-down).
+/// menu for the menu. Once the app is quitting the icon answers every gesture and does nothing (the Mac's tear-down), except while the quit waits for the helpers: then
+/// the panel and the menu open for Stop waiting alone.
 /// </summary>
 internal sealed partial class TrayFlyouts
 {
@@ -23,8 +24,10 @@ internal sealed partial class TrayFlyouts
         Menu = new TrayMenuHost(tray, kind => onCommand(kind switch
         {
             TrayMenuKind.Retry => TrayCommand.Retry,
+            TrayMenuKind.StopWaiting => TrayCommand.StopWaiting,
             TrayMenuKind.OpenWindow => TrayCommand.OpenWindow,
             TrayMenuKind.Settings => TrayCommand.Settings,
+            TrayMenuKind.Report => TrayCommand.Report,
             TrayMenuKind.Quit => TrayCommand.Quit,
             _ => throw new InvalidOperationException($"The menu offered {kind} as a command, which it is not."),
         }));
@@ -55,7 +58,8 @@ internal sealed partial class TrayFlyouts
 
     private bool Answer(TrayGesture gesture, int x, int y)
     {
-        if (stopped) return true;
+        // A quit that waits for the helpers still answers: Stop waiting is in the panel and the menu.
+        if (stopped && !tray.Startup.CanStopWaiting) return true;
         if (gesture != TrayGesture.ContextMenu) return Panel.OnGesture(gesture);
         Panel.CloseFor(PanelClosed.Menu);
         return Menu.Show(x, y);

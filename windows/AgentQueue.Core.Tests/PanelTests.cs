@@ -366,7 +366,7 @@ public class PanelTests
         var model = PanelModel.From(null, null, new PanelStartup(line, false));
         Assert.Equal(line, model.Startup!.Line);
         Assert.Equal("Agent Queue, " + line, model.Announcement);
-        Assert.Equal(line, TrayMenuItems.For(line, false)[0].Text);
+        Assert.Equal(line, TrayMenuItems.For(new PanelStartup(line, CanRetry: false))[0].Text);
     }
 
     [Fact]
@@ -414,24 +414,48 @@ public class PanelTests
     [Fact]
     public void TheIconsMenuIsTheItemsWordsOrderAndEnabledStatesItHasToday()
     {
-        var items = TrayMenuItems.For("", canRetry: false);
-        Assert.Equal(["Open Agent Queue", "Settings…\tCtrl+,", "", "Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.", "Quit Agent Queue"], items.Select(i => i.Kind == TrayMenuKind.Separator ? "" : i.Label));
-        Assert.Equal([TrayMenuKind.OpenWindow, TrayMenuKind.Settings, TrayMenuKind.Separator, TrayMenuKind.QuitNote, TrayMenuKind.Quit], items.Select(i => i.Kind));
+        var items = TrayMenuItems.For(new PanelStartup("", CanRetry: false));
+        Assert.Equal(["Open Agent Queue", "Settings…\tCtrl+,", "Report a Problem…", "", "Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.", "Quit Agent Queue"], items.Select(i => i.Kind == TrayMenuKind.Separator ? "" : i.Label));
+        Assert.Equal([TrayMenuKind.OpenWindow, TrayMenuKind.Settings, TrayMenuKind.Report, TrayMenuKind.Separator, TrayMenuKind.QuitNote, TrayMenuKind.Quit], items.Select(i => i.Kind));
         // The quit explanation is a disabled note, as on the Mac; everything else can be chosen.
-        Assert.Equal([true, true, true, false, true], items.Select(i => i.Enabled));
+        Assert.Equal([true, true, true, true, false, true], items.Select(i => i.Enabled));
         Assert.Equal("Ctrl+,", items[1].Shortcut);
     }
 
     [Fact]
     public void TheStartupLineSitsAboveTheItemsAsADisabledNoteWithRetryOnlyForAFailure()
     {
-        var starting = TrayMenuItems.For("Starting…", canRetry: false);
+        var starting = TrayMenuItems.For(new PanelStartup("Starting…", CanRetry: false));
         Assert.Equal([TrayMenuKind.Startup, TrayMenuKind.Separator, TrayMenuKind.OpenWindow], starting.Take(3).Select(i => i.Kind));
         Assert.False(starting[0].Enabled);
-        var failed = TrayMenuItems.For("The helpers on disk are build 8 but this app is build 7.", canRetry: true);
+        var failed = TrayMenuItems.For(new PanelStartup("The helpers on disk are build 8 but this app is build 7.", CanRetry: true));
         Assert.Equal([TrayMenuKind.Startup, TrayMenuKind.Retry, TrayMenuKind.Separator, TrayMenuKind.OpenWindow], failed.Take(4).Select(i => i.Kind));
         Assert.Equal("Retry", failed[1].Text);
         Assert.True(failed[1].Enabled);
+    }
+
+    [Fact]
+    public void AQuitThatWaitsForTheHelpersOffersOnlyStopWaiting()
+    {
+        var finishing = PanelStartup.From(Supervision.Startup.Ready, "", canStopWaiting: true);
+        Assert.Equal((PanelStartup.Finishing, "Stop waiting"), (finishing.Line, finishing.Action));
+        var items = TrayMenuItems.For(finishing);
+        Assert.Equal([TrayMenuKind.Startup, TrayMenuKind.StopWaiting, TrayMenuKind.Separator, TrayMenuKind.QuitNote], items.Select(i => i.Kind));
+        Assert.Equal([false, true, true, false], items.Select(i => i.Enabled));
+    }
+
+    [Fact]
+    public void TheStartupLineHasOneActionAtMost()
+    {
+        Assert.Equal(("Starting…", null), Line(Supervision.Startup.Starting, "Starting…"));
+        Assert.Equal(("No queue.", "Retry"), Line(Supervision.Startup.Failed, "No queue."));
+        Assert.Equal(("", null), Line(Supervision.Startup.Ready, ""));
+
+        static (string, string?) Line(Supervision.Startup state, string message)
+        {
+            var line = PanelStartup.From(state, message, canStopWaiting: false);
+            return (line.Line, line.Action);
+        }
     }
 
     [Fact]

@@ -16,6 +16,8 @@ public sealed class SupervisorTests
 
         public List<string> Sent { get; } = [];
         public bool Killed { get; private set; }
+        /// <summary>A stop that supervise is still working on: it ends when the test says.</summary>
+        public bool HoldsStop { get; set; }
         public TextReader Output { get; }
         public int ProcessId => 100;
         public bool Confined => true;
@@ -34,7 +36,7 @@ public sealed class SupervisorTests
         public Task SendAsync(string line)
         {
             Sent.Add(line);
-            if (line == SuperviseProtocol.Command.Stop) End(0); // a graceful stop ends supervise
+            if (line == SuperviseProtocol.Command.Stop && !HoldsStop) End(0); // a graceful stop ends supervise
             return Task.CompletedTask;
         }
 
@@ -208,6 +210,31 @@ public sealed class SupervisorTests
         Assert.Equal([SuperviseProtocol.Command.Stop], launcher.Launched[0].Sent);
         Assert.False(launcher.Launched[0].Killed);
         await Eventually(() => supervisor.Startup == Startup.NotStarted ? supervisor : null);
+    }
+
+    [Fact]
+    public async Task StopWaitingIsOfferedOnlyWhileAStopWaitsForAHelperAndSendsGosLine()
+    {
+        const string Stopping = "{\"type\":\"helper\",\"helper\":\"remote\",\"phase\":\"stopping\"}";
+        var launcher = new FakeLauncher();
+        await using var supervisor = Supervisor(launcher);
+        await supervisor.StartAsync();
+        var session = launcher.Launched[0];
+        // The phone service alone stops when phone access is turned off; Go refuses stop-waiting then, so it is not offered.
+        session.Emit(Stopping);
+        await Eventually(() => supervisor.Helpers.ContainsKey("remote") ? supervisor : null);
+        Assert.False(supervisor.CanStopWaiting);
+
+        session.HoldsStop = true;
+        var stop = supervisor.StopAsync(TimeSpan.FromMinutes(1));
+        Assert.True(supervisor.CanStopWaiting);
+        await supervisor.StopWaitingAsync();
+        Assert.Equal([SuperviseProtocol.Command.Stop, "{\"command\":\"stop-waiting\"}\n"], session.Sent);
+        session.Emit("{\"type\":\"helper\",\"helper\":\"remote\",\"phase\":\"stopped\"}");
+        await Eventually(() => supervisor.CanStopWaiting ? null : supervisor);
+        session.End(0);
+        Assert.Equal(StopOutcome.Graceful, await stop);
+        Assert.False(supervisor.CanStopWaiting);
     }
 
     [Fact]

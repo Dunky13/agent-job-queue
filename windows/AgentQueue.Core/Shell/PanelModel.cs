@@ -24,8 +24,21 @@ public static class PanelWords
     public const string QueueUnavailable = "Queue unavailable", ConnectionInterrupted = "Connection interrupted", ShowingLast = "Showing the last received queue. Actions are disabled.";
 }
 
-/// <summary>The helpers' startup line the icon's menu shows above its items ("Starting…", or a failure with Retry).</summary>
-public sealed record PanelStartup(string Line, bool CanRetry);
+/// <summary>
+/// The helpers' startup line the window, the quick panel and the icon's menu show: "Starting…", a failure with Retry, or, while a quit waits for them, a line with
+/// Stop waiting.
+/// </summary>
+public sealed record PanelStartup(string Line, bool CanRetry, bool CanStopWaiting = false)
+{
+    public const string Finishing = "Waiting for the helpers to finish…", Retry = "Retry", StopWaiting = "Stop waiting";
+
+    /// <summary>The line's one button, if it has one.</summary>
+    public string? Action => CanStopWaiting ? StopWaiting : CanRetry ? Retry : null;
+
+    public static PanelStartup From(Supervision.Startup state, string message, bool canStopWaiting) =>
+        canStopWaiting ? new(Finishing, CanRetry: false, CanStopWaiting: true)
+        : new(state is Supervision.Startup.Starting or Supervision.Startup.Failed ? message : "", state == Supervision.Startup.Failed);
+}
 
 /// <summary>
 /// What the quick panel says, decided from the status Go wrote and whether the last read failed: the same counts, the same top jobs and the same status words as the
@@ -66,6 +79,9 @@ public sealed record PanelModel
     public int Waiting { get; init; }
     public int RecentFailures { get; init; }
 
+    /// <summary>The notification-area icon's mark (the Mac's rule): attention while the queue cannot be read and while the scheduler has a pressure note.</summary>
+    public required MarkState Icon { get; init; }
+
     /// <summary>What a screen reader hears when the panel opens: the Mac's status item label.</summary>
     public required string Announcement { get; init; }
 
@@ -97,6 +113,7 @@ public sealed record PanelModel
             Waiting = waiting,
             RecentFailures = queue?.RecentFailures ?? 0,
             Announcement = Announce(snapshot, error, startup),
+            Icon = failed || notes.Count > 0 ? MarkState.Attention : queue?.Mark ?? MarkState.Idle,
         };
     }
 

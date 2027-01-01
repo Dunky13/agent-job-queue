@@ -23,7 +23,9 @@ internal sealed class LearningRowView : UserControl, IDetailRow
     private readonly Border card;
     private readonly TextBlock title = Ui.Text("", "BodyStrongTextBlockStyle"), confidence = new(), line = Ui.Secondary("");
     private readonly FlowPanel tags = new() { Spacing = Ui.Space(1) };
+    private readonly FontIcon chevron = RowCard.Chevron();
     private string key = "";
+    private bool pointerOver;
 
     public LearningRowView(LearningRowCommands commands)
     {
@@ -54,6 +56,10 @@ internal sealed class LearningRowView : UserControl, IDetailRow
         pick.Click += (_, _) => commands.Toggle(Profile);
         Grid.SetColumn(pick, 1);
         grid.Children.Add(pick);
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(chevron, 2);
+        grid.Children.Add(chevron);
+        RowCard.Watch(this, PointerOver);
         Content = card = new Border { Child = grid, Padding = new Thickness(Ui.Space(3)), CornerRadius = Ui.Radius("M"), Style = Ui.Style("AqRowCardStyle") };
         // The Mac's context menu (a right click, Shift+F10 or the Menu key): show the group, add it to the selection, merge the selection into it.
         var menu = new MenuFlyout();
@@ -68,7 +74,7 @@ internal sealed class LearningRowView : UserControl, IDetailRow
         IsTabStop = true;
         UseSystemFocusVisuals = true;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        Tapped += (_, args) => OnTapped(args.OriginalSource as DependencyObject);
+        Tapped += (_, args) => OnTapped(args.OriginalSource as DependencyObject, Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down));
         KeyDown += (_, args) => args.Handled = OnKey(args.Key, args.OriginalSource);
         AutomationProperties.SetHelpText(this, LearningWords.ShowGroup);
     }
@@ -127,7 +133,7 @@ internal sealed class LearningRowView : UserControl, IDetailRow
     {
         var changed = IsSelected != selected;
         IsSelected = selected;
-        card.Style = Ui.Style(selected ? "AqRowCardSelectedStyle" : "AqRowCardStyle");
+        card.Style = RowCard.Style(selected, pointerOver);
         AutomationProperties.SetFullDescription(this, selected ? "Showing details" : "");
         if (changed) FrameworkElementAutomationPeer.FromElement(this)?.RaisePropertyChangedEvent(SelectionItemPatternIdentifiers.IsSelectedProperty, !selected, selected);
     }
@@ -136,6 +142,18 @@ internal sealed class LearningRowView : UserControl, IDetailRow
     public void Activate(bool moveFocus = true) => commands.Open(Profile.Id, moveFocus);
 
     public Button PickButton => pick;
+
+    internal void PointerOver(bool over)
+    {
+        pointerOver = over;
+        card.Style = RowCard.Style(IsSelected, over);
+    }
+
+#if TEST_HOOKS
+    internal Border Card => card;
+
+    internal bool ShowsChevron => chevron.Visibility == Visibility.Visible && chevron.ActualWidth > 0;
+#endif
 
     /// <summary>Whether the group is in the merge selection: the button says what it will do, and what it is for.</summary>
     public bool IsPicked { get; private set; }
@@ -155,9 +173,12 @@ internal sealed class LearningRowView : UserControl, IDetailRow
 
     internal IReadOnlyList<MenuFlyoutItem> MenuItems => ((MenuFlyout)ContextFlyout).Items.OfType<MenuFlyoutItem>().ToList();
 
-    internal void OnTapped(DependencyObject? source)
+    /// <summary>A click opens the group; a Ctrl+click picks it for a merge, or puts it back (the Mac's Command-click).</summary>
+    internal void OnTapped(DependencyObject? source, bool control = false)
     {
-        if (!InsideButton(source)) Activate();
+        if (InsideButton(source)) return;
+        if (control) commands.Pick(Profile);
+        else Activate();
     }
 
     /// <summary>Enter and Space on the row itself open the group; on a button inside it they are the button's. True when handled.</summary>
@@ -188,5 +209,5 @@ internal sealed class LearningRowView : UserControl, IDetailRow
     }
 }
 
-/// <summary>What a row asks the page for: to open its group, to add it to or take it out of the merge selection, and to merge the selection into it.</summary>
-internal sealed record LearningRowCommands(Action<string, bool> Open, Action<LearningProfile> Toggle, Action<LearningProfile> MergeInto, Func<LearningProfile, bool> OthersSelected);
+/// <summary>What a row asks the page for: to open its group, to add it to or take it out of the merge selection (by its button or menu, or by a Ctrl+click), and to merge the selection into it.</summary>
+internal sealed record LearningRowCommands(Action<string, bool> Open, Action<LearningProfile> Toggle, Action<LearningProfile> Pick, Action<LearningProfile> MergeInto, Func<LearningProfile, bool> OthersSelected);

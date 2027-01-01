@@ -2,6 +2,7 @@
 using System.Text.Json.Nodes;
 using AgentQueue.Core.Cli;
 using AgentQueue.Core.Shell;
+using AgentQueue.Core.Supervision;
 using AgentQueue.Pages;
 using AgentQueue.Status;
 using AgentQueue.Tray;
@@ -81,9 +82,18 @@ internal sealed partial class TrayFlyouts
         view = await OpenedAsync();
         Invoke(view.NotesLink, "the notes");
         check("the notes close the panel and open System, where they are explained", !Panel.IsOpen && main.SelectedPageId == "system");
+        // A window too short for the lists, so that arriving at Finished is a scroll.
+        // Narrow too, with a job's detail standing where the lists are.
+        var size = main.AppWindow.Size;
+        main.AppWindow.Resize(new Windows.Graphics.SizeInt32(700, 520));
+        main.ShowJob(id);
+        check("in a narrow window a job's detail stands in the lists' place", await LaidOutAsync((FrameworkElement)main.Content, () => main.DetailIsAPage));
         view = await OpenedAsync();
         Invoke(view.CountsList.Items.Cast<ListViewItem>().First(i => i.Tag is "failed"), "the failed row");
         check("the failed count closes the panel and opens the Queue page", !Panel.IsOpen && main.SelectedPageId == "queue");
+        check("and the detail goes and the lists are scrolled to Finished", await LaidOutAsync((FrameworkElement)main.Content, () => !main.DetailIsAPage && main.ListsOffset > 0 && main.FinishedAtTop));
+        seen["finished"] = $"offset {main.ListsOffset:0}, at top {main.FinishedAtTop}";
+        main.AppWindow.Resize(size);
 
         // ---- The icon's events, delivered as Explorer delivers them
         tray.Deliver(NativeMethods.NIN_KEYSELECT);
@@ -115,8 +125,19 @@ internal sealed partial class TrayFlyouts
         var closed = Menu.ExpectClosed();
         Menu.Hide();
         await ProofKit.Bounded(closed, "the menu to close");
+        var desktop = (RecordingDesktop)monitor.Backend.Desktop;
+        opened = Menu.ExpectOpened();
+        tray.Deliver(NativeMethods.WM_CONTEXTMENU, at.Item1, at.Item2);
+        await ProofKit.Bounded(opened, "the menu to open for Report a Problem");
+        closed = Menu.ExpectClosed();
+        Menu.Choose(ProblemReport.MenuTitle);
+        await ProofKit.Bounded(closed, "the menu to close on its choice");
+        await UntilAsync(() => desktop.Requests.Any(r => r.Kind == "issue"), "the form to be asked for");
+        var form = desktop.Requests.Last(r => r.Kind == "issue").Value;
+        check("Report a Problem in the menu opens this project's form with this build's version", ProblemReport.IsForm(new Uri(form)) && AppBuild.Version != "unknown"
+            && form.Contains("app_version=" + Uri.EscapeDataString($"{AppBuild.Version} (build"), StringComparison.Ordinal));
         var cold = new QueueMonitor(new PendingBackend { Fails = true });
-        var coldPanel = new QuickPanel(cold, tray, new PanelActions(() => { }, () => { }, _ => { }, () => { }, () => { }, () => { }));
+        var coldPanel = new QuickPanel(cold, tray, new PanelActions(() => { }, () => { }, _ => { }, () => { }, () => { }, () => { }, () => { }));
         _ = coldPanel.Select(PanelInput.Mouse);
         check("before the app's own first read the panel asks for none (it would only put an error beside Starting…)", cold.Error is null && !cold.HasOutcome && !cold.Started);
         coldPanel.CloseFor(PanelClosed.Escape);
@@ -217,8 +238,62 @@ internal sealed partial class TrayFlyouts
         tray.Deliver(NativeMethods.NIN_KEYSELECT);
         tray.Deliver(NativeMethods.WM_CONTEXTMENU, at.Item1, at.Item2);
         check("once the app is quitting the icon's clicks open neither the panel nor the menu, and answer without opening the window", !Panel.IsOpen && !Menu.IsOpen && !main.IsShown && (Panel.Opens, Menu.Opens) == before);
+        await QuitWaitingAsync(main, check, at);
         // The window was hidden for that check; the launch check captures it next.
         main.Reveal();
+    }
+
+    // A quit that waits for the helpers, after Stop: the icon opens the panel and the menu again, and nothing but Stop waiting acts.
+    private async Task QuitWaitingAsync(MainWindow main, Action<string, bool> check, (int X, int Y) at)
+    {
+        var finishing = PanelStartup.From(Startup.Ready, "", canStopWaiting: true);
+        tray.SetStartup(finishing);
+        main.HideToTray();
+        tray.Deliver(NativeMethods.NIN_SELECT);
+        check("while a quit waits for the helpers a click on the icon opens the panel", Panel.IsOpen);
+        Panel.CloseFor(PanelClosed.Escape);
+        var opened = Menu.ExpectOpened();
+        tray.Deliver(NativeMethods.WM_CONTEXTMENU, at.X, at.Y);
+        await ProofKit.Bounded(opened, "the menu to open while the quit waits");
+        check("and a right click opens the menu with Stop waiting", Menu.IsOpen && Menu.Rows.Any(r => r.StartsWith(PanelStartup.StopWaiting, StringComparison.Ordinal)));
+        var closed = Menu.ExpectClosed();
+        Menu.Hide();
+        await ProofKit.Bounded(closed, "the menu to close");
+
+        // A panel of its own, with actions that count, stopped as the quit stops it.
+        int acted = 0, retried = 0;
+        var pressed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var counted = new QuickPanel(monitor, tray, new PanelActions(() => acted++, () => acted++, _ => acted++, () => acted++, () => acted++, () => retried++, () => pressed.TrySetResult()));
+        counted.Stop();
+        async Task<PanelView> QuittingPanelAsync()
+        {
+            if (!counted.IsOpen) _ = counted.Select(PanelInput.Mouse);
+            await Task.Yield();
+            return counted.View!;
+        }
+        var view = await QuittingPanelAsync();
+        _ = counted.OnGesture(TrayGesture.DoubleClick);
+        check("during the quit Open and the gear are disabled, and a double click does nothing", !view.OpenButton.IsEnabled && !view.SettingsButton.IsEnabled && acted == 0 && !main.IsShown);
+        check("the panel's startup button is Stop waiting", view.StartupAction == PanelStartup.StopWaiting);
+        Invoke(view.StartupButton, "Stop waiting");
+        await ProofKit.Bounded(pressed.Task, "the panel's Stop waiting");
+        check("the panel's Stop waiting runs Stop waiting, not Retry", retried == 0);
+        counted.CloseWindow();
+
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        main.ShowStartup(finishing, () => { retried++; return Task.CompletedTask; }, () => { stopped.TrySetResult(); return Task.CompletedTask; });
+        main.Reveal();
+        Invoke(main.StartupButton, "the window's Stop waiting");
+        await ProofKit.Bounded(stopped.Task, "the window's Stop waiting");
+        check("the window's Stop waiting runs Stop waiting, not Retry", retried == 0);
+
+        tray.SetStartup(new PanelStartup("", CanRetry: false));
+        main.ShowStartup(tray.Startup, () => Task.CompletedTask, () => Task.CompletedTask);
+        main.HideToTray();
+        var before = (Panel.Opens, Menu.Opens);
+        tray.Deliver(NativeMethods.NIN_SELECT);
+        tray.Deliver(NativeMethods.WM_CONTEXTMENU, at.X, at.Y);
+        check("once the wait is over the icon is silent again", (Panel.Opens, Menu.Opens) == before && !Panel.IsOpen && !Menu.IsOpen);
     }
 }
 #endif

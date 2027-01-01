@@ -41,8 +41,7 @@ internal sealed partial class PermissionsPage : UserControl
     {
         this.backend = backend;
         desktop = backend.Desktop;
-        refresh = Ui.Refresh("Refresh");
-        refresh.Click += (_, _) => Fault.Run(RefreshNowAsync);
+        refresh = Ui.Refresh("Refresh", RefreshNowAsync);
 
         card.Subtitle.Visibility = Visibility.Collapsed;
         card.Body.Children.Add(Ui.Secondary(PermissionsWords.Intro, caption: false));

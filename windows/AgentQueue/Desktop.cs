@@ -13,6 +13,9 @@ internal interface IDesktop
     void Open(string path);
     void Copy(string text);
 
+    /// <summary>Opens the prefilled issue form in the browser: this project's new-issue page and no other address.</summary>
+    void OpenIssueForm(Uri form);
+
     /// <summary>Opens Settings > Apps > Startup, where the user turns an app's sign-in entry on and off. The one address the app opens, so nothing from the queue picks it.</summary>
     void OpenStartupApps();
 
@@ -43,6 +46,12 @@ internal sealed class ShellDesktop : IDesktop
         if (!string.Equals(Path.GetExtension(path), ".log", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException($"{Path.GetFileName(path)} is not a log file.");
         if (!File.Exists(path)) throw new FileNotFoundException($"{path} is not there.", path);
         using var _ = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+    }
+
+    public void OpenIssueForm(Uri form)
+    {
+        if (!AgentQueue.Core.Shell.ProblemReport.IsForm(form)) throw new InvalidOperationException("Only this project's issue form is opened.");
+        using var _ = Process.Start(new ProcessStartInfo(form.AbsoluteUri) { UseShellExecute = true });
     }
 
     public void OpenStartupApps()
@@ -107,6 +116,8 @@ internal sealed class RecordingDesktop : IDesktop
     public List<(string Kind, string Value)> Requests { get; } = [];
 
     public void Open(string path) => Record("open", path);
+
+    public void OpenIssueForm(Uri form) => Record("issue", form.AbsoluteUri);
 
     /// <summary>A sentence the next copy is refused with, as a busy clipboard refuses one; the launch check proves the page tells it.</summary>
     public string? RefuseCopy { get; set; }

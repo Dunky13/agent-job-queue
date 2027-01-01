@@ -117,7 +117,7 @@ public class LearningWordsTests
     {
         Assert.Equal(["Learned workload groups", "Loading learned workloads…", "Dismiss", "Use Refresh to read the learned workloads again.", "Learned workload group", "The group below is as it was before; it was not refreshed.",
             "A change is being made. Open the group again when it has finished.",
-            "Add the group to keep to the selection first: use its add button.", "Add groups to the selection to merge them.",
+            "Add the group to keep to the selection first: use its add button or Ctrl+click it.", "Add groups to the selection, or Ctrl+click them, to merge them.",
             "Agent Queue is still reading. Confirm again when it has finished.", "A recorded status cannot change what is learned."],
             [LearningWords.ListName, LearningWords.Loading, LearningWords.Dismiss, LearningWords.TryAgain, LearningWords.DetailName, LearningWords.NotRefreshed, LearningWords.OpenWhenDone,
                 LearningWords.MergeNeedsTarget, LearningWords.MergeHint, LearningWords.Busy, LearningWords.Recorded]);

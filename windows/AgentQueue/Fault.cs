@@ -1,3 +1,4 @@
+using AgentQueue.Core.Shell;
 using Microsoft.UI.Xaml;
 
 namespace AgentQueue;
@@ -13,6 +14,9 @@ internal static class Fault
     public static string LogPath { get; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentQueue", "app", "crash.log");
 
+    /// <summary>The crashes as a report may carry them (<see cref="CrashLog"/>), beside the log, which keeps the whole text on this computer only.</summary>
+    public static string ReportPath { get; } = Path.Combine(Path.GetDirectoryName(LogPath)!, "crash-report.jsonl");
+
     public static void Report(Exception error)
     {
         if (Interlocked.Exchange(ref reporting, 1) == 1) return;
@@ -23,6 +27,7 @@ internal static class Fault
         {
             Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
             File.AppendAllText(LogPath, $"{DateTimeOffset.Now:O} {error}{Environment.NewLine}");
+            File.AppendAllText(ReportPath, CrashLog.Line(DateTimeOffset.Now, AppBuild.Version, AppBuild.Number.ToString(System.Globalization.CultureInfo.InvariantCulture), error) + "\n");
         }
         catch (Exception logError) when (logError is IOException or UnauthorizedAccessException)
         {

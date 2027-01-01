@@ -35,7 +35,7 @@ try {
     Copy-Item (Join-Path $Output 'agent-heavy.exe') (Join-Path $Output 'AgentQueue.exe')
   } else {
     # The repository's global.json pins the SDK (scripts/check-windows-toolchain.ps1 checks it).
-    Invoke-Native dotnet @('publish', 'windows/AgentQueue/AgentQueue.csproj', '--configuration', 'Release', '--runtime', 'win-x64', '--self-contained', 'true', '-p:RestoreLockedMode=true', "-p:AgentQueueBuild=$Build", '--output', $Output)
+    Invoke-Native dotnet @('publish', 'windows/AgentQueue/AgentQueue.csproj', '--configuration', 'Release', '--runtime', 'win-x64', '--self-contained', 'true', '-p:RestoreLockedMode=true', "-p:AgentQueueBuild=$Build", "-p:AgentQueueVersion=$Version", '--output', $Output)
   }
 } finally {
   Pop-Location

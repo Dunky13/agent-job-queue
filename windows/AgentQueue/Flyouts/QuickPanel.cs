@@ -45,19 +45,21 @@ internal sealed partial class QuickPanel
             id => Leaving(() => actions.OpenJob(id), $"job {id}"),
             () => Leaving(() => actions.OpenQueue(), "queue"),
             () => Leaving(() => actions.OpenSystem(), "system"),
-            actions.Retry);
+            actions.Retry,
+            actions.StopWaiting);
         elapsed.Tick += (_, _) => view?.Tick();
     }
 
     public bool IsOpen => state.IsOpen;
 
     /// <summary>
-    /// An event of the icon, as the tray reports it; the menu is not the panel's (see <see cref="TrayFlyouts"/>). After <see cref="Stop"/> every one is answered and none does anything.
+    /// An event of the icon, as the tray reports it; the menu is not the panel's (see <see cref="TrayFlyouts"/>). After <see cref="Stop"/> every one is answered and none does anything,
+    /// except while the quit waits for the helpers, when the panel opens for Stop waiting alone.
     /// False only for a click or Enter that could not open the panel, so the icon opens the window as it did before the panel existed.
     /// </summary>
     public bool OnGesture(TrayGesture gesture)
     {
-        if (stopped) return true;
+        if (stopped && !tray.Startup.CanStopWaiting) return true;
         switch (gesture)
         {
             case TrayGesture.ButtonDown:
@@ -67,7 +69,8 @@ internal sealed partial class QuickPanel
                 state.Other();
                 return true;
             case TrayGesture.DoubleClick:
-                // As on the Mac, a double click opens the window.
+                // As on the Mac, a double click opens the window; not while the app quits.
+                if (stopped) return true;
                 var wasOpen = state.IsOpen;
                 if (state.DoubleClick() == PanelStep.OpenWindow)
                 {
@@ -116,7 +119,7 @@ internal sealed partial class QuickPanel
         if (state.Close()) Hide(reason);
     }
 
-    /// <summary>The app is quitting: the panel closes and the icon stops opening it, as the Mac's tear-down does.</summary>
+    /// <summary>The app is quitting: the panel closes and the icon stops opening it, as the Mac's tear-down does, unless the quit waits for the helpers.</summary>
     public void Stop()
     {
         stopped = true;
@@ -138,7 +141,7 @@ internal sealed partial class QuickPanel
         PanelJournal.Write("panel action " + what);
 #endif
         CloseFor(PanelClosed.MainWindow);
-        then();
+        if (!stopped) then(); // while the app quits only Stop waiting does anything
     }
 
     private void Open(PanelInput by)
@@ -219,7 +222,8 @@ internal sealed partial class QuickPanel
         // Closing it with Alt+F4 hides it as Escape does; the app keeps running.
         window.AppWindow.Closing += (_, closing) =>
         {
-            if (stopped) return; // the app is quitting and closes this window for good
+            // The app is quitting and closes this window for good (CloseWindow hides it first). A panel shown again while the quit waits for the helpers still only hides.
+            if (stopped && !state.IsOpen) return;
             closing.Cancel = true;
             CloseFor(PanelClosed.Escape);
         };
@@ -280,7 +284,7 @@ internal sealed partial class QuickPanel
 
     private void Redraw()
     {
-        var startup = tray.Startup is { Line.Length: > 0 } line ? new PanelStartup(line.Line, line.CanRetry) : null;
+        var startup = tray.Startup is { Line.Length: > 0 } line ? line : null;
         view!.Show(PanelModel.From(monitor.Latest, monitor.Error, startup), monitor.Latest);
     }
 

@@ -3,8 +3,8 @@ using AgentQueue.Core.Contract;
 
 namespace AgentQueue.Core.Shell;
 
-/// <summary>One piece of a job row's detail line: its words, the tone it takes (none is secondary text) and whether it is the ticking elapsed time.</summary>
-public readonly record struct LinePart(string Text, Tone? Tone, bool Elapsed = false);
+/// <summary>One piece of a job row's detail line: its words, the tone it takes (none is secondary text), whether it is the ticking elapsed time, and the tip on it.</summary>
+public readonly record struct LinePart(string Text, Tone? Tone, bool Elapsed = false, string? Help = null);
 
 /// <summary>
 /// What a job row says under its name, and how it reads aloud (<c>JobRowContent</c> on the Mac): for a running job its
@@ -30,7 +30,7 @@ public static class JobLine
                     if (showWord) Plain("·");
                     var elapsed = Math.Max(0, (now - began).TotalSeconds);
                     if (prediction?.DurationSeconds is { } expected && job.ElapsedTone != Tone.Neutral)
-                        parts.Add(new LinePart($"{Words.Duration(elapsed)}, over ~{Words.Duration(expected)}", job.ElapsedTone, Elapsed: true));
+                        parts.Add(new LinePart($"{Words.Duration(elapsed)}, over ~{Words.Duration(expected)}", job.ElapsedTone, Elapsed: true, Help: $"Running longer than its ~{Words.Duration(expected)} estimate"));
                     else
                         parts.Add(new LinePart(Words.Duration(elapsed) + (prediction?.DurationSeconds is { } of ? $" of ~{Words.Duration(of)}" : ""), null, Elapsed: true));
                 }

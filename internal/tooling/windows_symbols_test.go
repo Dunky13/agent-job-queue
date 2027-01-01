@@ -12,7 +12,7 @@ import (
 // SymbolThemeFontFamily (`Ui.Symbols`), which falls back to Segoe MDL2 Assets, and every code point is one both fonts have.
 // symbolCodePoints is that list, checked against Microsoft's Segoe MDL2 Assets table; a new glyph is added here once it is.
 var symbolCodePoints = map[string]string{
-	"E710": "Add", "E711": "Cancel", "E713": "Setting", "E72C": "Refresh", "E72E": "Lock", "E73E": "CheckMark", "E74A": "Up", "E756": "CommandPrompt",
+	"E710": "Add", "E711": "Cancel", "E713": "Setting", "E72C": "Refresh", "E72E": "Lock", "E73E": "CheckMark", "E74A": "Up", "E74B": "Down", "E756": "CommandPrompt",
 	"E768": "Play", "E769": "Pause", "E76B": "ChevronLeft", "E76C": "ChevronRight", "E783": "Error", "E7BA": "Warning", "E7F4": "TVMonitor", "E838": "FolderOpen",
 	"E8A5": "Document", "E8A7": "OpenInNewWindow", "E8C8": "Copy", "E8EA": "CellPhone", "E8FD": "BulletedList", "E916": "Stopwatch",
 	"E930": "Completed", "E946": "Info", "E9D9": "Diagnostic", "E9E9": "Equalizer",

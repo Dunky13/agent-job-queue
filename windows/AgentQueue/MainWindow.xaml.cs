@@ -52,12 +52,16 @@ public sealed partial class MainWindow : Window
         var scale = Math.Max(96, Tray.NativeMethods.GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this))) / 96.0;
         var work = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Primary).WorkArea;
         var size = new Windows.Graphics.SizeInt32(Math.Min((int)((options.WindowWidth ?? 1100) * scale), work.Width), Math.Min((int)(760 * scale), work.Height));
-        AppWindow.Resize(size);
-        AppWindow.Move(new Windows.Graphics.PointInt32(work.X + ((work.Width - size.Width) / 2), work.Y + ((work.Height - size.Height) / 2)));
+        if (!RestorePlacement())
+        {
+            AppWindow.Resize(size);
+            AppWindow.Move(new Windows.Graphics.PointInt32(work.X + ((work.Width - size.Width) / 2), work.Y + ((work.Height - size.Height) / 2)));
+        }
         // Section pages, then the Settings header and its pages. The built-in Settings item is hidden (spec section 2).
         foreach (var page in AppDestination.Sections) Navigation.MenuItems.Add(Item(page));
         Navigation.MenuItems.Add(new NavigationViewItemHeader { Content = "Settings" });
         foreach (var page in AppDestination.Settings) Navigation.MenuItems.Add(Item(page));
+        monitor.Changed += ShowQueueBadge;
         var initial = options.Page ?? "queue";
         Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => (string)i.Tag == initial)
             ?? throw new InvalidOperationException($"{initial} is not a page.");
@@ -75,6 +79,7 @@ public sealed partial class MainWindow : Window
         Commands.Bind(Root, AppCommands.Settings, () => { ShowSettings(); return true; });
         Commands.Bind(Root, AppCommands.Close, () => { HideToTray(); return true; });
         // Closing the window (Ctrl+W, Alt+F4, the caption's X) never stops the queue or the app; Quit in the notification-area menu does.
+        AppWindow.Changed += (_, _) => TrackPlacement();
         AppWindow.Closing += (_, closing) =>
         {
             if (quitting) return; // the app's own Quit closes it for good: a window that refuses would keep the process alive
@@ -96,7 +101,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private Func<Task>? retryStartup;
+    private Func<Task>? startupAction;
     private SetupView? setupView;
     private SetupState? lastSetup;
     private readonly SetupPageState setupPage = new();
@@ -108,6 +113,7 @@ public sealed partial class MainWindow : Window
     /// <summary>The app is quitting: the window closes for good, whatever page or dialog it shows.</summary>
     internal void CloseForQuit()
     {
+        SavePlacement();
         quitting = true;
         Close();
     }
@@ -194,6 +200,7 @@ public sealed partial class MainWindow : Window
         Navigation.Visibility = Visibility.Visible;
         OverflowHint.Visibility = Visibility.Visible;
         StartupBar.Visibility = StartupBar.IsOpen ? Visibility.Visible : Visibility.Collapsed;
+        LookForCrash();
     }
 
     /// <summary>
@@ -211,21 +218,27 @@ public sealed partial class MainWindow : Window
     /// The helpers' startup, as <c>supervise</c> reports it: "Starting…" while they come up, and a failure with its reason
     /// and Retry (the Mac shows the same in its status item menu). Nothing shows once they are ready.
     /// </summary>
-    internal void ShowStartup(Startup state, string message, Func<Task> retry)
+    internal void ShowStartup(PanelStartup line, Func<Task> retry, Func<Task> stopWaiting)
     {
-        retryStartup = retry;
-        StartupBar.IsOpen = state is Startup.Starting or Startup.Failed;
-        StartupBar.Severity = state == Startup.Failed ? InfoBarSeverity.Error : InfoBarSeverity.Informational;
-        StartupBar.Message = message;
-        StartupRetry.Visibility = state == Startup.Failed ? Visibility.Visible : Visibility.Collapsed;
+        startupAction = line.CanStopWaiting ? stopWaiting : retry;
+        StartupBar.IsOpen = line.Line.Length > 0;
+        StartupBar.Severity = line.CanRetry ? InfoBarSeverity.Error : InfoBarSeverity.Informational;
+        StartupBar.Message = line.Line;
+        StartupRetry.Content = line.Action ?? PanelStartup.Retry;
+        StartupRetry.Visibility = line.Action is null ? Visibility.Collapsed : Visibility.Visible;
         StartupBar.Visibility = StartupBar.IsOpen && !setupPage.Visible ? Visibility.Visible : Visibility.Collapsed;
     }
 
     internal string StartupText => StartupBar.IsOpen ? StartupBar.Message : "";
 
+    internal Button StartupButton => StartupRetry;
+
+    /// <summary>The startup line's button, for the launch check; empty when there is none.</summary>
+    internal string StartupAction => StartupBar.IsOpen && StartupRetry.Visibility == Visibility.Visible ? (string)StartupRetry.Content : "";
+
     private void OnStartupRetry(object sender, RoutedEventArgs args)
     {
-        if (retryStartup is { } retry) Fault.Run(retry);
+        if (startupAction is { } act) Fault.Run(act);
     }
 
     /// <summary>Opens a page by its id, as the notification-area menu's Settings does.</summary>
@@ -246,6 +259,27 @@ public sealed partial class MainWindow : Window
         Commands.Record(AppCommands.Settings); // after the page is up, so whoever waits on the record sees its effect
     }
 
+    // Running plus waiting jobs on Queue, as the Mac's sidebar has; the item's name says both counts, since the badge itself is not read.
+    private void ShowQueueBadge()
+    {
+        var item = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == "queue");
+        var count = QueueBadge.Count(monitor.Latest);
+        if (count == 0) item.InfoBadge = null;
+        else if (item.InfoBadge is { } badge) badge.Value = count;
+        else item.InfoBadge = new InfoBadge { Value = count };
+        AutomationProperties.SetName(item, QueueBadge.Name(AppDestination.All[0].Title, monitor.Latest));
+    }
+
+    private Button ReportButton()
+    {
+        var report = Ui.Named(new Button { Content = ProblemReport.MenuTitle }, ProblemReport.MenuTitle);
+        report.Click += (_, _) => ReportProblem();
+#if TEST_HOOKS
+        if (options.PressReportProblem) report.Loaded += (_, _) => new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(report).Invoke();
+#endif
+        return report;
+    }
+
     private static NavigationViewItem Item(AppDestination page)
     {
         var item = new NavigationViewItem { Content = page.Title, Tag = page.Id, Icon = new FontIcon { Glyph = page.Glyph } };
@@ -256,6 +290,7 @@ public sealed partial class MainWindow : Window
     // What closing the window does, and what the launch check's hidden-timer proof does too.
     internal void HideToTray()
     {
+        SavePlacement();
         AppWindow.Hide();
         monitor.WindowVisible = false;
         Commands.Record(AppCommands.Close);
@@ -271,8 +306,10 @@ public sealed partial class MainWindow : Window
         monitor.WindowVisible = true;
         if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized } minimized) minimized.Restore();
         AppWindow.Show();
+        PlacementShown();
         Activate();
         _ = Tray.NativeMethods.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        LookForCrash();
         // A sign-in start shows the window later than the page arrived, when its first try at the keyboard had nothing to land on: try again, if it is not on the page already.
         TrySetupFocusLater();
     }
@@ -423,6 +460,10 @@ public sealed partial class MainWindow : Window
 
     internal Task<(bool Acquired, bool NoticeShown, bool FocusKept, bool CloseNamed, bool NoticeExpires, bool ErrorAnnounced, bool LayoutStable)>? ProveChangeAsync() => queuePage?.ProveChangeAsync();
 
+    internal Task<string[]>? ProveBulkMoveAsync() => queuePage?.ProveBulkMoveAsync();
+
+    internal string SelectionText => queuePage?.SelectionText ?? "";
+
     // The same two steps closing the window and the tray's Open take.
     internal (bool StoppedWhenHidden, bool RunningWhenShown)? ProveHiddenTimer() => queuePage?.ProveHiddenTimer(
         HideToTray,
@@ -453,7 +494,7 @@ public sealed partial class MainWindow : Window
     // Mac's keep (the window is narrower than the Mac's minimum plus a 260 px pane).
     private QueuePage NewQueuePage()
     {
-        var page = new QueuePage(monitor, options.Confirm, options.OpenJob, ShowLearning, () => ShowPage("system"));
+        var page = new QueuePage(monitor, options.Confirm, options.OpenJob, ShowLearning, () => ShowPage("system"), options.PickWaiting);
         page.InspectorChanged += SetPaneForInspector;
         return page;
     }
@@ -547,6 +588,8 @@ public sealed partial class MainWindow : Window
     {
         if (args.SelectedItemContainer?.Tag is not string id) return;
         var page = AppDestination.All.First(d => d.Id == id);
+        // The taskbar and Alt+Tab name the page (the Mac names its window after it).
+        Title = $"{page.Title} - Agent Queue";
         SetPaneForInspector((id == "queue" && queuePage?.InspectorIsOpen == true) || (id == "learning" && learningPage?.InspectorIsOpen == true));
         UIElement view = id switch
         {
@@ -560,6 +603,7 @@ public sealed partial class MainWindow : Window
             "agents" => agentsPage ??= new AgentsPage(monitor.Backend),
             "phoneAccess" => phonePage ??= new PhonePage(monitor, on => HelpersPhoneAccess(on)),
             "permissions" => permissionsPage ??= new PermissionsPage(monitor.Backend),
+            "updates" => PageScaffold.Placeholder(page, ReportButton()),
             _ => PageScaffold.Placeholder(page),
         };
         sender.Content = view;

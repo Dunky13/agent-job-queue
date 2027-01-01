@@ -186,8 +186,9 @@ function Test-PartsDrawn($Bitmap, $Parts) {
   return $true
 }
 
-# Polls frames from $Grab (which returns a bitmap the caller disposes) until one has settled, saves it, and says how many it took.
-function Save-Settled([string]$Name, [scriptblock]$Grab, $Parts = @()) {
+# Polls frames from $Grab (which returns a bitmap the caller disposes) until one has settled, saves it, and says how many it took. $CapturedBy names the case
+# whose picture this one's end state is on purpose: the frame must still be drawn and unchanging, and is then neither saved nor compared with the saved ones.
+function Save-Settled([string]$Name, [scriptblock]$Grab, $Parts = @(), [string]$CapturedBy = '') {
   # An `if` that finds no parts hands back $null, not an empty list: a missing part is no part.
   $Parts = @($Parts | Where-Object { $null -ne $_ })
   $deadline = (Get-Date).AddSeconds(30)
@@ -203,7 +204,11 @@ function Save-Settled([string]$Name, [scriptblock]$Grab, $Parts = @()) {
         $share = [Frames]::DominantShare($bitmap)
         $frames++
         $partsDrawn = Test-PartsDrawn $bitmap $Parts
-        if (Test-Settled $share $hash $previous $savedFrames $partsDrawn) {
+        if (Test-Settled $share $hash $previous $(if ($CapturedBy) { @{} } else { $savedFrames }) $partsDrawn) {
+          if ($CapturedBy) {
+            Write-Host "${Name}: drawn; the page in this state is captured by '$CapturedBy'."
+            return
+          }
           $savedFrames[$hash] = $Name
           $bitmap.Save((Join-Path $Output "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
           Write-Host ('{0}: saved after {1} frames, dominant colour {2:P1}' -f $Name, $frames, $share)
@@ -226,7 +231,7 @@ function Save-Settled([string]$Name, [scriptblock]$Grab, $Parts = @()) {
 }
 
 # The app's window, its bounds read again on every poll.
-function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process, $Parts = @()) {
+function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process, $Parts = @(), [string]$CapturedBy = '') {
   Save-Settled $Name {
     $rect = New-Object Native+RECT
     $status = [Native]::DwmGetWindowAttribute($Process.MainWindowHandle, 9, [ref]$rect, [System.Runtime.InteropServices.Marshal]::SizeOf($rect))
@@ -238,7 +243,7 @@ function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process,
     $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
     try { $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size) } finally { $graphics.Dispose() }
     return $bitmap
-  } $Parts
+  } $Parts $CapturedBy
 }
 
 # The whole primary screen, where an open notification-area menu stands over the taskbar.
@@ -289,9 +294,12 @@ try {
   Write-Host 'frame check self-test: blank, still-changing and duplicate frames do not settle, a drawn unchanged one does; a sparse page settles only through parts that are drawn.'
 } finally { $probe.Dispose() }
 
-# $Prove is the page proof the case asserts: 'system' (the System page's), 'scheduling', 'general' and 'agents' (theirs, with a UI Automation read of the controls), 'agent-rows' (the Agents page over the answer in $AgentsFile: its rows and switches read in the process and from outside it), 'agents-unavailable' (its first read failing with the injected sentence in $AgentsFile), 'agents-input' and 'agents-input-refused' (the same page driven by real key presses, read from the journal the app writes), 'meters' (the Queue page's meters and notes), 'hint' (its advice hint) or 'login' (a recorded sign-in state, which $Login describes: the switch, whether it can be used, whether Startup apps is offered and the sentence). $FixturePath and $Now
+# The startup line while a quit waits for the helpers (PanelStartup.Finishing).
+$finishingLine = 'Waiting for the helpers to finish…'
+
+# $Prove is the page proof the case asserts: 'system' (the System page's), 'scheduling', 'general' and 'agents' (theirs, with a UI Automation read of the controls), 'agent-rows' (the Agents page over the answer in $AgentsFile: its rows and switches read in the process and from outside it), 'agents-unavailable' (its first read failing with the injected sentence in $AgentsFile), 'agents-input' and 'agents-input-refused' (the same page driven by real key presses, read from the journal the app writes), 'meters' (the Queue page's meters and notes), 'hint' (its advice hint), 'queue-input' (picking waiting jobs with real keys and clicks, read from the journal) or 'login' (a recorded sign-in state, which $Login describes: the switch, whether it can be used, whether Startup apps is offered and the sentence). $FixturePath and $Now
 # replace the Mac's recorded queue and its clock pin; $Jobs and $Rows are what that recording holds.
-function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false, [string]$Prove = '', [string]$FixturePath = '', [string]$Now = '', [int]$Jobs = 3, [int]$Rows = 3, [hashtable]$Login = @{}, [string]$AgentsFile = '') {
+function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false, [string]$Prove = '', [string]$FixturePath = '', [string]$Now = '', [int]$Jobs = 3, [int]$Rows = 3, [hashtable]$Login = @{}, [string]$AgentsFile = '', [string]$CapturedBy = '') {
   $report = Join-Path $Output "$Name.json"
   # The side files a case writes beside its report (the journal, the release of a held change) go with it, so a rerun into the same directory starts clean.
   Remove-Item -ErrorAction SilentlyContinue $report, "$report.journal", "$report.release"
@@ -311,7 +319,11 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     $result = Get-Content -Raw $report | ConvertFrom-Json
     Write-Host "$Name report: $(Get-Content -Raw $report)"
     function Assert-That([bool]$Condition, [string]$Message) { if (-not $Condition) { throw "${Name}: $Message`n$(Get-Content -Raw $report)" } }
-    Assert-That ($result.window -eq 'Agent Queue') "window title is '$($result.window)'."
+    # The title names the page the window is on (the taskbar and Alt+Tab show it): the page asked for, or any page where a proof moves about.
+    # A title with spaces is passed with its own quotes (Start-Process joins the arguments as they are), which the window does not have.
+    $titled = if ($Arguments -contains '--page') { $Arguments[[array]::IndexOf($Arguments, '--page') + 1].Trim('"') } else { 'Queue' }
+    if ($Prove) { Assert-That ($result.window -match '^(Queue|Learning|System|General|Scheduling|Agents|Phone access|About and updates|Permissions) - Agent Queue$') "window title is '$($result.window)'." }
+    else { Assert-That ($result.window -eq "$titled - Agent Queue") "window title is '$($result.window)', expected '$titled - Agent Queue'." }
     Assert-That ($result.pages -eq 9) "$($result.pages) pages, expected 9."
     Assert-That ($result.navigationItems -eq 9) "$($result.navigationItems) navigation items, expected 9."
     Assert-That ([bool]$result.trayIconAdded) 'Windows did not accept the notification-area icon.'
@@ -322,13 +334,22 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     }
     if (-not $NoFixture) {
       Assert-That ($result.queueStatusWord -eq 'Running' -and $result.jobs -eq $Jobs) 'the Queue page did not read the fixture.'
+      # The badge on Queue counts running plus waiting, and the item's name says both.
+      Assert-That ($result.queueBadge.Name -match '^Queue, (\d+) running, (\d+) waiting$' -and $result.queueBadge.Value -eq [int]$Matches[1] + [int]$Matches[2]) "the Queue item is named '$($result.queueBadge.Name)' with the badge '$($result.queueBadge.Value)'."
       Assert-That ($result.renderedRows -eq $Rows) "the Queue page drew $($result.renderedRows) job rows, expected $Rows."
       # No row's detail line is cut at the default window size (a narrowed window may shorten a part wider than the row).
-      if ($Arguments -notcontains '--window-width') { Assert-That ($result.trimmedRowTexts -eq 0) "$($result.trimmedRowTexts) parts of the rows' detail lines are cut with an ellipsis at the default window size." }
+      if ($Arguments -notcontains '--window-width' -and $Arguments -notcontains '--window-state') { Assert-That ($result.trimmedRowTexts -eq 0) "$($result.trimmedRowTexts) parts of the rows' detail lines are cut with an ellipsis at the default window size." }
     }
     Assert-That (-not $result.overflowHintShown) 'the first-run hint showed over the recorded status.'
     Assert-That ($result.overflowHintCloseName -eq 'Dismiss the notification area hint') "the first-run hint's close button is named '$($result.overflowHintCloseName)' to UI Automation, not for what it dismisses."
-    if ($StartupBar) { Assert-That ($result.startupBar -eq $StartupBar) "the window's startup bar says '$($result.startupBar)', expected '$StartupBar'." }
+    if ($StartupBar) {
+      Assert-That ($result.startupBar -eq $StartupBar) "the window's startup bar says '$($result.startupBar)', expected '$StartupBar'."
+      # The line's one button: Retry for a failure, Stop waiting while a quit waits for the helpers, none while they start.
+      $action = if ($StartupBar -eq $finishingLine) { 'Stop waiting' } elseif ($StartupBar -eq 'Starting…') { '' } else { 'Retry' }
+      Assert-That ($result.startupAction -eq $action) "the startup bar's button is '$($result.startupAction)', expected '$action'."
+    }
+    $bar = if ($Arguments -contains '--pick-waiting') { '2 selected' } else { '' }
+    if (-not $NoFixture -and -not $Revisit) { Assert-That ($result.selectionBar -eq $bar) "the selection bar says '$($result.selectionBar)', expected '$bar'." }
     if ($Dialog) { Assert-That ($result.openPopups -ge 1) 'the confirmation dialog is not open.' } else { Assert-That ($result.openPopups -eq 0) "a popup is open: $($result.openPopups)." }
     if ($Revisit) {
       Assert-That ($result.queueLoads -ge 2 -and [bool]$result.queueListening) "the Queue page is not listening after leaving and returning (loads $($result.queueLoads))."
@@ -355,6 +376,9 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$change.NoticeExpires) 'the change''s sentence stayed in the footer; the Mac clears it after five seconds.'
       Assert-That ([bool]$change.LayoutStable) 'the change''s sentence moved the page (the Mac''s footer keeps the list''s height).'
       Assert-That ([bool]$change.ErrorAnnounced) 'a failure was not said once to a screen reader.'
+      $bulk = $result.bulk
+      Assert-That ($null -ne $bulk) 'the proof of moving several jobs did not run.'
+      Assert-That (@($bulk.Failed).Count -eq 0) "moving several jobs: $(@($bulk.Failed) -join '; ')."
       $hidden = $result.hiddenTimer
       Assert-That ($null -ne $hidden) 'the hidden-window timer proof did not run.'
       Assert-That ([bool]$hidden.StoppedWhenHidden) 'the elapsed timer kept running while the window was hidden.'
@@ -412,6 +436,11 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           @('DisabledButtonHandsTheKeyboardToItsRow', 'a button disabled by an unreachable queue while it held the keyboard did not hand it to its row'),
           @('CopyHandsTheKeyboardToTheFirstJob', 'the first job arriving while Copy held the keyboard did not hand it to that job'),
           @('NarrowPageKeepsTheKeyboardFlow', 'in a narrow page the keyboard did not go to Done and back to the row'),
+          @('OpenQuestionFollowsItsJob', "an open Cancel question did not follow its job ($($detail.QuestionSeen))"),
+          @('ResumeSaysResuming', 'Resume did not have its help, or did not say Resuming while it was on its way'),
+          @('RowsShowChevronAndHover', 'a row has no chevron, or no pointer-over fill'),
+          @('ControlsStayInSight', 'the status, controls or meters scroll away with the lists'),
+          @('AShortPageScrollsItsControls', "a short page leaves the lists no room ($($detail.ShortPageSeen))"),
           @('RowsCompact', 'a row''s buttons do not follow its width: labels at 560 px and over, icons only below'),
           @('MenuEnabledAsGoSays', "the row menu is '$($detail.MenuItems)', expected '$($detail.ExpectedMenuItems)', each enabled as Go says"),
           @('NothingLeftOver', 'the proof left its inspector or a notice on screen for the captures'))) {
@@ -589,6 +618,39 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That (@($uia | Where-Object { $null -ne $_.toggle }).Count -eq 0) "UI Automation shows a switch although Go gave no agents: $(@($uia | ForEach-Object { $_.name }) -join ', ')."
       Assert-That (@($uia | Where-Object { $_.name -eq 'Queue instructions' }).Count -eq 0) 'UI Automation shows the Other harness disclosure although Go gave no agents.'
     }
+    if ($Prove -eq 'queue-input') {
+      # Picking as a person does it, so the page's own reading of Space, Shift and Ctrl runs: each step waits for the count the app says.
+      $journal = "$report.journal"
+      $uiaScript = Join-Path $PSScriptRoot 'test-windows-app-uia.ps1'
+      function Count-Said([string]$What) { if (Test-Path $journal) { @(Get-Content $journal | Where-Object { $_ -eq "said $What" }).Count } else { 0 } }
+      function Wait-Said([string]$What, [int]$Times, [string]$Step) { Wait-Until { (Count-Said $What) -ge $Times } 20 "${Name}: $Step did not say '$What' within 20 seconds: $(Get-Content $journal -ErrorAction SilentlyContinue | Out-String)" }
+      function Give-Keyboard([string]$Control) {
+        $focus = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uiaScript -ProcessId $process.Id -Focus $Control) | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw "${Name}: the keyboard could not be put on '$Control'." }
+        Assert-That ([bool]$focus.focused) "'$Control' did not take the keyboard."
+        return $focus
+      }
+      [void][Native]::SetForegroundWindow($process.MainWindowHandle)
+      [void](Give-Keyboard 'Select job 103')
+      [System.Windows.Forms.SendKeys]::SendWait(' ')
+      Wait-Said '1 selected' 1 'Space on the checkbox of job 103'
+      $box = Give-Keyboard 'Select job 102'
+      $x = [int]($box.x + $box.width / 2); $y = [int]($box.y + $box.height / 2)
+      [Flyouts]::Key($VK.Shift, $true)
+      try { [Flyouts]::Click($x, $y); Wait-Said '2 selected' 1 'Shift+click on the checkbox of job 102' } finally { [Flyouts]::Key($VK.Shift, $false) }
+      # The row itself, right of its checkbox: Ctrl+click picks and opens nothing.
+      [Flyouts]::Key($VK.Ctrl, $true)
+      try { [Flyouts]::Click([int]($box.x + $box.width + 60), $y); Wait-Said '1 selected' 2 'Ctrl+click on the row of job 102' } finally { [Flyouts]::Key($VK.Ctrl, $false) }
+      # Shift+Tab from the checkbox is the row. Space held for two key presses picks once.
+      [void](Give-Keyboard 'Select job 102')
+      [System.Windows.Forms.SendKeys]::SendWait('+{TAB}')
+      [Flyouts]::Key(0x20, $true); [Flyouts]::Key(0x20, $true); [Flyouts]::Key(0x20, $false)
+      Wait-Said '2 selected' 2 'Space on the row of job 102'
+      [void](Give-Keyboard 'Clear')
+      [System.Windows.Forms.SendKeys]::SendWait(' ')
+      Wait-Said 'Selection cleared' 1 'Clear'
+      Assert-That ((Count-Said '1 selected') -eq 2) "a held Space flipped the pick: $(Get-Content $journal | Out-String)"
+    }
     if ($Prove -in 'agents-input', 'agents-input-refused') {
       # Real key presses, as a person at the keyboard makes them: the switch is given the keyboard through UI Automation, Space is sent to the foreground window,
       # and the script waits on the journal the app writes (what its recorded controller received, what it finished and what it said to a screen reader), never a
@@ -692,8 +754,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
         throw "${Name}: the quick panel proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$($proof.Seen | ConvertTo-Json -Compress)"
       }
-      # Exactly the checks the proof has (a count, so a check that silently does not run fails here): 63.
-      Assert-That ($checks.Count -eq 63) "the quick panel proof ran $($checks.Count) checks, expected 63."
+      # Exactly the checks the proof has (a count, so a check that silently does not run fails here): 78.
+      Assert-That ($checks.Count -eq 78) "the quick panel proof ran $($checks.Count) checks, expected 78."
       $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
       if ($failed.Count -gt 0) { throw "${Name}: the quick panel failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)" }
     }
@@ -793,7 +855,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           throw "${Name}: the Learning page proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
         }
         # A proof that quietly checks nothing proves nothing: the page has this many named checks.
-        Assert-That ($checks.Count -ge 120) "the Learning page proof ran $($checks.Count) checks, expected at least 120."
+        Assert-That ($checks.Count -ge 129) "the Learning page proof ran $($checks.Count) checks, expected at least 129."
         $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
         if ($failed.Count -gt 0) { throw "${Name}: the Learning page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.learning | ConvertTo-Json -Compress)" }
       }
@@ -923,17 +985,20 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$flyout.open) "the $($flyout.kind) is not open."
       if ($flyout.kind -eq 'panel') {
         if ($StartupBar) { Assert-That ($flyout.startup -eq $StartupBar) "the quick panel's startup line says '$($flyout.startup)', expected '$StartupBar'." }
+        if ($StartupBar -eq $finishingLine) { Assert-That ($flyout.startupAction -eq 'Stop waiting') "the quick panel's startup button is '$($flyout.startupAction)'." }
         Assert-That ($null -ne $flyout.frame -and $flyout.frame.Width -gt 0 -and $flyout.frame.Height -gt 0) 'the quick panel has no window frame.'
         # Nothing scrolls while everything fits: the body can scroll only when the window had to be cut to the work area, or the body reached its 400.
         Assert-That ($flyout.scrolls -or $flyout.extent -ge 400 -or $flyout.scrollable -lt 0.5) "the quick panel can scroll $($flyout.scrollable) of a body $($flyout.extent) tall although everything fits."
         $work = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
         Assert-That ($flyout.frame.X -ge $work.X -and $flyout.frame.Y -ge $work.Y -and ($flyout.frame.X + $flyout.frame.Width) -le ($work.X + $work.Width) -and ($flyout.frame.Y + $flyout.frame.Height) -le ($work.Y + $work.Height)) "the quick panel $($flyout.frame | ConvertTo-Json -Compress) is not inside the work area $work."
       } else {
-        $expected = @('Open Agent Queue|enabled', 'Settings…|enabled', '-', 'Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.|disabled', 'Quit Agent Queue|enabled')
+        $expected = @('Open Agent Queue|enabled', 'Settings…|enabled', 'Report a Problem…|enabled', '-', 'Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.|disabled', 'Quit Agent Queue|enabled')
         $got = @($flyout.rows | ForEach-Object { if ($_ -eq '-') { '-' } else { $parts = $_ -split '\|'; "$($parts[0])|$($parts[2])" } })
+        # While a quit waits for the helpers only Stop waiting and the quit note remain.
+        if ($StartupBar -eq $finishingLine) { $expected = @("$StartupBar|disabled", 'Stop waiting|enabled', '-', $expected[4]) }
         Assert-That ((@($got | Select-Object -Last $expected.Count) -join "`n") -eq ($expected -join "`n")) "the menu's rows are $($flyout.rows -join ' / ')."
         # While the helpers start or could not, their line is above the items, disabled, with Retry for a failure.
-        if ($StartupBar) { Assert-That ($got.Count -eq ($expected.Count + 3) -and $got[0] -eq "$StartupBar|disabled" -and $got[1] -eq 'Retry|enabled' -and $got[2] -eq '-') "the menu's startup rows are $($got[0..2] -join ' / ')." }
+        if ($StartupBar -and $StartupBar -ne $finishingLine) { Assert-That ($got.Count -eq ($expected.Count + 3) -and $got[0] -eq "$StartupBar|disabled" -and $got[1] -eq 'Retry|enabled' -and $got[2] -eq '-') "the menu's startup rows are $($got[0..2] -join ' / ')." }
       }
       Save-SettledScreen $Name
       return
@@ -950,7 +1015,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Write-Host "${Name}: proved; the page in this state is captured by the case without the proof."
       return
     }
-    Save-SettledWindow $Name $process $parts
+    Save-SettledWindow $Name $process $parts $CapturedBy
   } catch {
     Save-Screen $Name
     throw
@@ -1054,6 +1119,9 @@ public static class Flyouts {
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
   // A click as the mouse makes it: the pointer moves there, the left button goes down and comes up.
   public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); mouse_event(0x4, 0, 0, 0, UIntPtr.Zero); }
+  [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+  // One key going down or coming up, for a key held while the mouse clicks, or held long enough to repeat.
+  public static void Key(int key, bool down) { keybd_event((byte)key, 0, down ? 0u : 2u, UIntPtr.Zero); }
 
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct HIGHCONTRAST { public uint cbSize; public uint dwFlags; public string lpszDefaultScheme; }
   [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SystemParametersInfoW")] private static extern bool SystemParametersInfo(uint action, uint param, ref HIGHCONTRAST value, uint flags);
@@ -1152,7 +1220,8 @@ function Invoke-InstanceCase {
     if ([Chords]::GetForegroundWindow() -ne $window) { throw "${name}: $Step - the window is on screen but not in the foreground." }
   }
   function Assert-Page([string]$Page, [string]$Step) {
-    $selected = @(Read-Uia $process.Id 'Selected')
+    # The Queue item's name carries its counts after a comma.
+    $selected = @(Read-Uia $process.Id 'Selected' | ForEach-Object { $_ -replace ',.*$', '' })
     if ($selected -notcontains $Page) { throw "${name}: $Step - the window is on '$($selected -join ', ')', expected '$Page'." }
   }
   try {
@@ -1454,7 +1523,7 @@ function Invoke-MenuKeysCase([string]$How) {
     $ui = Read-Uia $process.Id 'Flyout'
     $rows = @($ui.windows | ForEach-Object { $_.items } | Where-Object { $_.type -eq 'ControlType.MenuItem' })
     $quit = 'Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.'
-    $want = @('Open Agent Queue|True', 'Settings…|True', "$quit|False", 'Quit Agent Queue|True')
+    $want = @('Open Agent Queue|True', 'Settings…|True', 'Report a Problem…|True', "$quit|False", 'Quit Agent Queue|True')
     $got = @($rows | ForEach-Object { "$($_.name)|$($_.enabled)" })
     if (($got -join "`n") -ne ($want -join "`n")) { throw "${name}: UI Automation reads the menu as '$($got -join "' '")', expected '$($want -join "' '")'." }
     if ($How -eq 'escape') {
@@ -1489,14 +1558,15 @@ Invoke-MenuKeysCase 'click'
 # Quit from the menu by the keyboard (Down to Quit, Enter), as a person does after Win+B and the menu key: the app must end on its own, whatever the window shows, and the next launch
 # must be the only app (a half quit once left the process alive without its lock, and the next launch ran beside it). plain: the window behind the menu; setup: the setup page is up;
 # dialog: the Ask agent dialog is open; panelmenu: the quick panel was opened first and the menu after it, the order of that run on a real PC; panel: the panel is open when the
-# installer's `--quit` arrives. A quit that only its fallback ended fails: the fallback says so in crash.log ("Quit: ..."). These runs have no helpers (a fixture has none); the
+# installer's `--quit` arrives; stopwait and waited: a helper is slow to stop (--slow-helpers), the panel opens from the icon during the wait, and Stop waiting is pressed in it, or
+# not, so the app ends the helpers at their grace. A quit that only its fallback ended fails: the fallback says so in crash.log ("Quit: ..."). The first five have no helpers (a fixture has none); the
 # quit with real helpers, held while a second quit arrives, is in test-windows-app-supervise.ps1.
 function Invoke-MenuQuitCase([string]$Variant) {
   $name = "menu-quit-$Variant"
   $report = Join-Path $Output "$name.json"
   $nextReport = Join-Path $Output "$name-next.json"
   $crashLog = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'AgentQueue/app/crash.log'
-  Remove-Item -ErrorAction SilentlyContinue $report, "$report.panel", "$report.flyout", $nextReport, $crashLog
+  Remove-Item -ErrorAction SilentlyContinue $report, "$report.panel", "$report.flyout", "$report.quit", $nextReport, $crashLog
   $waiters = @((New-Object FileWaiter $report), (New-Object FileWaiter "$report.panel"), (New-Object FileWaiter "$report.flyout"), (New-Object FileWaiter $nextReport))
   $reports, $journal, $described, $nextReports = $waiters
   $process = $null
@@ -1510,6 +1580,8 @@ function Invoke-MenuQuitCase([string]$Variant) {
       'dialog' { @('--open-tray-menu', '--page', 'System', '--advice-fixture', $advice, '--assist-fixture', (Join-Path $fixtures 'assist-prepared.json'), '--assist-open') }
       'panelmenu' { @('--open-panel', '--open-tray-menu') }
       'panel' { @('--open-panel') }
+      'stopwait' { @('--slow-helpers') }
+      'waited' { @('--slow-helpers') }
       default { @('--open-tray-menu') }
     }
     $process = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
@@ -1521,11 +1593,21 @@ function Invoke-MenuQuitCase([string]$Variant) {
       $asking = Start-Process -FilePath $exe -ArgumentList @('--quit', '--wait-seconds', '60') -PassThru
       if (-not $asking.WaitForExit(90000)) { Stop-Process -Id $asking.Id -Force; throw "${name}: the quit command did not end within 90 seconds." }
       if ($asking.ExitCode -ne 0) { throw "${name}: the quit command ended with $($asking.ExitCode), expected 0 (gone)." }
+    } elseif (@('stopwait', 'waited') -contains $Variant) {
+      $asking = Start-Process -FilePath $exe -ArgumentList @('--quit', '--wait-seconds', '60') -PassThru
+      # The panel opening is the proof that the app still follows the helpers once it quits: its icon answers only while Stop waiting is offered.
+      Wait-Until { Journal-Has 'panel opened mouse' } 30 "${name}: the panel did not open while the quit waited for the helpers"
+      if ($Variant -eq 'stopwait') {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Invoke 'Stop waiting' | Write-Host
+        if ($LASTEXITCODE -ne 0) { throw "${name}: Stop waiting could not be pressed in the panel." }
+      }
+      if (-not $asking.WaitForExit(90000)) { Stop-Process -Id $asking.Id -Force; throw "${name}: the quit command did not end within 90 seconds." }
+      if ($asking.ExitCode -ne 0) { throw "${name}: the quit command ended with $($asking.ExitCode), expected 0 (gone)." }
     } else {
       Wait-Until { Journal-Has 'menu opened' } 30 "${name}: the menu did not open"
       [void]$described.WaitForLines(1, 30, "${name}: the flyout's description")
       # Down until Quit holds the keyboard (the disabled explanation takes none, as in a native menu); each press is waited for on the focus it moves.
-      for ($press = 0; $press -lt 4; $press++) {
+      for ($press = 0; $press -lt 5; $press++) {
         $held = (Read-Uia $process.Id 'Flyout').focused.name
         if ($held -eq 'Quit Agent Queue') { break }
         [Chords]::Chord($VK.Down)
@@ -1538,6 +1620,13 @@ function Invoke-MenuQuitCase([string]$Variant) {
     # The app ends on its own: the process is gone, not merely its window or its icon.
     if (-not $process.WaitForExit(90000)) { throw "${name}: the app was still running 90 seconds after Quit ($(if ($process.Responding) { 'its window answers' } else { 'its window does not answer' }))." }
     if ($process.ExitCode -ne 0) { throw "${name}: the app ended with exit code $($process.ExitCode), expected 0." }
+    if (@('stopwait', 'waited') -contains $Variant) {
+      $ended = (Get-Content -Raw "$report.quit" | ConvertFrom-Json).Path
+      $expected = if ($Variant -eq 'stopwait') { 'graceful' } else { 'forced' }
+      if ($ended -ne $expected) { throw "${name}: the helpers' stop was '$ended', expected '$expected'." }
+      $sent = @(Get-Content "$report.panel" | Where-Object { $_ -eq 'supervise {"command":"stop-waiting"}' }).Count
+      if ($sent -ne $(if ($Variant -eq 'stopwait') { 1 } else { 0 })) { throw "${name}: supervise got stop-waiting $sent times." }
+    }
     $fallback = @(if (Test-Path $crashLog) { Get-Content $crashLog | Where-Object { $_ -match 'Quit:' } })
     if ($fallback.Count -ne 0) { throw "${name}: the quit needed its fallback: $($fallback -join ' | ')" }
     $left = @(Get-Process -Name AgentQueue -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
@@ -1558,9 +1647,87 @@ function Invoke-MenuQuitCase([string]$Variant) {
     foreach ($left in @($process, $next)) { if ($null -ne $left -and -not $left.HasExited) { Stop-Process -Id $left.Id -Force; $left.WaitForExit() } }
   }
 }
-foreach ($variant in 'plain', 'setup', 'dialog', 'panelmenu', 'panel') { Invoke-MenuQuitCase $variant }
+foreach ($variant in 'plain', 'setup', 'dialog', 'panelmenu', 'panel', 'stopwait', 'waited') { Invoke-MenuQuitCase $variant }
 # The proof in the process: a hidden panel does no work, how it is placed, what it shows, the keyboard's way through it, the menu's rows and when it closes.
-Invoke-Case 'panel-proof' @('--prove-panel') $false $false '' $false $false 'panel' $windowsShifted $windowsNow 4 4
+# The proof closes the window many times, which keeps its place in the state file it was given.
+$keptPlace = Join-Path $Output 'window-place-kept.txt'
+Remove-Item -ErrorAction SilentlyContinue $keptPlace
+Invoke-Case 'panel-proof' @('--prove-panel', '--window-state', $keptPlace) $false $false '' $false $false 'panel' $windowsShifted $windowsNow 4 4
+$kept = (Get-Content -Raw (Join-Path $Output 'panel-proof.json') | ConvertFrom-Json).frame
+if (-not (Test-Path $keptPlace) -or (Get-Content -Raw $keptPlace) -ne $kept) { throw "closing the window kept '$(Get-Content -Raw -ErrorAction SilentlyContinue $keptPlace)', not its size and place '$kept'." }
+if (-not (Test-Path $keptPlace) -or (Get-Content -Raw $keptPlace) -notmatch '^-?\d+ -?\d+ \d+ \d+$') { throw 'closing the window did not keep its size and place.' }
+# The crash prompt: offered when the window opens after a crash, once. Only the app's structured record is read; the lines here carry a made-up user,
+# computer, path, token and job text where an edited record could, and none of them may reach what the prompt shows, what is copied or the link that opens.
+$crashLog = Join-Path $Output 'crash-report.jsonl'
+$planted = @('jdoe', 'JDOE-PC', 'Users', 'ghp_plantedtoken123', 'secretjob')
+$stamp = [DateTimeOffset]::Parse($windowsNow).AddMinutes(-5).ToString('o')
+@{
+  At = $stamp; Version = '9.9.9'; Build = '7'; Message = "job 'npm run secretjob' of jdoe on JDOE-PC failed with token ghp_plantedtoken123"
+  Types = @('System.InvalidOperationException (0x80131509)')
+  Frames = @('AgentQueue.Pages.QueuePage.<Apply>d__9.MoveNext', 'C:\Users\jdoe\src\QueuePage.cs')
+} | ConvertTo-Json -Compress | Set-Content -Path $crashLog
+$version = (Get-Content -Raw (Join-Path $root 'VERSION')).Trim()
+function Get-Report([string]$Name) { Get-Content -Raw (Join-Path $Output "$Name.json") | ConvertFrom-Json }
+foreach ($run in @(@{ name = 'crash-report'; more = @(); copies = 1 }, @{ name = 'crash-report-not-copied'; more = @('--refuse-copy'); copies = 0 })) {
+  Remove-Item -ErrorAction SilentlyContinue "$crashLog.seen"
+  Invoke-Case $run.name (@('--crash-log', $crashLog, '--press-report') + $run.more) $false -CapturedBy 'queue-light'
+  $result = Get-Report $run.name
+  if (-not $result.crashReported) { throw "$($run.name): Report did not run to its end: $($result.crashTrace -join ' / ')" }
+  $copied = @($result.desktopRequests | Where-Object { $_.Kind -eq 'copy' })
+  $opened = @($result.desktopRequests | Where-Object { $_.Kind -eq 'issue' })
+  if ($copied.Count -ne $run.copies -or $opened.Count -ne 1) { throw "$($run.name): $($copied.Count) copies and $($opened.Count) forms, expected $($run.copies) and one." }
+  if ([bool]$result.copyFailureSaid -ne ($run.copies -eq 0)) { throw "$($run.name): the failed copy was said: $($result.copyFailureSaid)." }
+  $link = [Uri]::UnescapeDataString($opened[0].Value)
+  if (($link -like '*on my clipboard*') -ne ($run.copies -eq 1)) { throw "$($run.name): the form says the wrong thing about the clipboard: $link" }
+  $all = @($result.crashSummary, ($copied | ForEach-Object { $_.Value }), $link) -join "`n"
+  foreach ($secret in $planted) { if ($all -like "*$secret*") { throw "$($run.name): '$secret' from the record reached the report: $all" } }
+  if ($all -notlike '*AgentQueue.Pages.QueuePage.<Apply>d__9.MoveNext*' -or $opened[0].Value -notlike 'https://github.com/Dunky13/agent-job-queue/issues/new?template=problem.yml&*' -or $opened[0].Value.Length -ge 2000) { throw "$($run.name): the report is not the crash's: $all" }
+}
+Invoke-Case 'crash-report-seen' @('--crash-log', $crashLog) $false -CapturedBy 'queue-light'
+if ((Get-Report 'crash-report-seen').crashSummary) { throw 'a crash already offered was offered again.' }
+# The prompt waits for the setup page and for another question, and the crash stays unseen.
+Remove-Item -ErrorAction SilentlyContinue "$crashLog.seen"
+Invoke-Case 'crash-behind-setup' @('--crash-log', $crashLog, '--setup-fixture', (Join-Path $root 'native/tests/fixtures/setup-next-windows-ask.json'), '--status-fixture', $fixture) $false $false '' $true $false 'setup-issue' $windowsShifted $windowsNow 4 0 -CapturedBy 'setup-issue-light'
+Invoke-Case 'crash-behind-question' @('--crash-log', $crashLog, '--crash-behind-question') $true
+foreach ($name in 'crash-behind-setup', 'crash-behind-question') {
+  if ((Get-Report $name).crashSummary) { throw "${name}: the crash prompt opened over what was there." }
+}
+if (Test-Path "$crashLog.seen") { throw 'a crash that was never asked about was marked as seen.' }
+# A start that shows no window asks nothing.
+$hidden = Join-Path $Output 'crash-background.json'
+$process = Start-Process -FilePath $exe -ArgumentList @('--background', '--status-fixture', $fixture, '--crash-log', $crashLog, '--smoke-report', $hidden) -PassThru
+try {
+  Wait-Until { Test-Path $hidden } 90 'crash-background: the app wrote no report'
+  $result = Get-Content -Raw $hidden | ConvertFrom-Json
+  if ($result.crashSummary -or (Test-Path "$crashLog.seen")) { throw 'a background start asked about the crash.' }
+} finally {
+  if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
+}
+# Report a Problem on About and updates opens the form with this build's version.
+Invoke-Case 'report-problem' @('--page', '"About and updates"', '--press-report-problem') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0 -CapturedBy 'updates-light'
+$opened = @((Get-Report 'report-problem').desktopRequests | Where-Object { $_.Kind -eq 'issue' })
+$named = [Uri]::EscapeDataString($version + ' (build')
+if ($opened.Count -ne 1 -or $opened[0].Value -notlike ('*app_version=' + $named + '*')) { throw "report-problem: the button opened $($opened | ConvertTo-Json -Compress), expected the form with version $version." }
+# The prompt on screen, for the captures.
+foreach ($theme in 'light', 'dark') {
+  Remove-Item -ErrorAction SilentlyContinue "$crashLog.seen"
+  Invoke-Case "crash-prompt-$theme" @('--theme', $theme, '--crash-log', $crashLog) $true
+  Invoke-Case "updates-$theme" @('--theme', $theme, '--page', '"About and updates"') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+}
+
+# The kept place is put back where a monitor is, one no monitor has is not, and a maximized window comes back maximized over its place.
+foreach ($case in @(@{ name = 'window-place-restored'; place = '24 16 940 620'; restored = $true; maximized = $false }, @{ name = 'window-place-off-screen'; place = '-30000 -30000 940 620'; restored = $false; maximized = $false; capturedBy = 'queue-light' }, @{ name = 'window-place-maximized'; place = '24 16 940 620 maximized'; restored = $false; maximized = $true })) {
+  $state = Join-Path $Output "$($case.name).txt"
+  Set-Content -NoNewline -Path $state -Value $case.place
+  # A window that is not put back is the queue page as every launch shows it.
+  Invoke-Case $case.name @('--window-state', $state) $false -CapturedBy "$($case['capturedBy'])"
+  $report = Get-Content -Raw (Join-Path $Output "$($case.name).json") | ConvertFrom-Json
+  if (($report.frame -eq $case.place) -ne $case.restored -or $report.frame -like '-30000 *' -or [bool]$report.maximized -ne $case.maximized) { throw "$($case.name): the window is at '$($report.frame)', maximized $($report.maximized), for the kept place '$($case.place)'." }
+}
+# A window as small as 360 by 480 still shows its rows (the controls scroll with them).
+$small = Join-Path $Output 'window-small.txt'
+Set-Content -NoNewline -Path $small -Value '0 0 360 480'
+Invoke-Case 'queue-small' @('--window-state', $small) $false
 
 foreach ($theme in 'light', 'dark') {
   # The quick panel as a click on the icon opens it, the icon's menu as a right click does, and the panel while the helpers could not start (the menu's startup line, with Retry).
@@ -1568,6 +1735,10 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "panel-menu-$theme" @('--theme', $theme, '--open-tray-menu') $false $false '' $false $true '' $windowsShifted $windowsNow 4 4
   Invoke-Case "panel-startup-failed-$theme" @('--theme', $theme, '--startup-fixture', 'failed', '--open-panel') $false $false 'The helpers on disk are build 8 but this app is build 7. Quit and reopen Agent Queue so the update can finish.' $true $true
   Invoke-Case "queue-$theme" @('--theme', $theme, '--revisit') $false $true
+  # Both waiting jobs picked: the checkboxes and the bar below the lists, also in a narrow window.
+  Invoke-Case "queue-selection-$theme" @('--theme', $theme, '--pick-waiting') $false
+  if ($theme -eq 'light') { Invoke-Case 'queue-input' @('--page', 'Queue', '--journal') $false $false '' $false $false 'queue-input' }
+  Invoke-Case "queue-selection-narrow-$theme" @('--theme', $theme, '--pick-waiting', '--window-width', '700') $false
   Invoke-Case "start-now-$theme" @('--theme', $theme, '--confirm', 'start') $true
   # The running job's detail beside the page, with its output: the Mac's inspector.
   Invoke-Case "job-detail-$theme" @('--theme', $theme, '--open-job', '101') $false
@@ -1666,6 +1837,10 @@ foreach ($theme in 'light', 'dark') {
   # No recorded queue behind them: the page says "Connecting to queue", which is what is on screen while the helpers start.
   Invoke-Case "startup-starting-$theme" @('--theme', $theme, '--startup-fixture', 'starting') $false $false 'Starting…' $true
   Invoke-Case "startup-failed-$theme" @('--theme', $theme, '--startup-fixture', 'failed') $false $false 'The helpers on disk are build 8 but this app is build 7. Quit and reopen Agent Queue so the update can finish.' $true
+  # A quit that waits for the helpers: Stop waiting in the window's bar, the quick panel and the menu.
+  Invoke-Case "startup-stopping-$theme" @('--theme', $theme, '--startup-fixture', 'stopping') $false $false $finishingLine $true
+  Invoke-Case "panel-stopping-$theme" @('--theme', $theme, '--startup-fixture', 'stopping', '--open-panel') $false $false $finishingLine $true $true
+  Invoke-Case "tray-menu-stopping-$theme" @('--theme', $theme, '--startup-fixture', 'stopping', '--open-tray-menu') $false $false $finishingLine $true $true
   # The notification-area menu, open: the startup line, Retry, the quit explanation and Quit.
   Invoke-Case "tray-menu-failed-$theme" @('--theme', $theme, '--startup-fixture', 'failed', '--open-tray-menu') $false $false 'The helpers on disk are build 8 but this app is build 7. Quit and reopen Agent Queue so the update can finish.' $true $true
 }

@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using AgentQueue.Core.Cli;
 using AgentQueue.Core.Contract;
 using AgentQueue.Core.Shell;
+using AgentQueue.Core.Supervision;
 using AgentQueue.Pages;
 using AgentQueue.Status;
 using AgentQueue.Tray;
@@ -137,6 +138,20 @@ internal sealed partial class TrayFlyouts
         await SendAsync(original);
         check("the list is back to what it was", view.Rows.Count == model.Running.Count && view.MoreText.Length == 0);
 
+        // ---- The icon follows the truth, by the Mac's rule
+        var fixtureQueue = (FixtureBackend)monitor.Backend;
+        await SendAsync(Edit(root => root["scheduler"]!["notes"] = new JsonArray()));
+        var calm = PanelModel.From(monitor.Latest, null);
+        check("with no pressure note the icon is the queue's mark and its tip says the Mac's label", string.Equals(tray.Shown.Mark, monitor.Latest!.Queue.Mark.ToString(), StringComparison.OrdinalIgnoreCase) && tray.Shown.Tip == calm.Announcement);
+        await SendAsync(Edit(root => root["scheduler"]!["notes"] = JsonNode.Parse("""[{"detail":"The swap brake holds new jobs.","text":"Swap brake"}]""")));
+        check("under the swap brake the icon is attention and its tip names it", tray.Shown.Mark == "attention" && tray.Shown.Tip.EndsWith(", swap brake", StringComparison.Ordinal));
+        await SendAsync(Edit(root => root["scheduler"]!["notes"] = new JsonArray()));
+        fixtureQueue.FailNextStatus = true;
+        await monitor.RefreshAsync();
+        check("after a good read, a queue that cannot be reached turns the icon to attention and its tip says so", tray.Shown.Mark == "attention" && tray.Shown.Tip.EndsWith(", queue unavailable", StringComparison.Ordinal));
+        await monitor.RefreshAsync();
+        await SendAsync(original);
+
         // ---- Paused: Resume goes through Go's command
         await SendAsync(Edit(root =>
         {
@@ -159,15 +174,17 @@ internal sealed partial class TrayFlyouts
         await SendAsync(original);
 
         // ---- The helpers' startup, as the icon's menu shows it
-        tray.SetStartup("Starting…", retry: false);
+        tray.SetStartup(new PanelStartup("Starting…", CanRetry: false));
         check("while the helpers start the panel shows the menu's startup line without Retry", view.StartupText == "Starting…" && !view.RetryShown);
-        tray.SetStartup("The helpers on disk are build 8 but this app is build 7.", retry: true);
+        tray.SetStartup(new PanelStartup("The helpers on disk are build 8 but this app is build 7.", CanRetry: true));
         check("after a failed start it shows the failure and Retry", view.StartupText.StartsWith("The helpers on disk", StringComparison.Ordinal) && view.RetryShown);
         // A setup requirement is in the same line the icon's menu shows (the startup line carries it), so the panel shows it with no code of its own.
         var requirement = SetupWords.TrayAttention("A program holds the installation.");
-        tray.SetStartup(requirement, retry: false);
-        check("a setup requirement shows in the panel as it shows in the icon's menu", view.StartupText == requirement && TrayMenuItems.For(tray.Startup.Line, tray.Startup.CanRetry)[0].Text == requirement);
-        tray.SetStartup("", retry: false);
+        tray.SetStartup(new PanelStartup(requirement, CanRetry: false));
+        check("a setup requirement shows in the panel as it shows in the icon's menu", view.StartupText == requirement && TrayMenuItems.For(tray.Startup)[0].Text == requirement);
+        tray.SetStartup(PanelStartup.From(Startup.Ready, "", canStopWaiting: true));
+        check("while a quit waits for the helpers the panel offers Stop waiting on the startup line", view.StartupText == PanelStartup.Finishing && view.StartupAction == PanelStartup.StopWaiting);
+        tray.SetStartup(new PanelStartup("", CanRetry: false));
         check("when the helpers are ready it shows nothing of it", view.StartupText.Length == 0);
 
         // ---- Closing, and nothing left running
@@ -187,7 +204,7 @@ internal sealed partial class TrayFlyouts
         check("a second click opens it and a third closes it, as a toggle", openedAgain && !Panel.IsOpen);
 
         // ---- The menu
-        var items = TrayMenuItems.For("", false);
+        var items = TrayMenuItems.For(new PanelStartup("", false));
         var rowsOf = (IReadOnlyList<TrayMenuItem> list) => list.Select(i => i.Kind == TrayMenuKind.Separator ? "-" : $"{i.Text}|{i.Shortcut}|{(i.Enabled ? "enabled" : "disabled")}").ToList();
         var opened = Menu.ExpectOpened();
         var at = tray.Bounds() is { } icon ? ((icon.Left + icon.Right) / 2, icon.Top) : (100, 100);
@@ -199,15 +216,24 @@ internal sealed partial class TrayFlyouts
         Menu.Hide();
         await ProofKit.Bounded(closed, "the menu to close");
         check("it closes when asked", !Menu.IsOpen);
-        tray.SetStartup("Starting…", retry: false);
+        tray.SetStartup(new PanelStartup("Starting…", CanRetry: false));
         opened = Menu.ExpectOpened();
         _ = Menu.Show(at.Item1, at.Item2);
         await ProofKit.Bounded(opened, "the menu to open with the startup line");
-        check("while the helpers start the menu has their line above the items, disabled", Menu.Rows.SequenceEqual(rowsOf(TrayMenuItems.For("Starting…", false))) && Menu.Rows[0] == "Starting…||disabled");
+        check("while the helpers start the menu has their line above the items, disabled", Menu.Rows.SequenceEqual(rowsOf(TrayMenuItems.For(new PanelStartup("Starting…", false)))) && Menu.Rows[0] == "Starting…||disabled");
         closed = Menu.ExpectClosed();
         Menu.Hide();
         await ProofKit.Bounded(closed, "the menu to close");
-        tray.SetStartup("", retry: false);
+        var finishing = PanelStartup.From(Startup.Ready, "", canStopWaiting: true);
+        tray.SetStartup(finishing);
+        opened = Menu.ExpectOpened();
+        _ = Menu.Show(at.Item1, at.Item2);
+        await ProofKit.Bounded(opened, "the menu to open with Stop waiting");
+        check("while a quit waits for the helpers the menu offers Stop waiting and the quit note, and nothing that would do nothing", Menu.Rows.SequenceEqual(rowsOf(TrayMenuItems.For(finishing))) && Menu.Rows[1] == "Stop waiting||enabled" && Menu.Rows.Count == 4);
+        closed = Menu.ExpectClosed();
+        Menu.Hide();
+        await ProofKit.Bounded(closed, "the menu to close");
+        tray.SetStartup(new PanelStartup("", CanRetry: false));
 
         // Another window taking the activation closes it, as it closes a native menu.
         opened = Menu.ExpectOpened();

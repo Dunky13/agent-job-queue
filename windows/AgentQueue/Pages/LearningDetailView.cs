@@ -186,6 +186,10 @@ internal sealed class LearningDetailView : UserControl
     /// <summary>What UI Automation reads as the name of each workload, which is what a screen reader says (not the property that was set).</summary>
     public IReadOnlyList<string> MemberNames => memberRows.Children.OfType<FrameworkElement>().Select(PeerName).ToList();
 
+#if TEST_HOOKS
+    internal IReadOnlyList<FrameworkElement> MemberItems => memberRows.Children.OfType<FrameworkElement>().ToList();
+#endif
+
     /// <summary>The name UI Automation gives an element, or "nothing" when it has no peer to give one.</summary>
     internal static string PeerName(UIElement element) => FrameworkElementAutomationPeer.CreatePeerForElement(element)?.GetName() ?? "nothing";
 
@@ -693,8 +697,8 @@ internal sealed class LearningDetailView : UserControl
     private AccessibleItem MemberRow(LearningDetail detail, LearningMember member, HashSet<string> significant)
     {
         var text = Ui.Column(Ui.Space(1));
+        // Not selectable, as on the Mac: selectable text takes the row's Ctrl+click and right click for itself.
         var name = Ui.Text(member.Label, "BodyTextBlockStyle");
-        name.IsTextSelectionEnabled = true;
         text.Children.Add(name);
         var where = LearningWords.MemberWhere(member);
         if (where.Length > 0) text.Children.Add(Ui.Secondary(where));
@@ -718,10 +722,59 @@ internal sealed class LearningDetailView : UserControl
         buttons.Children.Add(pick);
         if (detail.Profile.MemberCount > 1) buttons.Children.Add(Act($"split:{member.Family}", LearningWords.Split, $"{LearningWords.SplitOut}: {member.Label}", LearningWords.SplitOut, () =>
         {
-            if (session.SplitCandidate(member.Family) is { } now) asks.Split(now.Detail, now.Member);
+            AskSplit(member.Family);
             return Task.CompletedTask;
         }));
-        return Row(text, buttons, rowName);
+        var row = Row(text, buttons, rowName);
+        // The Mac's context menu on a workload (a right click, Shift+F10 or the Menu key on its buttons), and its Command-click, which is Ctrl+click here.
+        var menu = new MenuFlyout();
+        var pickItem = new MenuFlyoutItem { Text = picked ? LearningWords.RemoveItem : LearningWords.AddItem };
+        var picks = false;
+        pickItem.Click += (_, _) =>
+        {
+            picks = true;
+            session.ToggleWorkload(member.Family);
+        };
+        menu.Items.Add(pickItem);
+        // The pick rebuilds the rows, so the menu has no button to give the keyboard back to: it goes to the new row's.
+        menu.Closed += (_, _) =>
+        {
+            if (picks && actions.TryGetValue($"add:{member.Family}", out var button)) _ = button.Focus(FocusState.Programmatic);
+            picks = false;
+        };
+        if (detail.Profile.MemberCount > 1)
+        {
+            var splitItem = new MenuFlyoutItem { Text = LearningWords.SplitItem };
+            splitItem.Click += (_, _) => AskSplit(member.Family);
+            menu.Items.Add(splitItem);
+        }
+        menu.Opening += (_, _) =>
+        {
+            pickItem.IsEnabled = session.Gates.CanPick;
+            foreach (var item in menu.Items.Skip(1).OfType<MenuFlyoutItem>()) item.IsEnabled = session.Gates.CanChange;
+        };
+        row.ContextFlyout = menu;
+        // The whole row takes the pointer, the space between its texts included.
+        row.Background = (Microsoft.UI.Xaml.Media.Brush)Ui.Resources["SubtleFillColorTransparentBrush"];
+        row.Tapped += (_, args) => MemberTapped(member.Family, row, args.OriginalSource as DependencyObject,
+            Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down));
+        return row;
+    }
+
+    /// <summary>A Ctrl+click on a workload, outside its buttons, picks it for a merge or puts it back.</summary>
+    internal void MemberTapped(string family, DependencyObject row, DependencyObject? source, bool control)
+    {
+        if (!control) return;
+        for (var at = source; at is not null && !ReferenceEquals(at, row); at = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(at))
+        {
+            if (at is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase) return;
+        }
+        asks.Pick(family);
+    }
+
+    private void AskSplit(string family)
+    {
+        if (session.SplitCandidate(family) is { } now) asks.Split(now.Detail, now.Member);
     }
 
     private void RenderHistory(LearningDetail detail)
@@ -777,5 +830,5 @@ internal sealed class LearningDetailView : UserControl
     }
 }
 
-/// <summary>What the group's buttons ask the page for: the questions that come first (a change that cannot be undone asks), which the page puts over the window.</summary>
-internal sealed record LearningAsks(Action<LearningDetail> Reset, Action<LearningDetail, LearningMember> Split);
+/// <summary>What the group's buttons ask the page for: the questions that come first (a change that cannot be undone asks), which the page puts over the window, and a Ctrl+click's pick, which the page says.</summary>
+internal sealed record LearningAsks(Action<LearningDetail> Reset, Action<LearningDetail, LearningMember> Split, Action<string> Pick);

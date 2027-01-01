@@ -42,8 +42,7 @@ internal sealed partial class GeneralPage : UserControl
     {
         this.login = login;
         this.desktop = desktop;
-        refresh = Ui.Refresh("Refresh");
-        refresh.Click += (_, _) => Fault.Run(() => ReadAsync());
+        refresh = Ui.Refresh("Refresh", () => ReadAsync());
 
         var row = new Grid { ColumnSpacing = Ui.Space(3) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });

@@ -14,7 +14,7 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
     string? PhoneFixture, string? NotificationsFixture, bool ProvePhone, bool ProvePermissions,
     string? AssistFixture, string? AssistAnswer, bool AssistOpen, bool AssistSend, bool ProveAssist,
     string? LearningCatalog, string? LearningDetail, string? SelectGroup, bool ProveLearning,
-    string? SetupFixture, bool ProveSetup, bool SkipSetupCheck, bool OpenPanel, bool ProvePanel)
+    string? SetupFixture, bool ProveSetup, bool SkipSetupCheck, bool OpenPanel, bool ProvePanel, bool PickWaiting, bool Journal, string? WindowState, bool SlowHelpers, string? CrashLog, bool PressReport, bool RefuseCopy, bool CrashBehindQuestion, bool PressReportProblem)
 {
     /// <summary>What this launch asks of the app, which a second launch would send to a running one.</summary>
     public AgentQueue.Core.Shell.LaunchRequest Request => new(Page, Setup, OpenWindow, Background);
@@ -27,12 +27,14 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
 #if !TEST_HOOKS
         if (!AgentQueue.Core.Shell.LaunchRequest.TryParse(args, out _, out var refused)) throw new ArgumentException(refused);
 #endif
-        bool revisit = false, background = false, setup = false, openWindow = false, proveScheduling = false, proveGeneral = false, proveSetup = false, skipSetupCheck = false, openPanel = false, provePanel = false, proveAgents = false, agentsJournal = false, agentsHold = false, debugPlaceholder = false, provePhone = false, provePermissions = false, assistOpen = false, assistSend = false, proveAssist = false, proveSystem = false, awaitStartup = false, quitWhenJobRuns = false, openTrayMenu = false;
+        bool revisit = false, background = false, setup = false, openWindow = false, proveScheduling = false, proveGeneral = false, proveSetup = false, skipSetupCheck = false, openPanel = false, pickWaiting = false, journal = false, slowHelpers = false, provePanel = false, proveAgents = false, agentsJournal = false, agentsHold = false, debugPlaceholder = false, provePhone = false, provePermissions = false, assistOpen = false, assistSend = false, proveAssist = false, proveSystem = false, awaitStartup = false, quitWhenJobRuns = false, openTrayMenu = false;
         int? quitGrace = null, openJob = null, windowWidth = null;
         DateTimeOffset? fixedNow = null;
         string? setupFixture = null, assistFixture = null, assistAnswer = null, phoneFixture = null, notificationsFixture = null, commandLog = null, fixture = null, agentsFixture = null, agentsUnavailable = null, agentsRefuse = null, settingsFixture = null, loginFixture = null, adviceFixture = null, startupFixture = null, page = null, theme = null, confirm = null, report = null, culture = null;
         string? learningCatalog = null, learningDetail = null, selectGroup = null;
         var proveLearning = false;
+        string? windowState = null, crashLog = null;
+        bool pressReport = false, refuseCopy = false, crashBehindQuestion = false, pressReportProblem = false;
         for (var i = 0; i < args.Count; i++)
         {
             string Value() => i + 1 < args.Count ? args[++i] : throw new ArgumentException($"{args[i]} needs a value.");
@@ -61,6 +63,9 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
                 case "--prove-permissions": provePermissions = true; break;
                 case "--setup-fixture": setupFixture = Value(); break;
                 case "--prove-setup": proveSetup = true; break;
+                case "--pick-waiting": pickWaiting = true; break;
+                case "--journal": journal = true; break;
+                case "--slow-helpers": slowHelpers = true; break;
                 case "--skip-setup-check": skipSetupCheck = true; break;
                 case "--assist-fixture": assistFixture = Value(); break;
                 case "--assist-answer": assistAnswer = Value(); break;
@@ -85,6 +90,12 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
                 case "--open-panel": openPanel = true; break;
                 case "--prove-panel": provePanel = true; break;
                 case "--culture": culture = Value(); break;
+                case "--window-state": windowState = Value(); break;
+                case "--crash-log": crashLog = Value(); break;
+                case "--press-report": pressReport = true; break;
+                case "--refuse-copy": refuseCopy = true; break;
+                case "--crash-behind-question": crashBehindQuestion = true; break;
+                case "--press-report-problem": pressReportProblem = true; break;
                 case "--window-width": windowWidth = int.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--open-job": openJob = int.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--fixed-now": fixedNow = DateTimeOffset.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
@@ -106,6 +117,8 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
         if (agentsFixture is not null && page != "agents") throw new ArgumentException("--agents-fixture needs --page Agents.");
         if ((agentsUnavailable is not null || agentsJournal || agentsHold || agentsRefuse is not null) && (page != "agents" || fixture is null)) throw new ArgumentException("--agents-unavailable, --agents-journal, --agents-hold and --agents-refuse need --page Agents and --status-fixture.");
         if ((agentsJournal || agentsHold || agentsRefuse is not null) && (agentsFixture is null || report is null)) throw new ArgumentException("--agents-journal, --agents-hold and --agents-refuse need --agents-fixture and --smoke-report.");
+        if (slowHelpers && (fixture is null || report is null)) throw new ArgumentException("--slow-helpers needs --status-fixture and --smoke-report.");
+        if (journal && (fixture is null || report is null)) throw new ArgumentException("--journal needs --status-fixture and --smoke-report.");
         if (agentsUnavailable is not null && agentsFixture is not null) throw new ArgumentException("--agents-unavailable replaces --agents-fixture.");
         if (debugPlaceholder && page is null) throw new ArgumentException("--debug-placeholder needs --page.");
         if (proveAgents && (page != "agents" || fixture is null || agentsFixture is null)) throw new ArgumentException("--prove-agents needs --page Agents, --status-fixture and --agents-fixture.");
@@ -127,10 +140,15 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
         if (proveLearning && (learningCatalog is null || report is null)) throw new ArgumentException("--prove-learning needs --learning-catalog, --learning-detail and --smoke-report.");
         if ((openPanel || provePanel) && report is null) throw new ArgumentException("--open-panel and --prove-panel need --smoke-report.");
         if (loginFixture is not (null or "enabled" or "notRegistered" or "turnedOff" or "different" or "notInstalled" or "unreadable")) throw new ArgumentException("--login-fixture is enabled, notRegistered, turnedOff, different, notInstalled or unreadable.");
-        if (startupFixture is not (null or "starting" or "failed")) throw new ArgumentException("--startup-fixture is starting or failed.");
+        if (startupFixture is not (null or "starting" or "failed" or "stopping")) throw new ArgumentException("--startup-fixture is starting, failed or stopping.");
         if (theme is not (null or "light" or "dark")) throw new ArgumentException("--theme is light or dark.");
         if (confirm is not (null or "next" or "last" or "start" or "cancel")) throw new ArgumentException("--confirm is next, last, start or cancel.");
+        if (windowState is not null && fixture is null) throw new ArgumentException("--window-state needs --status-fixture.");
+        if (crashLog is not null && fixture is null) throw new ArgumentException("--crash-log needs --status-fixture.");
+        if (pressReport && crashLog is null) throw new ArgumentException("--press-report needs --crash-log.");
+        if ((refuseCopy || crashBehindQuestion) && crashLog is null) throw new ArgumentException("--refuse-copy and --crash-behind-question need --crash-log.");
+        if (pressReportProblem && (page != "updates" || fixture is null)) throw new ArgumentException("--press-report-problem needs --page About and updates and --status-fixture.");
         return new StartupOptions(fixture, page, theme, confirm, report, revisit, fixedNow, awaitStartup, startupFixture, quitWhenJobRuns, quitGrace, openTrayMenu, openJob, culture is null ? null : System.Globalization.CultureInfo.GetCultureInfo(culture).Name, windowWidth, adviceFixture, proveSystem, background, settingsFixture, loginFixture, proveScheduling, proveGeneral, setup, openWindow, commandLog, agentsFixture, proveAgents, agentsUnavailable, agentsJournal, agentsHold, agentsRefuse, debugPlaceholder, phoneFixture, notificationsFixture, provePhone, provePermissions, assistFixture, assistAnswer, assistOpen, assistSend, proveAssist,
-            learningCatalog, learningDetail, selectGroup, proveLearning, setupFixture, proveSetup, skipSetupCheck, openPanel, provePanel);
+            learningCatalog, learningDetail, selectGroup, proveLearning, setupFixture, proveSetup, skipSetupCheck, openPanel, provePanel, pickWaiting, journal, windowState, slowHelpers, crashLog, pressReport, refuseCopy, crashBehindQuestion, pressReportProblem);
     }
 }

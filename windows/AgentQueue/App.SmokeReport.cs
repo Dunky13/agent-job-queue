@@ -15,16 +15,15 @@ public partial class App
 {
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, revisited, elapsedStarted;
-    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof, phoneProof, permissionsProof, setupProof, assistProof, learningProof;
-    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted, phoneStarted, permissionsStarted, setupStarted, assistStarted, learningStarted;
+    private object? inPlace, reorder, elapsedTick, change, bulk, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof, phoneProof, permissionsProof, setupProof, assistProof, learningProof;
+    private bool changeStarted, bulkStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted, phoneStarted, permissionsStarted, setupStarted, assistStarted, learningStarted;
 
     private void ShowRecordedStartup(string state)
     {
         var failed = state == "failed";
-        var message = failed ? BuildPin.Refusal(8, 7)! : "Starting…";
-        var kind = failed ? Startup.Failed : Startup.Starting;
-        tray!.SetStartup(message, failed);
-        window!.ShowStartup(kind, message, () => Task.CompletedTask);
+        var line = PanelStartup.From(failed ? Startup.Failed : Startup.Starting, failed ? BuildPin.Refusal(8, 7)! : "Starting…", canStopWaiting: state == "stopping");
+        tray!.SetStartup(line);
+        window!.ShowStartup(line, () => Task.CompletedTask, () => Task.CompletedTask);
     }
 
     // What the quit proofs assert: how supervise ended (gracefully, or by force at the grace) and which processes were
@@ -115,13 +114,23 @@ public partial class App
             if (options.ProvePanel && !RunPageProof(ProvePanelAsync, ref panelStarted, panelProof, proof => panelProof = proof)) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
-            var waiting = bounds is null || (options.Confirm is not null && popups == 0) || (options.AssistOpen && popups == 0) || !window.DetailReady || window.SetupFocusPending;
+            var waiting = bounds is null || (options.Confirm is not null && popups == 0) || (options.AssistOpen && popups == 0) || (options.CrashBehindQuestion && popups == 0) || !window.DetailReady || window.SetupFocusPending
+                || (options.CrashLog is not null && !window.CrashSettled)
+                || (options.PressReportProblem && (monitor.Backend.Desktop as RecordingDesktop)?.Requests.Count == 0);
             if (waiting && DateTime.UtcNow - started < TimeSpan.FromSeconds(20)) return;
             reported = true;
             if (!options.QuitWhenJobRuns) smokeTimer.Stop();
             var report = new Dictionary<string, object?>
             {
                 ["window"] = window.Title,
+                ["queueBadge"] = window.QueueBadgeShown(),
+                ["frame"] = window.Frame,
+                ["maximized"] = window.IsMaximized,
+                ["crashSummary"] = window.CrashSummary,
+                ["crashReported"] = window.CrashReported,
+                ["copyFailureSaid"] = window.CopyFailureSaid,
+                ["crashTrace"] = window.CrashTrace,
+                ["desktopRequests"] = (monitor.Backend.Desktop as RecordingDesktop)?.Requests.Select(r => new { r.Kind, r.Value }),
                 ["pages"] = AppDestination.All.Count,
                 ["navigationItems"] = window.NavigationItemCount(),
                 ["page"] = options.Page ?? "queue",
@@ -141,6 +150,7 @@ public partial class App
                 ["reorder"] = reorder,
                 ["elapsedTick"] = elapsedTick,
                 ["change"] = change,
+                ["bulk"] = bulk,
                 ["detail"] = detail,
                 ["pane"] = pane,
                 ["hiddenTimer"] = hiddenTimer,
@@ -174,6 +184,8 @@ public partial class App
                 ["startupMessage"] = supervisor?.Message,
                 ["startupDiagnostic"] = supervisor?.Diagnostic,
                 ["startupBar"] = window.StartupText,
+                ["startupAction"] = window.StartupAction,
+                ["selectionBar"] = window.SelectionText,
                 ["superviseProcessId"] = supervisor?.SuperviseProcessId,
                 ["superviseConfined"] = supervisor?.SuperviseConfined,
                 ["statusLines"] = supervisor?.Lines,
@@ -266,6 +278,25 @@ public partial class App
                 {
                     var result = await proving;
                     change = new { result.Acquired, result.NoticeShown, result.FocusKept, result.CloseNamed, result.NoticeExpires, result.ErrorAnnounced, result.LayoutStable };
+                });
+            }
+            return false;
+        }
+        if (bulk is null)
+        {
+            if (!bulkStarted && window!.ProveBulkMoveAsync() is { } moving)
+            {
+                bulkStarted = true;
+                Fault.Run(async () =>
+                {
+                    try
+                    {
+                        bulk = new { Failed = await moving };
+                    }
+                    catch (Exception error)
+                    {
+                        bulk = new { Failed = new[] { error.ToString() } };
+                    }
                 });
             }
             return false;
