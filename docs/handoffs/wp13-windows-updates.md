@@ -49,6 +49,10 @@ None of this was done here, and none of it is done by the code.
 - **The page** (`UpdatesPage.Proof.cs`, `windows-app` job): the proof walks check, up to date, available with notes, the links, a failed download, downloading, cancel, waiting, the choice kept and refused, and the install through the real controls; captures in light, dark and narrow for every state (`updates-*`), including the page of a real test-hook build, which never checks.
 - **End to end** (`scripts/test-windows-update.ps1`, job `windows-update`): two builds of the real app that trust a throwaway key and read a local HTTPS feed; build 11 is installed, a queue job runs through it, UI Automation presses Check for Updates… and Install Update, and build 12 is installed and running, finished the update, and the job, its `agent-heavy run` and the daemon survived.
 
+## Found by the first Windows run
+
+A cancelled download deleted its temporary file while the download still held it open (Windows refuses; fixed by ending the download first); the page asked for the keyboard focus before it was shown (a crash in the captures); a local feed's own port was refused as a link (the end-to-end update never saw build 12); an indeterminate progress bar never lets a capture settle (paused in test-hook captures).
+
 ## NOT PERFORMED
 
 - Everything with a real key, certificate, release or feed (above).
