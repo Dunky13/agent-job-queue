@@ -152,7 +152,7 @@ internal sealed partial class QuickPanel
         window!.AppWindow.Show();
         window.Activate();
         // The frame is given again now the window is on screen: a window may take its corner and border only once it has been shown.
-        FlyoutWindow.Frames[handle] = PanelNative.SystemFlyoutFrame(handle, FlyoutWindow.Extend);
+        FlyoutWindow.Frames[handle] = PanelNative.SystemFlyoutFrame(handle);
         _ = NativeMethods.SetForegroundWindow(handle);
         TryFocus();
         // One announcement of the status, as a screen reader hears the icon's name. Then a read of the queue, which the monitor makes (no second poll), but not before the app's

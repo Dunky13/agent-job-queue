@@ -1485,12 +1485,6 @@ Invoke-MenuKeysCase 'click'
 # The proof in the process: a hidden panel does no work, how it is placed, what it shows, the keyboard's way through it, the menu's rows and when it closes.
 Invoke-Case 'panel-proof' @('--prove-panel') $false $false '' $false $false 'panel' $windowsShifted $windowsNow 4 4
 
-# EXPERIMENT (removed once a frame is chosen): four ways to give the panel Windows 11's frame, captured dark.
-foreach ($variant in 'a', 'b', 'c', 'd') {
-  $env:AQ_PANEL_FRAME = $variant
-  Invoke-Case "panel-frame-$variant" @('--theme', 'dark', '--open-panel') $false $false '' $false $true '' $windowsShifted $windowsNow 4 4
-}
-Remove-Item Env:AQ_PANEL_FRAME
 foreach ($theme in 'light', 'dark') {
   # The quick panel as a click on the icon opens it, the icon's menu as a right click does, and the panel while the helpers could not start (the menu's startup line, with Retry).
   Invoke-Case "panel-$theme" @('--theme', $theme, '--open-panel') $false $false '' $false $true '' $windowsShifted $windowsNow 4 4

@@ -38,6 +38,7 @@ Two parity cells of the [cross-platform desktop spec](../specs/cross-platform-de
 - A confirmation that Go may one day ask from the panel is drawn inside the panel's window, which is short when the queue is idle: a `ContentDialog` is confined to its root. Go asks for none from Resume or Stop draining today, so nothing shows it; if it starts to, the dialog may need its own window.
 - The menu's disabled rows (the startup line, the quit explanation) take no keyboard focus in a `MenuFlyout`, as a native menu's take; their sentence is the help text of Retry, Open Agent Queue and Quit so a screen reader reaches it. Narrator on it is not checked.
 - The menu's long quit explanation on one line makes a wide flyout, as the native menu's does; a one-line disabled item cannot wrap in a `MenuFlyout`.
+- The panel's Windows 11 frame (rounded corner, the system's soft border, the shadow) is asked of DWM with documented attributes and Windows says yes (the launch check reports each answer and reads the corner back), but **the hosted runner (Windows Server 2025) draws none of it for any window, the main window included, so no capture can show it.** Four ways of asking were captured on the runner and compared; the one kept keeps the presenter's own border under the system's. How it looks on a real Windows 11 is unchecked.
 - Windows 10: the solid panel and the flyout menu are untested there.
 
 ## Owner questions

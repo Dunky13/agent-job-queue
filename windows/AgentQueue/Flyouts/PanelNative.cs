@@ -127,7 +127,7 @@ internal static class PanelNative
     /// A flyout on Windows 11 as the system draws one: the rounded corner and the system's own border (its default color, which is the soft one), and a frame extended
     /// into the client area by a pixel, which is what gives a borderless window its shadow. Windows 10 is left as it is.
     /// </summary>
-    public static string SystemFlyoutFrame(IntPtr window, bool extend = true)
+    public static string SystemFlyoutFrame(IntPtr window)
     {
         if (!IsWindows11) return "not Windows 11";
         var round = DWMWCP_ROUND;
@@ -137,7 +137,7 @@ internal static class PanelNative
         var systemBorder = unchecked((int)DWMWA_COLOR_DEFAULT);
         var border = DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, ref systemBorder, sizeof(int));
         var margins = new Margins { Left = 0, Right = 0, Top = 1, Bottom = 0 };
-        var extended = extend ? DwmExtendFrameIntoClientArea(window, ref margins) : -1;
+        var extended = DwmExtendFrameIntoClientArea(window, ref margins);
         // What Windows answered, for the launch check to report: a frame that did not take is then a number, not a guess.
         return $"corner {corner:X} (reads {readBack}), border {border:X}, frame {extended:X}";
     }
