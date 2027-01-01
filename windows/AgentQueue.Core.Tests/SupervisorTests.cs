@@ -677,6 +677,7 @@ public sealed class SupervisorTests
         private readonly TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public List<FakeSession> Launched { get; } = [];
         public Task Entered => entered.Task;
+        public bool FailWhenReleased { get; init; }
         public void Release() => release.TrySetResult();
 
         public ISuperviseSession Launch(string executable)
@@ -685,7 +686,7 @@ public sealed class SupervisorTests
             lock (Launched) Launched.Add(session);
             entered.TrySetResult();
             release.Task.Wait();
-            return session;
+            return FailWhenReleased ? throw new InvalidOperationException("The held start failed.") : session;
         }
     }
 
@@ -720,17 +721,78 @@ public sealed class SupervisorTests
     public async Task AProcessStartedAsAStopBeginsIsEndedAndNothingIsLeftRunning()
     {
         var launcher = new HeldLauncher();
-        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new BuildRunner("7\n"), delay: (_, token) => Task.Delay(Timeout.Infinite, token));
+        var gate = new SemaphoreSlim(1, 1);
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new BuildRunner("7\n"), delay: (_, token) => Task.Delay(Timeout.Infinite, token), launchGate: gate);
         var starting = supervisor.StartAsync();
         await launcher.Entered.WaitAsync(Bound);
-        var stopping = supervisor.StopAsync();
+        // The stop is begun on another thread under a bound, so a stop that waits for the start fails the test and does not hang it.
+        Task<StopOutcome>? stopping = null;
+        await Task.Run(() => { stopping = supervisor.StopAsync(); }).WaitAsync(Bound);
+        // The stop is not over while the process is still being started: Quit must not leave before that process is ended.
+        Assert.False(stopping!.IsCompleted, "the stop did not wait for the start in flight");
         launcher.Release();
         Assert.Equal(StopOutcome.NotRunning, await stopping.WaitAsync(Bound));
-        await starting.WaitAsync(Bound);
         var session = Assert.Single(launcher.Launched);
         Assert.True(session.Killed, "the process that started as the stop began was left running");
+        await starting.WaitAsync(Bound);
         Assert.Equal(0, supervisor.SuperviseProcessId);
         Assert.NotEqual(Startup.Ready, supervisor.Startup);
+        Assert.Equal(1, gate.CurrentCount);
+    }
+
+    [Fact]
+    public async Task AQuitThatCannotWaitForAStartThatNeverReturnsStillEndsAndTheLateProcessIsKilled()
+    {
+        var launcher = new HeldLauncher();
+        var gate = new SemaphoreSlim(1, 1);
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new BuildRunner("7\n"), delay: (_, token) => Task.Delay(Timeout.Infinite, token), launchGate: gate);
+        var starting = supervisor.StartAsync();
+        await launcher.Entered.WaitAsync(Bound);
+        // The start does not return while Quit runs: Quit ends at its grace and says nothing was running.
+        Assert.Equal(StopOutcome.NotRunning, await Task.Run(() => supervisor.StopAsync(TimeSpan.FromMilliseconds(50))).WaitAsync(Bound));
+        Assert.False(starting.IsCompleted);
+        // The start returns late: its process is killed and the gate is free again.
+        launcher.Release();
+        await starting.WaitAsync(Bound);
+        Assert.True(Assert.Single(launcher.Launched).Killed, "the process that returned after the stop was left running");
+        Assert.Equal(0, supervisor.SuperviseProcessId);
+        Assert.Equal(1, gate.CurrentCount);
+    }
+
+    [Fact]
+    public async Task AStartThatFailsAfterAStopBeganLeavesNothingAndFreesTheGate()
+    {
+        var launcher = new HeldLauncher { FailWhenReleased = true };
+        var gate = new SemaphoreSlim(1, 1);
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new BuildRunner("7\n"), delay: (_, token) => Task.Delay(Timeout.Infinite, token), launchGate: gate);
+        var starting = supervisor.StartAsync();
+        await launcher.Entered.WaitAsync(Bound);
+        Task<StopOutcome>? stopping = null;
+        await Task.Run(() => { stopping = supervisor.StopAsync(); }).WaitAsync(Bound);
+        launcher.Release();
+        Assert.Equal(StopOutcome.NotRunning, await stopping!.WaitAsync(Bound));
+        await starting.WaitAsync(Bound);
         Assert.Single(launcher.Launched);
+        Assert.Equal(0, supervisor.SuperviseProcessId);
+        Assert.NotEqual(Startup.Failed, supervisor.Startup); // a failure after Quit began is not shown
+        Assert.Equal(1, gate.CurrentCount);
+    }
+
+    [Fact]
+    public async Task AStartAfterAStopThatWaitedForAStartIsNotDropped()
+    {
+        var launcher = new HeldLauncher();
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new BuildRunner("7\n"), delay: (_, token) => Task.Delay(Timeout.Infinite, token), launchGate: new SemaphoreSlim(1, 1));
+        var starting = supervisor.StartAsync();
+        await launcher.Entered.WaitAsync(Bound);
+        Task<StopOutcome>? stopping = null;
+        await Task.Run(() => { stopping = supervisor.StopAsync(); }).WaitAsync(Bound);
+        launcher.Release();
+        await stopping!.WaitAsync(Bound);
+        // The stop is over only when the attempt is, so the start that follows it is a new attempt and not "already attempting".
+        await supervisor.StartAsync().WaitAsync(Bound);
+        Assert.Equal(2, launcher.Launched.Count);
+        Assert.Equal(100, supervisor.SuperviseProcessId);
+        await supervisor.StopAsync().WaitAsync(Bound);
     }
 }

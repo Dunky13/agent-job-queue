@@ -36,7 +36,10 @@ public interface ISuperviseLauncher
 
 public enum Startup { NotStarted, Starting, Ready, Failed }
 
-/// <summary>How a stop ended: with nothing to stop, after <c>supervise</c> finished its helpers, or by force at the grace.</summary>
+/// <summary>
+/// How a stop ended: with nothing running when it began (<see cref="NotRunning"/>, which is also what a stop says when it ended a process that was still being started,
+/// or gave up waiting for a start that did not return), after <c>supervise</c> finished its helpers, or by force at the grace.
+/// </summary>
 public enum StopOutcome { NotRunning, Graceful, Forced }
 
 /// <summary>A helper as <c>supervise</c> last reported it: its phase, its pid while running, and why when it failed.</summary>
@@ -202,6 +205,7 @@ public sealed class HelperSupervisor : IAsyncDisposable
     {
         CancellationTokenSource? cancel = null;
         var running = false;
+        TaskCompletionSource? launched = null; // completed by the last finally, when this attempt is no longer `attempting`
         lock (gate)
         {
             if (!wanted || stopping) return;
@@ -301,7 +305,7 @@ public sealed class HelperSupervisor : IAsyncDisposable
             // image) must not freeze the window. Never two at once: this attempt is still `attempting`, and holds the launch gate, until the process is in `session`.
             // Nothing is left running after a stop began: a stop that comes while the process starts finds no session, so it waits for `launched`, and this attempt ends the process
             // it started as it finds the stop.
-            var launched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            launched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             ISuperviseSession started;
             var orphan = false;
             try
@@ -347,11 +351,6 @@ public sealed class HelperSupervisor : IAsyncDisposable
             }
             finally
             {
-                lock (gate)
-                {
-                    if (ReferenceEquals(launching, launched.Task)) launching = null;
-                }
-                launched.SetResult();
                 if (holding) launchGate.Release();
             }
         }
@@ -371,9 +370,11 @@ public sealed class HelperSupervisor : IAsyncDisposable
             lock (gate)
             {
                 attempting = false;
+                if (launched is not null && ReferenceEquals(launching, launched.Task)) launching = null;
                 if (ReferenceEquals(attemptCancel, cancel)) attemptCancel = null;
                 again = personAsked && wanted && !stopping; // a press that came after this attempt had answered: nobody has read it, so it is asked again
             }
+            launched?.TrySetResult(); // a stop that waited for the start is over only now, so a start that follows it is not dropped as "already attempting"
             cancel.Dispose();
             if (again) _ = Task.Run(() => CheckAgainAsync(), CancellationToken.None);
         }

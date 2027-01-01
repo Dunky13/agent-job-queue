@@ -32,7 +32,7 @@ public readonly record struct DecimalSign(string Shown, char? Also = null)
 }
 
 /// <summary>
-/// The numbers of the corrections fields (the Mac's <c>parseNumber</c> and <c>number</c> in <c>LearningStore</c>), without a guess. A number is read from what was typed and
+/// The numbers of the corrections fields (the same rules as the Mac's <c>LearningNumbers</c> and Linux's <c>learning_change.rs</c>), without a guess. A number is read from what was typed and
 /// never from a locale's idea of it: only digits and one decimal sign, a point or a comma, are taken. A separator followed by exactly three digits after a whole part of one
 /// to three digits that is not zero can mean a thousand as well as a fraction ("1,024", "12.288"), so it is refused with a hint and never read either way ("0,125" and "1,5"
 /// are fractions). What is shown follows the person's decimal sign (a Dutch person is shown a comma), and is never a text this parser refuses: a fraction of exactly three
