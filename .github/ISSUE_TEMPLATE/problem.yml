@@ -13,11 +13,11 @@ body:
     id: app_version
     attributes:
       label: App version and build
-      description: Filled in by Help, Report a Problem.
+      description: Filled in by Report a Problem.
   - type: input
     id: macos
     attributes:
-      label: macOS version
+      label: Operating system version
   - type: input
     id: hardware
     attributes:
@@ -31,5 +31,5 @@ body:
     id: summary
     attributes:
       label: Crash summary
-      description: Redacted. The full redacted report is on your clipboard after a crash; paste it below if it helps.
+      description: Redacted. When "What happened" says the full report is on your clipboard, paste it there.
       render: text

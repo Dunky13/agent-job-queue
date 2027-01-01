@@ -5,6 +5,7 @@
   <gresource prefix="/io/went/AgentQueue/icons">
     <file>scalable/actions/computer-symbolic.svg</file>
     <file>scalable/actions/document-properties-symbolic.svg</file>
+    <file>scalable/actions/go-bottom-symbolic.svg</file>
     <file>scalable/actions/go-top-symbolic.svg</file>
     <file>scalable/actions/help-about-symbolic.svg</file>
     <file>scalable/actions/phone-symbolic.svg</file>

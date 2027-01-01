@@ -21,16 +21,24 @@ mod agents;
 mod assist;
 #[path = "gtk/background.rs"]
 mod background;
+#[path = "gtk/bulk.rs"]
+mod bulk;
 #[path = "gtk/commands.rs"]
 mod commands;
 #[path = "gtk/learning.rs"]
 mod learning;
+#[path = "gtk/parity.rs"]
+mod parity;
 #[path = "gtk/permissions.rs"]
 mod permissions;
 #[path = "gtk/phone.rs"]
 mod phone;
 #[path = "support/pidfd.rs"]
 mod pidfd;
+#[path = "gtk/question.rs"]
+mod question;
+#[path = "gtk/report.rs"]
+mod report;
 #[path = "gtk/scheduling.rs"]
 mod scheduling;
 #[path = "gtk/setup.rs"]
@@ -81,7 +89,41 @@ fn rgb(rgba: &gtk::gdk::RGBA) -> String {
     )
 }
 
+/// How long one step may take. The whole binary runs in seconds: this only ends a wait for something that never happens.
+const STEP_BOUND: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The steps, as told to the watchdog.
+static STEPS: std::sync::OnceLock<std::sync::mpsc::Sender<&'static str>> =
+    std::sync::OnceLock::new();
+
+/// Names the step that begins. Every wait here runs the main context until something holds, which never returns when it never
+/// does: a thread of its own then ends the process, naming the step.
+pub(crate) fn step(name: &'static str) {
+    let steps = STEPS.get_or_init(|| {
+        let (send, steps) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut current = "start";
+            loop {
+                match steps.recv_timeout(STEP_BOUND) {
+                    Ok(next) => current = next,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        eprintln!(
+                            "FAILED: the GTK step `{current}` did not finish within {STEP_BOUND:?}"
+                        );
+                        std::process::exit(101);
+                    }
+                }
+            }
+        });
+        send
+    });
+    eprintln!("gtk step: {name}");
+    steps.send(name).expect("the watchdog listens");
+}
+
 fn main() {
+    step("start");
     // Set before GTK starts any thread; libadwaita 1.6 and later read it, 1.5 ignores it.
     unsafe { std::env::set_var("ADW_DEBUG_ACCENT_COLOR", "pink") };
     // GTK's test accessibility backend keeps what is set on each accessible, which `gtk::test_accessible_has_*` reads: with the
@@ -97,6 +139,7 @@ fn main() {
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_enable_animations(false);
     }
+    step("style::install");
     style::install();
     // Every icon the app names resolves from the theme or its own resources, whichever icon theme the system has.
     let theme = gtk::IconTheme::for_display(&gtk::gdk::Display::default().expect("a display"));
@@ -167,18 +210,22 @@ fn main() {
     shell.window.present();
     // The buttons' words or icons follow the window's width; these checks are about the words, so they are fixed.
     shell.pin_compact(Some(false));
+    step("settle_first_layout");
     settle_first_layout(&shell);
     shell.render(parse_status(&fixture()).expect("fixture parses"));
 
     // 1. All nine pages in order, and the Settings heading.
     let mut rows = Vec::new();
     labels(shell.sidebar.upcast_ref(), &mut rows);
-    // The heading is the header of the General row, so it is a child of the list after the rows.
-    let expected: Vec<String> = Page::all()
+    // The heading is the header of the General row, so it is a child of the list after the rows. Queue carries the badge:
+    // running plus waiting jobs.
+    let queue = parse_status(&fixture()).expect("fixture parses").queue;
+    let mut expected: Vec<String> = Page::all()
         .map(|p| p.title())
         .chain([SETTINGS_HEADING])
         .map(String::from)
         .collect();
+    expected.insert(1, (queue.running + queue.waiting).to_string());
     assert_eq!(rows, expected, "sidebar rows, then the heading");
 
     // 2. The Queue page shows Go's words from the fixture.
@@ -251,6 +298,7 @@ fn main() {
 
     // 6. A refresh updates rows in place: the focused button is the same widget and keeps focus.
     shell.window.set_content(Some(&original));
+    step("system page layout");
     pump();
     let mapped = shell.window.is_mapped();
     assert!(mapped, "the window is shown");
@@ -260,6 +308,7 @@ fn main() {
         .expect("a Cancel button");
     focus_target.grab_focus();
     shell.render(parse_status(&fixture()).unwrap());
+    step("capture fixture layout");
     pump();
     assert!(focus_target.has_focus(), "focus survives a refresh");
     let after = row_buttons(shell.window.upcast_ref())
@@ -347,59 +396,90 @@ fn main() {
     );
 
     // 10. Rows follow Go's reading through every kind of change, with the right group, buttons and confirmations.
+    step("queue_changes");
     queue_changes(&shell);
 
     // 11. The Queue row group: detail lines and tags, empty states, the fold, the detail, the context menu and the
     // desktop requests, the same flow as on the Mac.
+    step("queue_rows");
     queue_rows(&shell);
+    step("queue_review");
     queue_review(&shell);
+    step("the_overflow_guard_fires");
     the_overflow_guard_fires(&shell);
 
+    // Moving several waiting jobs at once: the checkboxes, the bar, and what keeps focus and selection.
+    step("bulk::several_waiting_jobs");
+    bulk::several_waiting_jobs(&app);
+
+    // An open confirmation follows what Go says of its job.
+    step("question::the_question_follows_the_job");
+    question::the_question_follows_the_job(&app);
+
+    step("report::the_crash_prompt");
+    report::the_crash_prompt(&app);
+    step("parity::the_window_says_what_the_macs_does");
+    parity::the_window_says_what_the_macs_does(&app);
+
     // 12. The desktop routes the Queue page uses: the clipboard, and opening or showing a file.
+    step("desktop_routes");
     desktop_routes(&shell);
 
     // 13. The System row group: the System page with Go's words, and the Queue page's controls above the lists, its
     // notices and its footer line.
+    step("system::system_page");
     system::system_page(&shell, &app);
+    step("system::queue_controls");
     system::queue_controls(&shell, &app);
 
     // 15. The Scheduling row group: Settings > Scheduling and the Queue page's pickers with the advice hint; 16. Settings >
     // General, the login item.
+    step("scheduling::scheduling_page");
     scheduling::scheduling_page(&app);
+    step("scheduling::general_page");
     scheduling::general_page(&app);
 
     // 17. The keyboard shortcuts and app commands row: the accelerators, the commands, the primary menu and the shortcuts window.
+    step("commands::commands_and_shortcuts");
     commands::commands_and_shortcuts(&shell, &app);
 
     // 18. The Agents row group: Settings > Agents, Go's agents and their instruction files.
+    step("agents::agents_page");
     agents::agents_page(&app);
 
     // 19. The About and updates row: Settings > About and updates, the version, the notice that a newer build exists and the
     // one notification per new build.
+    step("updates::updates_page");
     updates::updates_page(&app);
 
     // 20. The notifications row: a failed job and the attention state reach the person as a notification in background mode, once
     // each, and are taken back when a window or a tray host shows them; in window or tray mode nothing is sent.
+    step("background::background_notifications");
     background::background_notifications(&app);
 
     // 21. The Phone access row: Settings > Phone access, the Mac's flow of setting a password, turning access on, finding the address and
     // the certificate, and turning it off, with Go's own answers and the host firewall's advice.
+    step("phone::phone_access");
     phone::phone_access(&app);
 
     // 22. The Permissions row: Settings > Permissions, what this session offers (notifications, the tray host) and what closing the
     // window then means.
+    step("permissions::permissions_page");
     permissions::permissions_page(&app);
 
     // 23. The Assist row: System > Ask agent, the report and the exact command before anything runs, the harness only after Send, and
     // each suggestion applied by its own click through the operation the app already has.
+    step("assist::assist");
     assist::assist(&app);
 
     // 24. The Learning row: the page's groups, search and filters, a group's estimate, runs, parameters and workloads in the
     // inspector, the narrow layout, and the links to and from a job's detail.
+    step("learning::learning");
     learning::learning(&app);
 
     // 25. The first-launch setup and setup window rows: the page of what is wrong with the installation, in the Mac's order and
     // words with Go's requirements, and what it does as the answers change.
+    step("setup::setup_page");
     setup::setup_page(&app);
 
     // Steps that count before and after assert their own span; this one is the whole run, so a warning in a step that does not

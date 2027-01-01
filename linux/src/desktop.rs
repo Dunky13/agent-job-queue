@@ -29,17 +29,23 @@ pub fn perform(parent: &gtk::Window, request: Request, failed: impl Fn(String) +
     match request {
         Request::Open(path) => launch(parent, &path, false, failed),
         Request::Reveal(path) => launch(parent, &path, true, failed),
-        Request::OpenUri(uri) => gtk::UriLauncher::new(&uri).launch(
-            Some(parent),
-            gio::Cancellable::NONE,
+        Request::OpenUri(uri) => open_uri(parent, &uri, {
+            let named = uri.clone();
             move |result| {
-                if let Err(error) = result {
-                    failed(format!("Cannot open {uri}: {}", error.message()));
+                if let Err(why) = result {
+                    failed(format!("Cannot open {named}: {why}"));
                 }
-            },
-        ),
+            }
+        }),
         Request::Copy(text) => parent.clipboard().set_text(&text),
     }
+}
+
+/// Opens `uri` in the default browser and tells `done` how it went, with the reason alone when it did not.
+pub fn open_uri(parent: &gtk::Window, uri: &str, done: impl FnOnce(Result<(), String>) + 'static) {
+    gtk::UriLauncher::new(uri).launch(Some(parent), gio::Cancellable::NONE, move |result| {
+        done(result.map_err(|error| error.message().to_string()));
+    });
 }
 
 fn launch(parent: &gtk::Window, path: &Path, reveal: bool, failed: impl Fn(String) + 'static) {

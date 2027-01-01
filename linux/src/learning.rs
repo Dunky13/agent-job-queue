@@ -155,9 +155,9 @@ pub mod copy {
     // The changes: confirmations, the selection and what a failed change says. The Mac's words, but for the ones marked Linux.
     pub const MERGE_TITLE: &str = "Merge {}?";
     pub const MERGE_EFFECT: &str = "Everything else selected moves into ‘{}’ with its history, keeping that name and the highest minimums. Future runs share one estimate. Active jobs continue.";
-    /// Linux: the Mac's sentence names Command-click, which has no meaning here.
+    /// Linux: Ctrl+click is the Mac's Command-click.
     pub const MERGE_NEEDS_TARGET: &str =
-        "Add the group to keep to the selection first: use its add button.";
+        "Add the group to keep to the selection first: use its add button or Ctrl+click it.";
     pub const SPLIT_BODY: &str = "Move ‘{}’ to its own group with all of its variants and runs. It stays out of automatic grouping, and active jobs continue.";
     pub const RESET_BODY: &str = "Remove this group's measured runs and return it to cautious first-run estimates. Its name, grouping and minimums stay, and active jobs continue.";
     pub const TO_MERGE: &str = "To merge: ";
@@ -181,9 +181,9 @@ pub mod copy {
     pub const CONFIRM_FAILED: &str = "Could not confirm the correction. {} Reload to check whether it was applied before retrying. Your edits are preserved.";
     pub const REFRESH_FAILED: &str = "The correction was saved, but the list could not refresh. {}";
     /// Linux: what a recording says to a change, and the line under the list that says how a merge starts (the Mac's names
-    /// Command-click and dragging).
+    /// Command-click and dragging; dragging is not ported).
     pub const RECORDED: &str = "A recorded status cannot change what is learned.";
-    pub const MERGE_HINT: &str = "Add groups to the selection to merge them.";
+    pub const MERGE_HINT: &str = "Ctrl+click or add groups to the selection to merge them.";
 
     /// What the Mac says when Go answers for another group than the one asked for.
     pub const OTHER_WORKLOAD: &str =

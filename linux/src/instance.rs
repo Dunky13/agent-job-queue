@@ -27,6 +27,8 @@ pub enum Request {
     Setup,
     /// A failure's notification: the Queue page with that job's detail open, or the Queue page when the job is gone.
     Job(i64),
+    /// The tray's "N failed recently": the Queue page at its Finished list.
+    Finished,
     /// Settings… (Ctrl+Comma, the tray): the Settings page the window is on, else General, as the Mac's `show(.settings)` does.
     Settings,
 }
@@ -65,6 +67,8 @@ pub struct Options {
     pub appearance: Option<String>,
     pub screenshot: Option<String>,
     pub select: Option<i64>,
+    /// Waiting jobs picked to move together (a capture).
+    pub pick: Vec<i64>,
     pub size: Option<(i32, i32)>,
     pub icon_theme: Option<String>,
     pub hide_page: bool,
@@ -80,9 +84,13 @@ pub struct Options {
     pub log_requests: bool,
     /// Opens the keyboard shortcuts window (for its capture).
     pub shortcuts: bool,
+    /// Panics with this message once the app is up, as a crash would (a test).
+    pub panic: Option<String>,
+    /// The folder of a recorded crash the window offers (a capture).
+    pub crash: Option<String>,
 }
 
-pub const USAGE: &str = "Options: --background (no window at start), --setup (the setup window, with a fresh answer), --open-window (show the window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --agents FILE (the recorded answer of `agents status` the Agents page shows), --updates FILE (the recorded answer of `update-check`), --phone FILE (the recorded answer of `agent-remote status` the Phone access page shows), --setup-answer FILE (the recorded answer of `setup next` the setup window shows), --assist-prepared FILE and --assist-answer FILE (the recorded answers of `assist prepare` and `assist parse` Ask agent shows over the System page), --permissions NAME (the recorded session the Permissions page shows: gnome-no-tray, gnome-tray, gnome-no-notifications, kde or other-no-tray), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)";
+pub const USAGE: &str = "Options: --background (no window at start), --setup (the setup window, with a fresh answer), --open-window (show the window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --agents FILE (the recorded answer of `agents status` the Agents page shows), --updates FILE (the recorded answer of `update-check`), --phone FILE (the recorded answer of `agent-remote status` the Phone access page shows), --setup-answer FILE (the recorded answer of `setup next` the setup window shows), --assist-prepared FILE and --assist-answer FILE (the recorded answers of `assist prepare` and `assist parse` Ask agent shows over the System page), --permissions NAME (the recorded session the Permissions page shows: gnome-no-tray, gnome-tray, gnome-no-notifications, kde or other-no-tray), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --pick JOB_ID,JOB_ID, --size WIDTHxHEIGHT, --crash FOLDER (a recorded crash the window offers), --icon-theme NAME (a theme without the icons shows the bundled ones)";
 
 impl Options {
     /// Reads a launch's arguments (without the program name). An option this app does not know, or one with no value, is an
@@ -148,7 +156,12 @@ impl Options {
                 ("--debug-hide-page", Some(_)) => options.hide_page = true,
                 ("--debug-placeholder", Some(_)) => options.placeholder = true,
                 ("--debug-probe", Some(_)) => options.probe = true,
+                ("--debug-panic", Some(value)) => options.panic = Some(value),
+                ("--crash", Some(value)) => options.crash = Some(value),
                 ("--select", Some(value)) => options.select = value.parse::<i64>().ok(),
+                ("--pick", Some(value)) => {
+                    options.pick = value.split(',').filter_map(|id| id.parse().ok()).collect();
+                }
                 ("--size", Some(value)) => {
                     options.size = value
                         .split_once('x')
@@ -203,6 +216,7 @@ impl Options {
             || self.appearance.is_some()
             || self.screenshot.is_some()
             || self.select.is_some()
+            || !self.pick.is_empty()
             || self.size.is_some()
             || self.icon_theme.is_some()
             || self.hide_page
@@ -210,6 +224,8 @@ impl Options {
             || self.probe
             || self.log_requests
             || self.shortcuts
+            || self.panic.is_some()
+            || self.crash.is_some()
     }
 
     /// The status to read: a recording with `--fixture`, else the `agent-heavy` beside the app. Only the running app needs it,
@@ -261,11 +277,21 @@ pub fn serve(
     if !shows_window {
         return "background".into();
     }
+    if matches!(request, Request::Job(_) | Request::Finished) {
+        shell.decline_question();
+    }
+    if !matches!(request, Request::Present | Request::Setup) {
+        shell.show_content();
+    }
     let mut said = match request {
         Request::Present => "present".to_string(),
         Request::Page(page) => {
             shell.show(page);
             format!("page {}", page.title())
+        }
+        Request::Finished => {
+            shell.show(Page::Queue);
+            "finished".to_string()
         }
         Request::Job(id) => {
             shell.show(Page::Queue);
@@ -300,6 +326,10 @@ pub fn serve(
         shell.window.present();
         // A person opening the app sees a refusal that is still standing, in front of the window they opened.
         shell.setup_window().opened_app();
+    }
+    // After `present`: a window that was never shown has no frame to lay the list out in.
+    if request == Request::Finished {
+        shell.reveal_finished();
     }
     said
 }
@@ -376,6 +406,7 @@ mod tests {
             &["--typed-headroom", "memory=5"],
             &["--appearance", "dark"],
             &["--select", "1"],
+            &["--pick", "1,2"],
             &["--size", "1x1"],
             &["--icon-theme", "x"],
             &["--debug-hide-page", "y"],

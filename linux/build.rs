@@ -12,12 +12,24 @@ fn main() {
         .expect("glib-compile-resources is not installed (Debian and Ubuntu: libglib2.0-dev-bin; Fedora: glib2-devel; Arch: glib2-devel, or glib2 on older images)");
     assert!(status.success(), "glib-compile-resources failed");
     println!("cargo:rerun-if-env-changed=AGENT_QUEUE_BUILD");
+    println!("cargo:rerun-if-env-changed=AGENT_QUEUE_VERSION");
     if let Ok(value) = std::env::var("AGENT_QUEUE_BUILD") {
         let valid =
             value.bytes().all(|b| b.is_ascii_digit()) && value.parse::<u32>().is_ok_and(|n| n > 0);
         assert!(
             valid,
             "AGENT_QUEUE_BUILD must be a positive decimal integer, not {value:?}"
+        );
+    }
+    // A crash entry with another version is dropped unread (`src/report.rs`).
+    if let Ok(value) = std::env::var("AGENT_QUEUE_VERSION") {
+        let valid = value.len() <= 32
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b));
+        assert!(
+            valid,
+            "AGENT_QUEUE_VERSION must be at most 32 of [0-9A-Za-z.+-], not {value:?}"
         );
     }
 }

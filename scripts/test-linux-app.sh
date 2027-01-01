@@ -59,16 +59,16 @@ docker run --rm --init --tmpfs /tmp:size=768m,mode=1777,exec \
       # Downloaded packages go to the bind-mounted target directory, not the small layer of the container.
       apt-get update -qq
       DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Cache::archives=/target/apt install -y -qq --no-install-recommends \
-        build-essential pkg-config libgtk-4-dev libadwaita-1-dev adwaita-icon-theme librsvg2-common xvfb x11-utils x11-xserver-utils dbus rustup ca-certificates util-linux procps
+        build-essential pkg-config libgtk-4-dev libadwaita-1-dev adwaita-icon-theme librsvg2-common xvfb x11-utils x11-xserver-utils xdotool dbus rustup ca-certificates util-linux procps
       # Debian 13 packages rustc 1.85.1, below the crate rust-version, so the pinned toolchain comes from rustup. The package is
       # rustup 1.27, which has no argument-less `rustup toolchain install` (1.28), so the channel is read here; cargo then picks
       # it up from rust-toolchain.toml in linux/. The toolchain lives in the cached /cargo.
       export RUSTUP_HOME=/cargo/rustup CARGO_HOME=/cargo
       rustup toolchain install "$(sed -En "s/^channel = .(.*)./\1/p" linux/rust-toolchain.toml)" --profile minimal --component clippy --component rustfmt --no-self-update
     elif command -v dnf >/dev/null; then
-      dnf install -y -q --setopt=cachedir=/target/dnf gcc pkgconf-pkg-config gtk4-devel libadwaita-devel adwaita-icon-theme librsvg2 xorg-x11-server-Xvfb xdpyinfo xrandr dbus-daemon cargo rust rustfmt clippy ca-certificates util-linux shadow-utils procps-ng
+      dnf install -y -q --setopt=cachedir=/target/dnf gcc pkgconf-pkg-config gtk4-devel libadwaita-devel adwaita-icon-theme librsvg2 xorg-x11-server-Xvfb xdpyinfo xrandr xdotool dbus-daemon cargo rust rustfmt clippy ca-certificates util-linux shadow-utils procps-ng
     else
-      pacman -Syu --noconfirm --needed --cachedir /target/pacman base-devel glib2-devel gtk4 libadwaita adwaita-icon-theme librsvg xorg-server-xvfb xorg-xdpyinfo xorg-xrandr dbus rust util-linux shadow procps-ng
+      pacman -Syu --noconfirm --needed --cachedir /target/pacman base-devel glib2-devel gtk4 libadwaita adwaita-icon-theme librsvg xorg-server-xvfb xorg-xdpyinfo xorg-xrandr xdotool dbus rust util-linux shadow procps-ng
     fi
     # What the distribution installed this run, so a package update that changes behaviour is visible in the log.
     echo "::group::Installed packages in $(. /etc/os-release; echo "$PRETTY_NAME")"

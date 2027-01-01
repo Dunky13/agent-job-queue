@@ -25,6 +25,7 @@ pub mod overlay;
 pub mod pages;
 pub mod permissions;
 pub mod phone;
+pub mod report;
 pub mod rows;
 pub mod scheduling;
 pub mod setup;
@@ -35,6 +36,7 @@ pub mod system;
 pub mod tray;
 pub mod ui;
 pub mod updates;
+pub mod window_state;
 pub mod words;
 
 /// The application id, the desktop file name and the D-Bus name (ADR 0016).

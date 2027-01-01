@@ -11,7 +11,8 @@ depends=('gtk4>=4.14' 'libadwaita>=1.5' 'glibc' 'gcc-libs' 'glib2>=2.80' 'cairo'
 optdepends=('at-spi2-core: the accessibility bus, for screen readers')
 provides=("agent-queue=$pkgver")
 conflicts=('agent-queue')
-options=('!debug')
+# The symbol names are the function names of a crash report.
+options=('!debug' '!strip')
 source=("agent-queue-$pkgver-$pkgrel-linux-x86_64.tar.gz::@SOURCE_URL@")
 sha256sums=('@SHA256@')
 

@@ -693,7 +693,50 @@ impl LearningPage {
         on.add_controller(keys);
     }
 
+    /// A press on a row with these keys held: with Ctrl it picks the row for a merge, or drops it, as the Mac's
+    /// Command-click does. Answers whether the press was taken, so a plain click still opens the group.
+    fn pick_click(self: &Rc<Self>, item: Option<Item>, state: gtk::gdk::ModifierType) -> bool {
+        match item {
+            Some(item) if state.contains(gtk::gdk::ModifierType::CONTROL_MASK) => {
+                self.toggle(&item);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Hands a primary press on `on` to `pick_click`, before the row or the list hears it. A press on one of the row's own
+    /// buttons stays the button's.
+    fn pick_triggers(
+        self: &Rc<Self>,
+        on: &impl IsA<gtk::Widget>,
+        item: impl Fn(&Rc<LearningPage>) -> Option<Item> + 'static,
+    ) {
+        let weak = Rc::downgrade(self);
+        let click = gtk::GestureClick::builder()
+            .button(gtk::gdk::BUTTON_PRIMARY)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        click.connect_pressed(move |gesture, _, x, y| {
+            let on_button = gesture
+                .widget()
+                .and_then(|row| row.pick(x, y, gtk::PickFlags::DEFAULT))
+                .is_some_and(|hit| {
+                    hit.is::<gtk::Button>() || hit.ancestor(gtk::Button::static_type()).is_some()
+                });
+            if let Some(page) = weak.upgrade()
+                && !on_button
+                && page.pick_click(item(&page), gesture.current_event_state())
+            {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+            }
+        });
+        on.add_controller(click);
+    }
+
     pub(super) fn row_menu(self: &Rc<Self>, row: &gtk::ListBoxRow) {
+        let id = row.widget_name().to_string();
+        self.pick_triggers(row, move |page| page.menu_group(&id));
         let weak = row.downgrade();
         self.menu_triggers(row, move |page, at| {
             if let Some(row) = weak.upgrade() {
@@ -703,6 +746,8 @@ impl LearningPage {
     }
 
     pub(super) fn member_row_menu(self: &Rc<Self>, row: &gtk::Box, family: &str) {
+        let picked = family.to_string();
+        self.pick_triggers(row, move |page| page.menu_member(&picked));
         let (weak, family) = (row.downgrade(), family.to_string());
         self.menu_triggers(row, move |page, at| {
             if let Some(row) = weak.upgrade() {
@@ -858,16 +903,7 @@ impl LearningPage {
             }
         });
         add("toggle-member", |page, family| {
-            let item = {
-                let state = page.state.borrow();
-                state.detail.as_ref().and_then(|d| {
-                    d.members
-                        .iter()
-                        .find(|m| m.family == family)
-                        .map(|m| Self::member_item(d, m))
-                })
-            };
-            if let Some(item) = item {
+            if let Some(item) = page.menu_member(family) {
                 page.toggle(&item);
             }
         });
@@ -891,6 +927,16 @@ impl LearningPage {
                 .iter()
                 .find(|p| p.id == id)
                 .map(|p| Item::group(id, &p.label, c.revision))
+        })
+    }
+
+    /// A workload of the group on screen, for the menu and for Ctrl+click.
+    fn menu_member(&self, family: &str) -> Option<Item> {
+        self.state.borrow().detail.as_ref().and_then(|d| {
+            d.members
+                .iter()
+                .find(|m| m.family == family)
+                .map(|m| Self::member_item(d, m))
         })
     }
 
