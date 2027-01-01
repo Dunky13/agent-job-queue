@@ -125,9 +125,6 @@ pub(crate) fn label(classes: &[&str]) -> gtk::Label {
         .css_classes(classes.to_vec())
         .xalign(0.0)
         .wrap(true)
-        // A word longer than the line (a command, a path, a token in a suggestion) is broken where it must be, not left to make
-        // the page as wide as it is: a wrapping label's least width is its longest word's unless it may break inside one.
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .build()
 }
 

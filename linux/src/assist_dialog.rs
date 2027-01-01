@@ -638,6 +638,10 @@ impl Assist {
         let main = label(&["heading"]);
         main.set_hexpand(true);
         main.set_selectable(true);
+        // A word longer than the line (a command, a path, a token in a suggestion) is broken where it must be, not left to make the
+        // dialog as wide as it is: a wrapping label's least width is its longest word's unless it may break inside one. Not for
+        // labels that sit beside others (the kind word beside this one): they would be squeezed to a letter a line.
+        main.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         match &effect {
             Some(Ok(text)) => main.set_label(text),
             Some(Err(why)) => {

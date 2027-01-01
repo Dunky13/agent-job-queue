@@ -99,8 +99,9 @@ case ${1:-} in
       kde)
         # KWin carries file capabilities (cap_sys_nice) that a container's bounding set does not have, so it will not even exec; it
         # runs without them (no real-time priority, which a virtual output does not need).
+        # The QPainter compositor (KWIN_COMPOSE=Q): on the virtual output the GL one died the moment Spectacle asked for a screenshot.
         setcap -r "$(command -v kwin_wayland)" 2>/dev/null || true
-        in_session bash -c 'nohup kwin_wayland --virtual --width 1280 --height 800 --socket wayland-0 --no-lockscreen --no-global-shortcuts >/tmp/kwin.log 2>&1 &'
+        in_session bash -c 'nohup env KWIN_COMPOSE=Q kwin_wayland --virtual --width 1280 --height 800 --socket wayland-0 --no-lockscreen --no-global-shortcuts >/tmp/kwin.log 2>&1 &'
         wait_for 'the Wayland socket' 60 test -S "$run/wayland-0"
         in_session bash -c 'nohup kded6 >/tmp/kded.log 2>&1 &'
         in_session bash -c 'nohup plasmashell >/tmp/plasmashell.log 2>&1 &'

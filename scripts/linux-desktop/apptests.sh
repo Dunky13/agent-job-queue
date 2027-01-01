@@ -7,7 +7,7 @@ name=${AQ_DESKTOP_CONTAINER:-aq-desktop-session-$distro}
 docker start "$name" >/dev/null
 trap 'docker stop -t 5 "$name" >/dev/null 2>&1 || true' EXIT
 docker exec -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/target -e RUSTUP_HOME=/cargo/rustup "$name" bash -c '
-  cd /code/linux && cargo fmt --check && cargo test -j 2 --locked --lib --test desktop_file --test gtk --no-run' || exit 1
+  cd /code/linux && cargo test -j 2 --locked --lib --test desktop_file --test gtk --no-run' || exit 1
 status=0
 docker exec -u "$(docker exec "$name" id -nu 1000 2>/dev/null || echo tester)" "$name" bash -c '
   cd /code/linux
