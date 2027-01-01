@@ -24,7 +24,7 @@ internal sealed partial class UpdatesPage
         ((IToggleProvider)FrameworkElementAutomationPeer.CreatePeerForElement(toggle).GetPattern(PatternInterface.Toggle)).Toggle();
 
     /// <summary>Waits for something the session does on its own (a download that is held, a state that follows a press), and names the step if it never happens.</summary>
-    private static async Task Until(Func<bool> condition, string step)
+    private async Task Until(Func<bool> condition, string step)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
@@ -39,6 +39,9 @@ internal sealed partial class UpdatesPage
         {
             throw new TimeoutException($"the proof gave up waiting for: {step}");
         }
+        // The session changed on whatever thread did it, and the page follows on its own thread a moment later; the proof looks at what the page shows once it has caught up.
+        Render();
+        UpdateLayout();
     }
 
     /// <summary>

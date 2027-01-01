@@ -108,7 +108,17 @@ try {
   Write-Host 'Install Update was pressed.'
 
   # --- 3 and 4. The app quits, the installer replaces the files, the new build runs and releases the drain. ---------------------
-  Wait-Until { $app.HasExited } 240 'the old app to quit for the update'
+  try {
+    Wait-Until { $app.HasExited } 240 'the old app to quit for the update'
+  } catch {
+    # What the page says, and what the helpers and the feed server saw, so the failure names its step.
+    Write-Host '--- the About and updates page:'
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uia -ProcessId $app.Id -Name '__nothing__' -Seconds 1 2>&1 | Out-Host
+    Write-Host '--- gate and queue:'
+    & $heavy status --json 2>&1 | Out-Host
+    Get-Content -ErrorAction SilentlyContinue (Join-Path $logs 'feed-server.log'), (Join-Path $logs 'feed-server.err') | Out-Host
+    if (Test-Path $updatesFile) { Get-Content $updatesFile | Out-Host }
+    throw
   Wait-Until { (Build-Of $installDir) -eq '12' } 240 'the installer to put build 12 in place'
   Wait-Until { @(Installed-Processes | Where-Object { $_.Name -eq 'AgentQueue.exe' -and $_.ProcessId -ne $oldApp }).Count -ge 1 } 240 'the new app to run'
   Wait-Until { (Test-Path $updatesFile) -and ((Get-Content -Raw $updatesFile | ConvertFrom-Json).pendingBuild -eq 0) } 240 'the new app to finish the update (it reads the marker once its helpers are up)'
