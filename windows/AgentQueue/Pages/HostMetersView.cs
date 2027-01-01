@@ -16,7 +16,8 @@ internal sealed class HostMetersView : AccessibleGroup
 {
     private const double BarWidth = 96;
     private readonly CapacityMeterView memoryBar = new(6) { Width = BarWidth }, cpuBar = new(6) { Width = BarWidth };
-    private readonly TextBlock memoryFree = Ui.Secondary(""), memoryPressure = Ui.Secondary(""), cpuLoad = Ui.Secondary(""), topApp = Ui.Secondary("");
+    // The separator before the pressure word belongs to the text before it ("1.2 GiB free ·"), so when the line wraps it ends the line, and never starts the next.
+    private readonly TextBlock memoryFree = Ui.Secondary(""), memorySeparator = Ui.Secondary(""), memoryPressure = Ui.Secondary(""), cpuLoad = Ui.Secondary(""), topApp = Ui.Secondary("");
     private readonly TextBlock memoryLabel = Ui.Secondary(SystemWords.Memory), cpuLabel = Ui.Secondary(SystemWords.Cpu);
     private Tone? pressureTone;
     private bool pressureToneShown;
@@ -26,11 +27,14 @@ internal sealed class HostMetersView : AccessibleGroup
         Spacing = Ui.Space(1);
         // The two meters share a line where they fit and wrap under each other where they do not, so nothing is cut off.
         var line = new FlowPanel { Spacing = Ui.Space(3) };
-        line.Children.Add(Group(memoryLabel, memoryBar, memoryFree, memoryPressure));
+        var free = new StackPanel { Orientation = Orientation.Horizontal };
+        free.Children.Add(memoryFree);
+        free.Children.Add(memorySeparator);
+        line.Children.Add(Group(memoryLabel, memoryBar, free, memoryPressure));
         line.Children.Add(Group(cpuLabel, cpuBar, cpuLoad));
         Children.Add(line);
         Children.Add(topApp);
-        foreach (var text in new[] { memoryLabel, cpuLabel, memoryFree, memoryPressure, cpuLoad, topApp }) AutomationProperties.SetAccessibilityView(text, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        foreach (var text in new[] { memoryLabel, cpuLabel, memoryFree, memorySeparator, memoryPressure, cpuLoad, topApp }) AutomationProperties.SetAccessibilityView(text, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         AutomationProperties.SetAccessibilityView(memoryBar, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         AutomationProperties.SetAccessibilityView(cpuBar, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         Visibility = Visibility.Collapsed;
@@ -44,7 +48,7 @@ internal sealed class HostMetersView : AccessibleGroup
     }
 
     /// <summary>The meters' text, for the launch check: what each shows.</summary>
-    public (string Memory, string Pressure, string Cpu, string TopApp, string Name) Shown => (memoryFree.Text, memoryPressure.Text, cpuLoad.Text, topApp.Text, AutomationProperties.GetName(this));
+    public (string Memory, string Pressure, string Cpu, string TopApp, string Name) Shown => (memoryFree.Text, memorySeparator.Text.Length > 0 ? memorySeparator.Text + " " + memoryPressure.Text : "", cpuLoad.Text, topApp.Text, AutomationProperties.GetName(this));
 
     /// <summary>The fill of the memory and CPU bars, as shares of the bar.</summary>
     public (double Memory, double Cpu) Fills => (memoryBar.Used, cpuBar.Used);
@@ -66,7 +70,11 @@ internal sealed class HostMetersView : AccessibleGroup
         memoryFree.Text = Words.Fill(SystemWords.HostFree, Words.Gibibytes(host.AvailableMemoryBytes, culture));
         // Normal pressure needs no word; anything else, or none from Go, is named in the tone's color.
         var word = pressure is { Tone: Tone.Positive } ? null : pressure?.Word ?? SystemWords.HostUnknown;
-        memoryPressure.Text = word is null ? "" : Words.Fill(SystemWords.HostPressure, word.ToLowerInvariant());
+        // The shared word is " · {}": what comes before the pressure word goes with the free memory, the word stays apart.
+        var pressureWords = word is null ? "" : Words.Fill(SystemWords.HostPressure, word.ToLowerInvariant());
+        var cut = SystemWords.HostPressure.IndexOf("{}", StringComparison.Ordinal);
+        memorySeparator.Text = word is null ? "" : pressureWords[..cut].TrimEnd();
+        memoryPressure.Text = word is null ? "" : pressureWords[cut..];
         memoryPressure.Visibility = word is null ? Visibility.Collapsed : Visibility.Visible;
         if (!pressureToneShown || pressureTone != tone)
         {

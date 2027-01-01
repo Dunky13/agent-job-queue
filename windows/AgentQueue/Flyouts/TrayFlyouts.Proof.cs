@@ -80,7 +80,7 @@ internal sealed partial class TrayFlyouts
         var model = PanelModel.From(monitor.Latest, monitor.Error);
         check("it lists the running jobs Go lists, each named as the Queue page names them", view.Rows.Select(r => r.Job!.Id).SequenceEqual(model.Running.Select(j => j.Id)) && view.Rows.All(r => AutomationProperties.GetName(r) == JobLine.AccessibleName(r.Job!, Clock.Now(), culture)));
         check("each row is a list item with its place in the set", view.Rows.Select((r, i) => AutomationProperties.GetPositionInSet(r) == i + 1 && AutomationProperties.GetSizeOfSet(r) == view.Rows.Count).All(ok => ok));
-        check("the status pill says Go's word and count line", view.PillName == string.Join(", ", new[] { model.ShowsStatusWord ? model.StatusWord : null, model.ActiveText }.Where(t => !string.IsNullOrEmpty(t))) && view.ActiveText == model.ActiveText);
+        check("the status pill says Go's word (none for a running queue) and Go's count line", view.StatusWordText == (model.ShowsStatusWord ? model.StatusWord : "") && view.ActiveText == (model.ActiveText ?? ""));
         check("the counts are the Mac's words", view.CountTexts.SequenceEqual([.. new[] { model.Waiting > 0 ? PanelWords.JobsWaiting(model.Waiting) : null, model.RecentFailures > 0 ? PanelWords.FailedRecently(model.RecentFailures) : null }.OfType<string>()]));
         check("the gear is named Settings and Open Agent Queue is named for what it does", AutomationProperties.GetName(view.SettingsButton) == PanelWords.Settings && AutomationProperties.GetName(view.OpenButton) == CommandWords.OpenWindow);
         var announced = Announce.Log.Skip(said).ToList();
@@ -120,7 +120,16 @@ internal sealed partial class TrayFlyouts
                 jobs.Add(copy);
             }
         });
+        var anchored = Panel.Placed;
         await SendAsync(many);
+        var moved = Panel.Placed;
+        check("the panel keeps its place while its content changes: the side at the icon stays where it was", anchored.Edge == moved.Edge && moved.Height >= anchored.Height && anchored.Edge switch
+        {
+            PanelEdge.Bottom => anchored.Y + anchored.Height == moved.Y + moved.Height && anchored.X == moved.X,
+            PanelEdge.Top => anchored.Y == moved.Y && anchored.X == moved.X,
+            PanelEdge.Left => anchored.X == moved.X && anchored.Y == moved.Y,
+            _ => anchored.X + anchored.Width == moved.X + moved.Width && anchored.Y == moved.Y,
+        });
         var runningCount = monitor.Latest!.Jobs.Count(j => j.List == JobList.Running);
         check("five running jobs are listed and the rest are counted", view.Rows.Count == PanelWords.RunningLimit && view.MoreText == PanelWords.MoreRunning(runningCount - PanelWords.RunningLimit));
         await SendAsync(original);
@@ -202,6 +211,7 @@ internal sealed partial class TrayFlyouts
         _ = NativeMethods.SetForegroundWindow(WindowNative.GetWindowHandle(main));
         await ProofKit.Bounded(closed, "the menu to close when another window took the activation");
         check("another window taking the activation closes it", !Menu.IsOpen && Menu.LastLostActivation);
+        await ActionsAsync(main, check, seen, Edit, original);
         check("nothing is left on screen", !Panel.IsOpen && !Menu.IsOpen);
     }
 

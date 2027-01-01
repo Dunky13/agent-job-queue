@@ -14,6 +14,9 @@ internal sealed partial class PanelView
 
     internal int Ticks { get; private set; }
 
+    /// <summary>Raised when the panel's confirmation has ended, answered or closed with the panel.</summary>
+    internal event Action? DialogEnded;
+
     /// <summary>Raised when the foot shows a sentence (a change's answer or a refusal).</summary>
     internal event Action? Noticed;
 
@@ -22,8 +25,6 @@ internal sealed partial class PanelView
     internal string MoreText => more.Visibility == Visibility.Visible ? more.Text : "";
 
     internal IReadOnlyList<string> CountTexts => [.. counts.Items.Cast<ListViewItem>().Select(AutomationProperties.GetName)];
-
-    internal string PillName => AutomationProperties.GetName(pill);
 
     internal string StatusWordText => word.Visibility == Visibility.Visible ? word.Text : "";
 
@@ -43,7 +44,11 @@ internal sealed partial class PanelView
 
     internal string NoticeText => notice.Visibility == Visibility.Visible ? noticeText.Text : "";
 
+    internal string RefusalText => refusal.IsOpen ? refusal.Message : "";
+
     internal Button ResumeButton => resume;
+
+    internal bool Asking => asking is not null;
 
     internal Button StopDrainingButton => stopDraining;
 

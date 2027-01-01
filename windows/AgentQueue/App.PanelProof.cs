@@ -27,7 +27,7 @@ public partial class App
     private void OpenFlyoutsForCapture(DispatcherQueue queue)
     {
         if (flyouts is null || tray is null || options.SmokeReport is not { } report) return;
-        if (PanelOptions.Open)
+        if (options.OpenPanel)
         {
             flyouts.Panel.Select(PanelInput.Mouse);
             // Low priority: after the first layout, so what the script sees is what is drawn.

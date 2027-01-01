@@ -250,7 +250,7 @@ internal sealed partial class LearningPage
         // A second press in the same turn opens no second dialog, and ends nothing.
         Press(mergeButton);
         var question = await QuestionAsync("the merge question to open");
-        Check("only one question is open at a time, and the gate says so", DialogGate.IsOpen && ReferenceEquals(asking, question));
+        Check("only one question is open at a time, and the gate says so", DialogGate.IsOpen(XamlRoot) && ReferenceEquals(asking, question));
         seen["merge question"] = $"{question.Title} | {question.PrimaryButtonText} | {question.CloseButtonText}";
         Check("the merge asks first, saying how many and what happens, with Cancel the default", (string)question.Title == "Merge 2 items?" && question.PrimaryButtonText == "Merge" && question.CloseButtonText == "Cancel" && question.DefaultButton == ContentDialogButton.Close);
         var asked = AllText(question);
@@ -336,7 +336,7 @@ internal sealed partial class LearningPage
         Check("reset asks first in the Mac's words, with a destructive button that is not the default", (string)question.Title == "Reset measured runs?" && question.PrimaryButtonText == "Reset" && question.DefaultButton == ContentDialogButton.Close
             && question.PrimaryButtonStyle is not null && AllText(question).Contains(LearningWords.ResetBody));
         await AnswerAsync(question, null);
-        Check("Cancel resets nothing, and the gate is open again", recorded.Changes.Count == sent && !DialogGate.IsOpen);
+        Check("Cancel resets nothing, and the gate is open again", recorded.Changes.Count == sent && !DialogGate.IsOpen(XamlRoot));
         revision = session.Detail!.Revision;
         Press(inspector.ResetButton);
         question = await QuestionAsync("the reset question to open again");

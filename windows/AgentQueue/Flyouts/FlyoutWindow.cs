@@ -10,14 +10,15 @@ namespace AgentQueue.Flyouts;
 /// </summary>
 internal static class FlyoutWindow
 {
-    public static (Window Window, IntPtr Handle) Create(string title, bool withoutTransitions = false)
+    public static (Window Window, IntPtr Handle) Create(string title, bool withoutTransitions = false, bool systemFrame = true)
     {
         var window = new Window { Title = title };
         var handle = WindowNative.GetWindowHandle(window);
         window.AppWindow.SetPresenter(OverlappedPresenter.CreateForContextMenu());
         window.AppWindow.IsShownInSwitchers = false;
         PanelNative.MakeToolWindow(handle);
-        PanelNative.RoundCorners(handle);
+        // The panel is drawn as a Windows 11 flyout; the menu's one-pixel host is nothing to draw a corner, a border or a shadow on.
+        if (systemFrame) PanelNative.SystemFlyoutFrame(handle);
         if (withoutTransitions) PanelNative.WithoutTransitions(handle);
         return (window, handle);
     }

@@ -10,7 +10,7 @@ internal static class NativeMethods
     public const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4, NIF_SHOWTIP = 0x80;
     public const uint NOTIFYICON_VERSION_4 = 4;
     public const uint WM_DESTROY = 0x2, WM_SETTINGCHANGE = 0x1A, WM_CONTEXTMENU = 0x7B, WM_NULL = 0, WM_SETICON = 0x80, WM_APP = 0x8000;
-    public const uint NIN_SELECT = 0x400, NIN_KEYSELECT = 0x401;
+    public const uint NIN_SELECT = 0x400, NIN_KEYSELECT = 0x401, WM_LBUTTONDOWN = 0x201, WM_LBUTTONDBLCLK = 0x203, WM_DISPLAYCHANGE = 0x7E, WM_DPICHANGED = 0x2E0, SPI_SETWORKAREA = 0x2F;
     public const uint MF_STRING = 0, MF_GRAYED = 1, MF_SEPARATOR = 0x800;
     public const uint TPM_RIGHTBUTTON = 0x2, TPM_BOTTOMALIGN = 0x20, TPM_NONOTIFY = 0x80, TPM_RETURNCMD = 0x100;
     public const int SM_CXSMICON = 49;

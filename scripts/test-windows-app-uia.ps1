@@ -1,7 +1,7 @@
 # Reads the running app's Queue page the way a screen reader does, through UI Automation, and prints what it
 # finds as JSON: each List with its name and the ListItems inside it, with their names and their place in the set.
 # Run with Windows PowerShell (powershell.exe), whose .NET Framework ships the UI Automation client.
-param([Parameter(Mandatory)][int]$ProcessId, [switch]$Meters, [switch]$Controls, [switch]$Dialog, [switch]$Selected, [switch]$Accelerators, [string]$Focus = '', [switch]$Flyout)
+param([Parameter(Mandatory)][int]$ProcessId, [switch]$Meters, [switch]$Controls, [switch]$Dialog, [switch]$Selected, [switch]$Accelerators, [string]$Focus = '', [switch]$Flyout, [string]$Invoke = '')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $automation = [System.Windows.Automation.AutomationElement]
@@ -61,6 +61,20 @@ if ($Flyout) {
   $focused = $automation::FocusedElement
   ConvertTo-Json -Depth 6 -Compress -InputObject ([pscustomobject]@{ windows = @($tops); focused = [pscustomobject]@{ name = $focused.Current.Name; type = $focused.Current.ControlType.ProgrammaticName; processId = $focused.Current.ProcessId } })
   exit 0
+}
+if ($Invoke) {
+  # Invokes the named control of one of the app's flyouts through UI Automation's Invoke pattern, as a screen reader's "activate" does.
+  $own = New-Object System.Windows.Automation.PropertyCondition($automation::ProcessIdProperty, $ProcessId)
+  foreach ($top in $automation::RootElement.FindAll('Children', $own)) {
+    if ($top.Current.Name -eq 'Agent Queue') { continue }
+    $named = New-Object System.Windows.Automation.PropertyCondition($automation::NameProperty, $Invoke)
+    $target = $top.FindFirst('Descendants', $named)
+    if ($null -eq $target) { continue }
+    $target.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    ConvertTo-Json -Compress -InputObject ([pscustomobject]@{ invoked = $Invoke })
+    exit 0
+  }
+  throw "no flyout has a control named '$Invoke'."
 }
 $window = $automation::FromHandle((Get-Process -Id $ProcessId).MainWindowHandle)
 if ($Selected) {

@@ -64,6 +64,9 @@ $agentsError = Join-Path $root 'native/tests/fixtures/agents-status-registry-err
 # real refusal of the whole read to record. The page must tell the sentence once and offer only Refresh.
 $agentsFailure = 'agent-heavy: the agents command could not be started'
 $windowsLimit2 = Join-Path ([System.IO.Path]::GetTempPath()) "status-windows-limit2-$PID.json"
+# The quick panel's failed row needs a queue that has failed jobs lately: the same recorded queue with two.
+$windowsFailures = Join-Path ([System.IO.Path]::GetTempPath()) "status-windows-failures-$PID.json"
+[System.IO.File]::WriteAllText($windowsFailures, [regex]::Replace($windowsText, '("recentFailures":\s*)0', '${1}2'))
 [System.IO.File]::WriteAllText($windowsLimit2, [regex]::Replace($windowsText, '(?m)^(\s*"limit":\s*)1,', '${1}2,'))
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 $Output = Resolve-Path $Output
@@ -1038,7 +1041,7 @@ public static class Chords {
 '@
 $VK = @{ Ctrl = 0x11; Alt = 0x12; W = 0x57; R = 0x52; F4 = 0x73; F5 = 0x74; Comma = 0xBC; Escape = 0x1B }
 $uiaScript = Join-Path $PSScriptRoot 'test-windows-app-uia.ps1'
-$VK.Down = 0x28; $VK.Up = 0x26; $VK.Tab = 0x09; $VK.Shift = 0x10
+$VK.Down = 0x28; $VK.Up = 0x26; $VK.Tab = 0x09; $VK.Shift = 0x10; $VK.Enter = 0x0D
 # Real mouse input, and the contrast theme: the quick panel and the icon menu are captured in High Contrast too, which the script turns on for those cases and puts back.
 Add-Type -TypeDefinition @'
 using System;
@@ -1063,7 +1066,8 @@ public static class Flyouts {
 '@
 
 function Read-Uia([int]$ProcessId, [string]$Mode) {
-  $json = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uiaScript -ProcessId $ProcessId "-$Mode"
+  # "Invoke:<name>" invokes the control of that name in a flyout; every other mode is a switch of the read.
+  $json = if ($Mode -like 'Invoke:*') { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uiaScript -ProcessId $ProcessId -Invoke $Mode.Substring(7) } else { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uiaScript -ProcessId $ProcessId "-$Mode" }
   if ($LASTEXITCODE -ne 0) { throw "the UI Automation read ($Mode) of process $ProcessId failed." }
   return ($json | ConvertFrom-Json)
 }
@@ -1377,6 +1381,57 @@ function Invoke-PanelKeysCase {
   }
 }
 Invoke-PanelKeysCase
+
+# Each part of the panel that opens something, activated as a person does: a real click, a real Enter on the focused row, and UI Automation's Invoke. The panel says what it opened
+# (and that it closed) in its journal, and the proof in the process checks the window's page and the open job.
+function Invoke-PanelActionCase([string]$Kind, [string]$How) {
+  $name = "panel-action-$Kind-$How"
+  $report = Join-Path $Output "$name.json"
+  Remove-Item -ErrorAction SilentlyContinue $report, "$report.panel", "$report.flyout"
+  $waiters = @((New-Object FileWaiter $report), (New-Object FileWaiter "$report.panel"), (New-Object FileWaiter "$report.flyout"))
+  $reports, $journal, $described = $waiters
+  $process = $null
+  try {
+    $fixtureFile = if ($Kind -eq 'failed') { $windowsFailures } else { $windowsShifted }
+    $process = Start-Process -FilePath $exe -ArgumentList @('--status-fixture', $fixtureFile, '--smoke-report', $report, '--fixed-now', $windowsNow, '--culture', 'en-US', '--open-panel') -PassThru
+    foreach ($waiter in $waiters) { $waiter.Watch($process) }
+    [void]$reports.WaitForLines(1, 90, "${name}: the app's report")
+    [void]$journal.WaitForLines(1, 30, "${name}: the panel opening")
+    [void]$described.WaitForLines(1, 30, "${name}: the panel's description")
+    $panel = Get-FlyoutWindow (Read-Uia $process.Id 'Flyout') 'Agent Queue quick panel'
+    if ($null -eq $panel) { throw "${name}: UI Automation has no quick panel." }
+    $items = @($panel.items | Where-Object { $_.type -eq 'ControlType.ListItem' })
+    $target = switch ($Kind) { 'job' { $items[0] } 'waiting' { $items | Where-Object { $_.name -eq '1 job waiting' } } default { $items | Where-Object { $_.name -eq '2 failed recently' } } }
+    if ($null -eq $target) { throw "${name}: the panel has no '$Kind' row; its items are '$(@($items | ForEach-Object { $_.name }) -join "' '")'." }
+    $expected = switch ($Kind) { 'job' { 'panel action job 1' } 'waiting' { 'panel action window' } default { 'panel action queue' } }
+    switch ($How) {
+      'click' { [Flyouts]::Click([int]($target.x + ($target.width / 2)), [int]($target.y + ($target.height / 2))) }
+      'uia' { [void](Read-Uia $process.Id "Invoke:$($target.name)") }
+      default {
+        # Enter on the row that holds the keyboard: the first job has it from the start; the counts are one Tab on, the failed one a Down further.
+        if ($Kind -ne 'job') {
+          [Chords]::Chord($VK.Tab)
+          Wait-Focus $process.Id '1 job waiting' 'Tab did not reach the counts'
+          if ($Kind -eq 'failed') { [Chords]::Chord($VK.Down); Wait-Focus $process.Id '2 failed recently' 'Down did not reach the failed count' }
+        }
+        [Chords]::Chord($VK.Enter)
+      }
+    }
+    $lines = $journal.WaitForLines(3, 30, "${name}: the row acting")
+    if ($lines[1].Trim() -ne $expected -or $lines[2].Trim() -ne 'panel closed MainWindow') { throw "${name}: the panel did '$($lines[1].Trim())' then '$($lines[2].Trim())', expected '$expected' then 'panel closed MainWindow'." }
+    Write-Host "A $How on the $Kind row did: $expected."
+  } catch {
+    Write-CrashEvents
+    Save-Screen $name
+    throw
+  } finally {
+    foreach ($waiter in $waiters) { $waiter.Dispose() }
+    if ($null -ne $process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
+  }
+}
+foreach ($kind in 'job', 'waiting', 'failed') {
+  foreach ($how in 'click', 'enter', 'uia') { Invoke-PanelActionCase $kind $how }
+}
 
 function Invoke-MenuKeysCase([string]$How) {
   $name = "menu-$How"

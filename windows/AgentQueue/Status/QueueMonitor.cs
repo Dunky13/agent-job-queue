@@ -62,8 +62,12 @@ internal sealed class QueueMonitor(IQueueBackend backend)
 
     public event Action? VisibilityChanged;
 
+    /// <summary>Whether the app has begun reading: it waits for the helpers, so a flyout that wants a read of its own waits for this too.</summary>
+    public bool Started { get; private set; }
+
     public void Start()
     {
+        Started = true;
         timer.Tick += (_, _) => Fault.Run(RefreshAsync);
         timer.Start();
         // The first read starts now, not at the first tick; Changed reports its outcome, success or error.

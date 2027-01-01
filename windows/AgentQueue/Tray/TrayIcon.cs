@@ -7,7 +7,7 @@ namespace AgentQueue.Tray;
 internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3, Retry = 4 }
 
 /// <summary>What the person did to the icon, which the quick panel and the themed menu answer.</summary>
-internal enum TrayGesture { Select, KeySelect, ContextMenu }
+internal enum TrayGesture { Select, KeySelect, ContextMenu, ButtonDown, DoubleClick, Other }
 
 /// <summary>
 /// The notification-area icon, on <c>Shell_NotifyIcon</c> with version 4 callbacks. It owns a hidden top-level
@@ -44,6 +44,9 @@ internal sealed class TrayIcon : IDisposable
 
     /// <summary>Raised when the startup line changes.</summary>
     public event Action? StartupChanged;
+
+    /// <summary>Raised when the monitors, their scale or the work area changed, so a flyout placed at the icon places itself again.</summary>
+    public event Action? DisplayChanged;
 
     public TrayIcon(Action<TrayCommand> onCommand, Action themeChanged, Action<Exception> onFault)
     {
@@ -168,6 +171,7 @@ internal sealed class TrayIcon : IDisposable
             Add();
             return IntPtr.Zero;
         }
+        if (message is WM_DISPLAYCHANGE or WM_DPICHANGED || (message == WM_SETTINGCHANGE && (ulong)wParam == SPI_SETWORKAREA)) DisplayChanged?.Invoke();
         if (message == WM_SETTINGCHANGE)
         {
             Update(state, tooltip); // the taskbar theme may have changed
@@ -177,6 +181,8 @@ internal sealed class TrayIcon : IDisposable
         if (message == CallbackMessage)
         {
             var (x, y) = ((short)((ulong)wParam & 0xFFFF), (short)(((ulong)wParam >> 16) & 0xFFFF));
+            // Every event of the icon reaches the flyouts (the order of the press, the selection and the rest is what tells a click that closed the panel from one that opens it);
+            // a gesture nobody answers falls back to what the icon did before: Select and KeySelect open the window, the context menu is the native one.
             switch ((uint)((long)lParam & 0xFFFF))
             {
                 case NIN_SELECT:
@@ -187,6 +193,15 @@ internal sealed class TrayIcon : IDisposable
                     break;
                 case WM_CONTEXTMENU:
                     ContextMenu(x, y);
+                    break;
+                case WM_LBUTTONDOWN:
+                    _ = Gesture?.Invoke(TrayGesture.ButtonDown, x, y);
+                    break;
+                case WM_LBUTTONDBLCLK:
+                    _ = Gesture?.Invoke(TrayGesture.DoubleClick, x, y);
+                    break;
+                default:
+                    _ = Gesture?.Invoke(TrayGesture.Other, x, y);
                     break;
             }
             return IntPtr.Zero;
@@ -229,6 +244,12 @@ internal sealed class TrayIcon : IDisposable
             _ = DestroyMenu(menu);
         }
     }
+
+#if TEST_HOOKS
+    /// <summary>Delivers an event of the icon as Explorer does, to the window that owns it through its window procedure, so the launch check drives the real dispatch.</summary>
+    public void Deliver(uint notification, int x = 0, int y = 0) =>
+        _ = SendMessageW(hwnd, CallbackMessage, (UIntPtr)(uint)((y << 16) | (x & 0xFFFF)), (IntPtr)notification);
+#endif
 
     public void Dispose()
     {

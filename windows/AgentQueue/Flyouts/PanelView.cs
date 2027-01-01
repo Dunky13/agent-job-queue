@@ -37,9 +37,11 @@ internal sealed partial class PanelView : UserControl
     private readonly Border pill = new() { Style = Ui.Style("AqChipStyle"), CornerRadius = Ui.Radius("M"), HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(Ui.Space(2), Ui.Space(1) / 2, Ui.Space(2), Ui.Space(1) / 2) };
     private readonly TextBlock dot = new() { Text = "\u25CF", FontSize = 10, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock word = Ui.Text(""), active = Ui.Secondary("");
-    private readonly HyperlinkButton notes = new() { Visibility = Visibility.Collapsed, Padding = new Thickness(Ui.Space(1), 0, Ui.Space(1), 0), MinHeight = 0 };
-    private readonly TextBlock notesText = new() { TextWrapping = TextWrapping.NoWrap, Style = Ui.ToneStyle(Tone.Caution, strong: true) };
+    private readonly HyperlinkButton notes = new() { Visibility = Visibility.Collapsed, Padding = new Thickness(Ui.Space(1), 0, Ui.Space(1), 0), MinHeight = 0, HorizontalContentAlignment = HorizontalAlignment.Left };
+    private readonly TextBlock notesText = new() { TextWrapping = TextWrapping.Wrap, Style = Ui.ToneStyle(Tone.Caution, strong: true) };
     private readonly HostMetersView meters = new();
+    // What Go refused (Resume, Stop draining) or what could not be done (Copy): a banner that says so and stays until it is closed or a change goes through, as the Queue page's does.
+    private readonly InfoBar refusal = Ui.NameParts(new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = true, IsOpen = false, Visibility = Visibility.Collapsed }, ("CloseButton", NoticeWords.DismissNotice));
     private readonly InfoBar failure = new() { Severity = InfoBarSeverity.Warning, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
     private readonly InfoBar paused = new() { Severity = InfoBarSeverity.Warning, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
     private readonly InfoBar draining = new() { Severity = InfoBarSeverity.Informational, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
@@ -54,11 +56,12 @@ internal sealed partial class PanelView : UserControl
     private readonly ListView counts = Ui.Named(new ListView(), "Waiting and failed jobs");
     private readonly ListViewItem waitingItem = new(), failedItem = new();
     private readonly TextBlock waitingText = Ui.Text(""), failedText = Ui.Text("");
-    private readonly StackPanel notice = Ui.Row(Ui.Space(2));
+    private readonly Grid notice = new() { ColumnSpacing = Ui.Space(2) };
     private readonly TextBlock noticeText = Ui.Secondary("");
     private readonly Button open;
     private ActionState? resumeState, undrainState;
-    private bool changing;
+    private bool changing, attached;
+    private ContentDialog? asking;
     private PanelModel? shown;
 
     public PanelView(QueueMonitor monitor, PanelActions actions)
@@ -98,15 +101,27 @@ internal sealed partial class PanelView : UserControl
 
         // The status pill: the queue's dot and word and Go's count line, with the scheduler's notes beside it as the one button that opens System.
         AutomationProperties.SetAccessibilityView(dot, AccessibilityView.Raw);
-        var pillRow = Ui.Row(Ui.Space(2));
-        pillRow.VerticalAlignment = VerticalAlignment.Center;
+        // A grid, so the count line shortens at its end when the panel is narrower than it (a larger text size) instead of being cut off.
+        var pillRow = new Grid { ColumnSpacing = Ui.Space(2), VerticalAlignment = VerticalAlignment.Center };
+        pillRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        pillRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        pillRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        active.TextWrapping = TextWrapping.NoWrap;
+        active.TextTrimming = TextTrimming.CharacterEllipsis;
+        Grid.SetColumn(word, 1);
+        Grid.SetColumn(active, 2);
         pillRow.Children.Add(dot);
         pillRow.Children.Add(word);
         pillRow.Children.Add(active);
         pill.Child = pillRow;
-        var notesContent = Ui.Row(Ui.Space(1));
+        var notesContent = new Grid { ColumnSpacing = Ui.Space(1) };
+        notesContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        notesContent.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var chevron = new TextBlock { Text = "\uE76C", FontFamily = Ui.Symbols, FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Style = Ui.ToneStyle(Tone.Caution, strong: true) };
+        AutomationProperties.SetAccessibilityView(chevron, AccessibilityView.Raw);
+        Grid.SetColumn(chevron, 1);
         notesContent.Children.Add(notesText);
-        notesContent.Children.Add(new TextBlock { Text = "\uE76C", FontFamily = Ui.Symbols, FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Style = Ui.ToneStyle(Tone.Caution, strong: true) });
+        notesContent.Children.Add(chevron);
         notes.Content = notesContent;
         notes.Click += (_, _) => actions.OpenSystem();
         var status = new FlowPanel { Spacing = Ui.Space(2) };
@@ -137,9 +152,10 @@ internal sealed partial class PanelView : UserControl
         runningHeader.Children.Add(Ui.Text(PanelWords.Running, "BodyStrongTextBlockStyle"));
         runningHeader.Children.Add(runningCount);
         Quiet(jobs);
+        // A row that is its own list item hands ItemClick its content, not the item, so what a row is named by is on both.
         jobs.ItemClick += (_, args) =>
         {
-            if (args.ClickedItem is FrameworkElement { Tag: int id }) actions.OpenJob(id);
+            if (TagOf(args.ClickedItem) is int id) actions.OpenJob(id);
         };
         runningSection.Children.Add(runningHeader);
         runningSection.Children.Add(jobs);
@@ -148,15 +164,16 @@ internal sealed partial class PanelView : UserControl
 
         var body = Ui.Column(Ui.Space(2));
         body.Padding = new Thickness(Ui.Space(3), Ui.Space(2), Ui.Space(3), Ui.Space(2));
-        foreach (UIElement item in new UIElement[] { failure, paused, draining, legacy, empty, runningSection }) body.Children.Add(item);
+        foreach (UIElement item in new UIElement[] { refusal, failure, paused, draining, legacy, empty, runningSection }) body.Children.Add(item);
         legacy.Visibility = Visibility.Collapsed;
-        var scroller = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        // The scrolling part stops at 400 points as the Mac's does (its counts and foot stay in sight); the window's work area can cap it sooner.
+        var scroller = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, MaxHeight = 400 };
 
         // The counts under the scrolling list, so a long list never pushes them out of sight.
         Quiet(counts);
-        waitingItem.Content = CountRow("\uE916", Tone.Caution, waitingText);
+        waitingItem.Content = CountRow("\uE916", Tone.Caution, waitingText, "waiting");
         waitingItem.Tag = "waiting";
-        failedItem.Content = CountRow("\uE783", Tone.Critical, failedText);
+        failedItem.Content = CountRow("\uE783", Tone.Critical, failedText, "failed");
         failedItem.Tag = "failed";
         ToolTipService.SetToolTip(waitingItem, PanelWords.ShowWaiting);
         ToolTipService.SetToolTip(failedItem, PanelWords.ShowFinished);
@@ -164,14 +181,19 @@ internal sealed partial class PanelView : UserControl
         AutomationProperties.SetHelpText(failedItem, PanelWords.ShowFinished);
         counts.ItemClick += (_, args) =>
         {
-            if (args.ClickedItem is FrameworkElement { Tag: "waiting" }) actions.OpenWindow();
-            else if (args.ClickedItem is FrameworkElement { Tag: "failed" }) actions.OpenQueue();
+            if (TagOf(args.ClickedItem) is "waiting") actions.OpenWindow();
+            else if (TagOf(args.ClickedItem) is "failed") actions.OpenQueue();
         };
         counts.Margin = new Thickness(Ui.Space(3), 0, Ui.Space(3), Ui.Space(2));
 
-        // The foot: the last change's sentence, and Open Agent Queue.
+        // The foot: what the last change answered (with the check mark, on one line that shortens at its end, the whole sentence as its tooltip), and Open Agent Queue.
         var check = new FontIcon { Glyph = "\uE73E", FontSize = 12 };
         AutomationProperties.SetAccessibilityView(check, AccessibilityView.Raw);
+        notice.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        notice.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        noticeText.TextWrapping = TextWrapping.NoWrap;
+        noticeText.TextTrimming = TextTrimming.CharacterEllipsis;
+        Grid.SetColumn(noticeText, 1);
         notice.Children.Add(check);
         notice.Children.Add(noticeText);
         notice.VerticalAlignment = VerticalAlignment.Center;
@@ -184,19 +206,19 @@ internal sealed partial class PanelView : UserControl
         foot.Children.Add(open);
 
         for (var i = 0; i < 6; i++) layout.RowDefinitions.Add(new RowDefinition { Height = i == 2 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
-        Place(top, 0);
-        Place(new Border { Style = Ui.Style("AqDividerStyle") }, 1);
-        Place(scroller, 2);
-        Place(counts, 3);
-        Place(new Border { Style = Ui.Style("AqDividerStyle") }, 4);
-        Place(foot, 5);
+        AddRow(top, 0);
+        AddRow(new Border { Style = Ui.Style("AqDividerStyle") }, 1);
+        AddRow(scroller, 2);
+        AddRow(counts, 3);
+        AddRow(new Border { Style = Ui.Style("AqDividerStyle") }, 4);
+        AddRow(foot, 5);
         Content = layout;
         // The mark takes the title's color: the theme's, and again whenever the theme changes.
         Loaded += (_, _) => PaintMark();
         ActualThemeChanged += (_, _) => PaintMark();
     }
 
-    private void Place(UIElement element, int row)
+    private void AddRow(UIElement element, int row)
     {
         Grid.SetRow((FrameworkElement)element, row);
         layout.Children.Add(element);
@@ -212,11 +234,14 @@ internal sealed partial class PanelView : UserControl
         ScrollViewer.SetVerticalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
     }
 
-    private static StackPanel CountRow(string glyph, Tone tone, TextBlock text)
+    private static object? TagOf(object? clicked) => (clicked as FrameworkElement)?.Tag;
+
+    private static StackPanel CountRow(string glyph, Tone tone, TextBlock text, string tag)
     {
         var icon = new TextBlock { Text = glyph, FontFamily = Ui.Symbols, FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Style = Ui.ToneStyle(tone) };
         AutomationProperties.SetAccessibilityView(icon, AccessibilityView.Raw);
         var row = Ui.Row(Ui.Space(3));
+        row.Tag = tag;
         row.Children.Add(icon);
         row.Children.Add(text);
         return row;
@@ -284,6 +309,7 @@ internal sealed partial class PanelView : UserControl
     public void Show(PanelModel model, Snapshot? snapshot)
     {
         shown = model;
+        var held = FocusHandoff.Held(XamlRoot);
         var queue = snapshot?.Queue;
         // The helpers' startup line, as the icon's menu shows it.
         var starting = model.Startup is not null;
@@ -303,7 +329,6 @@ internal sealed partial class PanelView : UserControl
         word.Visibility = model.ShowsStatusWord ? Visibility.Visible : Visibility.Collapsed;
         active.Text = model.ActiveText ?? "";
         active.Visibility = model.ActiveText is null ? Visibility.Collapsed : Visibility.Visible;
-        AutomationProperties.SetName(pill, string.Join(", ", new[] { model.ShowsStatusWord ? model.StatusWord : null, model.ActiveText }.Where(t => !string.IsNullOrEmpty(t))));
         notes.Visibility = model.Notes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (model.Notes.Count > 0)
         {
@@ -327,6 +352,8 @@ internal sealed partial class PanelView : UserControl
         resumeState = queue?.Actions?.Resume;
         Open(paused, queue?.PausedText is { Length: > 0 });
         paused.Message = queue?.PausedText ?? "";
+        // A button that holds the keyboard and is about to go hands it on first: WinUI would otherwise drop it or pick the next tab stop.
+        _ = FocusHandoff.Hand(held, resume, resumeState is { Visible: true, Enabled: true } && actionable, () => open);
         resume.Visibility = resumeState is { Visible: true } ? Visibility.Visible : Visibility.Collapsed;
         if (resumeState is { Visible: true } r)
         {
@@ -335,6 +362,7 @@ internal sealed partial class PanelView : UserControl
         }
         undrainState = queue?.Actions?.Undrain;
         var drain = undrainState is { Visible: true };
+        _ = FocusHandoff.Hand(held, stopDraining, undrainState is { Visible: true, Enabled: true } && actionable, () => open);
         Open(draining, drain || queue?.DrainError is { Length: > 0 });
         draining.Severity = queue?.DrainError is null ? InfoBarSeverity.Informational : InfoBarSeverity.Warning;
         draining.Message = queue is null ? "" : Words.DrainBanner(queue, Clock.Now(), CultureInfo.CurrentCulture);
@@ -370,10 +398,22 @@ internal sealed partial class PanelView : UserControl
             foreach (var item in wanted) counts.Items.Add(item);
         }
         counts.Visibility = counts.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        open.IsEnabled = true;
+        KeepTheKeyboard(held);
 #if TEST_HOOKS
         Renders++;
 #endif
+    }
+
+    // Whatever went away from under the keyboard (a row that ended, a count that became none, a button that was hidden) hands it to the same control when it is still there,
+    // else to the first job or Open Agent Queue, so Escape and the arrows keep working in the panel.
+    private void KeepTheKeyboard(object? held)
+    {
+        if (held is null || !FocusHandoff.IsInside(held, this)) return;
+        var now = FocusHandoff.Held(XamlRoot);
+        if (now is not null && FocusHandoff.IsInside(now, this)) return;
+        UpdateLayout();
+        if (held is Control { IsLoaded: true, IsEnabled: true, Visibility: Visibility.Visible } same && same.Focus(FocusState.Programmatic)) return;
+        _ = FocusFirst(FocusState.Programmatic);
     }
 
     // The rows keep their views while the same jobs are listed; when the list differs the keyboard goes back to the job it was on.
@@ -408,16 +448,26 @@ internal sealed partial class PanelView : UserControl
 #endif
     }
 
-    /// <summary>Forgets the last change's sentence, which the panel shows until it closes.</summary>
-    public void ClearNotice()
+    /// <summary>The panel is on screen: what a change answers is shown and said.</summary>
+    public void Attach() => attached = true;
+
+    /// <summary>The panel is hidden: the last change's sentence and refusal are forgotten, and an answer that comes late is not shown into it.</summary>
+    public void Detach()
     {
+        attached = false;
         noticeText.Text = "";
         notice.Visibility = Visibility.Collapsed;
+        Open(refusal, false);
     }
+
+    /// <summary>Closes the confirmation the panel is asking, which goes with the panel.</summary>
+    public void CloseDialog() => asking?.Hide();
 
     private void SetNotice(string message)
     {
+        Open(refusal, false);
         noticeText.Text = message;
+        ToolTipService.SetToolTip(noticeText, message);
         notice.Visibility = Visibility.Visible;
 #if TEST_HOOKS
         Noticed?.Invoke();
@@ -448,39 +498,56 @@ internal sealed partial class PanelView : UserControl
         if (changing || state is null || XamlRoot is null) return;
         if (state.Confirm is { } confirm)
         {
-            Confirming = true;
+            var dialog = ConfirmDialog.Create(XamlRoot, confirm, destructive: false, job: null);
+            (Confirming, asking) = (true, dialog);
             try
             {
-                if (await ConfirmDialog.Create(XamlRoot, confirm, destructive: false, job: null).ShowAsync() != ContentDialogResult.Primary) return;
+                if (await DialogGate.ShowAsync(dialog) != ContentDialogResult.Primary) return;
             }
             finally
             {
-                Confirming = false;
+                (Confirming, asking) = (false, null);
+#if TEST_HOOKS
+                DialogEnded?.Invoke();
+#endif
             }
+            // The panel went while the question was open: what was asked is not done behind its back.
+            if (!attached) return;
         }
         changing = true;
+        var label = resume.Content;
+        if (ReferenceEquals(state, resumeState)) resume.Content = "Resuming…";
         try
         {
             var message = await monitor.Backend.ChangeAsync(command, CancellationToken.None);
-            SetNotice(message);
-            Announce.Say(this, message, refusal: false);
+            if (attached)
+            {
+                SetNotice(message);
+                Announce.Say(this, message, refusal: false);
+            }
         }
         catch (Exception error) when (error is ClientException or ContractException)
         {
-            Fail(error.Message);
+            if (attached) Fail(error.Message);
         }
         finally
         {
             changing = false;
+            resume.Content = label;
         }
         // The monitor's own read, not a second poll: it is the same one the window waits on.
         await monitor.RefreshAsync();
     }
 
-    // A failure stays in the foot and is said at once; the panel shows the last received queue meanwhile.
+    // A refusal is a banner, not the foot's check mark: it says what Go refused in as many lines as it takes, is said at once, and stays until it is closed or a change goes through.
     private void Fail(string message)
     {
-        SetNotice(message);
-        Announce.Say(this, message, refusal: true);
+        refusal.Message = message;
+        Open(refusal, true);
+        Ui.NamePartsNow(refusal, ("CloseButton", NoticeWords.DismissNotice));
+        Announce.Say(refusal, message, refusal: true);
+#if TEST_HOOKS
+        Noticed?.Invoke();
+#endif
     }
 }

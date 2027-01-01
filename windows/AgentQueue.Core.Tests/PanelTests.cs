@@ -108,50 +108,116 @@ public class PanelTests
         var state = new PanelState();
         Assert.Equal(PanelStep.Open, state.Select(PanelInput.Mouse));
         Assert.True(state.IsOpen);
-        Assert.Equal(PanelInput.Mouse, state.OpenedBy);
         Assert.Equal(PanelStep.Close, state.Select(PanelInput.Mouse));
         Assert.False(state.IsOpen);
-        Assert.Equal(PanelClosed.Icon, state.LastClosed);
     }
 
     [Fact]
-    public void TheKeyboardOpensItToo()
+    public void TheKeyboardOpensItAndAKeySelectionThatFindsItOpenIsTheRepeatOfTheSamePress()
     {
         var state = new PanelState();
         Assert.Equal(PanelStep.Open, state.Select(PanelInput.Keyboard));
-        Assert.Equal(PanelInput.Keyboard, state.OpenedBy);
+        // Enter may be reported twice for one press: the second finds the panel open, and it stays open. Escape closes it.
+        Assert.Equal(PanelStep.Ignore, state.Select(PanelInput.Keyboard));
+        Assert.True(state.IsOpen);
+        Assert.True(state.Close());
+        Assert.Equal(PanelStep.Open, state.Select(PanelInput.Keyboard));
     }
 
     [Fact]
-    public void AClickOnTheIconThatTookTheActivationClosesItAndDoesNotOpenItAgain()
+    public void AClickOnTheIconThatTookTheActivationFirstClosesItAndDoesNotOpenItAgain()
     {
         var state = new PanelState();
         _ = state.Select(PanelInput.Mouse);
-        // Windows activates the taskbar on the press (the panel closes), then delivers the selection.
-        Assert.True(state.LostActivation(pressedOnIcon: true));
+        // Windows activates the taskbar as the press begins (the panel closes), then reports the press, then the selection.
+        Assert.True(state.LostActivation(toTheIcon: true));
+        state.ButtonDown();
         Assert.Equal(PanelStep.Ignore, state.Select(PanelInput.Mouse));
         Assert.False(state.IsOpen);
         // The press is spent: the next click opens it.
+        state.ButtonDown();
         Assert.Equal(PanelStep.Open, state.Select(PanelInput.Mouse));
     }
 
     [Fact]
-    public void LosingTheActivationElsewhereLeavesTheNextClickAnOpen()
+    public void APressReportedBeforeTheActivationMovesIsTheSameClick()
     {
         var state = new PanelState();
         _ = state.Select(PanelInput.Mouse);
-        Assert.True(state.LostActivation(pressedOnIcon: false));
-        Assert.Equal(PanelClosed.LostActivation, state.LastClosed);
+        state.ButtonDown();
+        Assert.True(state.LostActivation(toTheIcon: true));
+        Assert.Equal(PanelStep.Ignore, state.Select(PanelInput.Mouse));
+        state.ButtonDown();
         Assert.Equal(PanelStep.Open, state.Select(PanelInput.Mouse));
     }
 
     [Fact]
-    public void APressThatNeverBecameASelectionIsForgottenWhenAnotherIconEventSaysSo()
+    public void AReportedPressOnAnOpenPanelThatKeepsTheActivationClosesIt()
     {
         var state = new PanelState();
         _ = state.Select(PanelInput.Mouse);
-        _ = state.LostActivation(pressedOnIcon: true);
-        state.PressEnded();
+        state.ButtonDown();
+        Assert.Equal(PanelStep.Close, state.Select(PanelInput.Mouse));
+    }
+
+    [Fact]
+    public void AClickIsNotEatenWhenThePanelWentForAnotherReason()
+    {
+        var state = new PanelState();
+        _ = state.Select(PanelInput.Mouse);
+        // The activation went to another window (Alt+Tab, a click elsewhere): no press on the icon is owed an answer.
+        Assert.True(state.LostActivation(toTheIcon: false));
+        state.ButtonDown();
+        Assert.Equal(PanelStep.Open, state.Select(PanelInput.Mouse));
+    }
+
+    [Fact]
+    public void ALossThatNoPressFollowsIsForgottenByTheNextIconEvent()
+    {
+        var state = new PanelState();
+        _ = state.Select(PanelInput.Mouse);
+        _ = state.LostActivation(toTheIcon: true);
+        // The pointer moved on the icon, or a tip came: what closed the panel was not a press that is still to arrive.
+        state.Other();
+        state.ButtonDown();
+        Assert.Equal(PanelStep.Open, state.Select(PanelInput.Mouse));
+    }
+
+    [Fact]
+    public void ASelectionWithNoReportedPressStillKnowsTheLossBeforeIt()
+    {
+        var state = new PanelState();
+        _ = state.Select(PanelInput.Mouse);
+        _ = state.LostActivation(toTheIcon: true);
+        Assert.Equal(PanelStep.Ignore, state.Select(PanelInput.Mouse));
+        Assert.Equal(PanelStep.Open, state.Select(PanelInput.Mouse));
+    }
+
+    [Fact]
+    public void AKeySelectionNeverReadsAPressAndSpendsTheLossNote()
+    {
+        var state = new PanelState();
+        _ = state.Select(PanelInput.Mouse);
+        _ = state.LostActivation(toTheIcon: true);
+        Assert.Equal(PanelStep.Open, state.Select(PanelInput.Keyboard));
+        Assert.True(state.Close());
+        Assert.Equal(PanelStep.Open, state.Select(PanelInput.Mouse));
+    }
+
+    [Fact]
+    public void ADoubleClickOpensTheWindowWhateverTheFirstClickDid()
+    {
+        var state = new PanelState();
+        state.ButtonDown();
+        Assert.Equal(PanelStep.Open, state.Select(PanelInput.Mouse));
+        // The second press took the activation (the panel closed), then arrived as the double click, then its release.
+        Assert.True(state.LostActivation(toTheIcon: true));
+        Assert.Equal(PanelStep.OpenWindow, state.DoubleClick());
+        Assert.False(state.IsOpen);
+        Assert.Equal(PanelStep.Ignore, state.Select(PanelInput.Mouse));
+        // If the release is never reported, the next press decides afresh.
+        _ = state.DoubleClick();
+        state.ButtonDown();
         Assert.Equal(PanelStep.Open, state.Select(PanelInput.Mouse));
     }
 
@@ -159,9 +225,9 @@ public class PanelTests
     public void ClosingAClosedPanelIsNothing()
     {
         var state = new PanelState();
-        Assert.False(state.Close(PanelClosed.Escape));
-        Assert.False(state.LostActivation(pressedOnIcon: true));
-        // A deactivation of a panel that was not open swallows nothing.
+        Assert.False(state.Close());
+        Assert.False(state.LostActivation(toTheIcon: true));
+        // A deactivation of a panel that was not open owes no press an answer.
         Assert.Equal(PanelStep.Open, state.Select(PanelInput.Mouse));
     }
 
@@ -172,6 +238,7 @@ public class PanelTests
     [InlineData(PanelClosed.MainWindow, false)]
     [InlineData(PanelClosed.Menu, false)]
     [InlineData(PanelClosed.Action, false)]
+    [InlineData(PanelClosed.Quit, false)]
     public void TheKeyboardGoesBackOnlyWhereNothingElseTookIt(PanelClosed reason, bool returns) => Assert.Equal(returns, PanelState.ReturnsFocus(reason));
 
     // ---- what the panel says

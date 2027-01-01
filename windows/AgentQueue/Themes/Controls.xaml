@@ -116,4 +116,11 @@
   <Style x:Key="AqPanelSolidStyle" TargetType="Border" BasedOn="{StaticResource AqPanelStyle}">
     <Setter Property="Background" Value="{ThemeResource ApplicationPageBackgroundThemeBrush}" />
   </Style>
+  <!-- Windows 11 draws a flyout's corner, border and shadow itself (DWM), so the panel draws none of them. -->
+  <Style x:Key="AqPanelBareStyle" TargetType="Border">
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+  <Style x:Key="AqPanelBareSolidStyle" TargetType="Border" BasedOn="{StaticResource AqPanelBareStyle}">
+    <Setter Property="Background" Value="{ThemeResource ApplicationPageBackgroundThemeBrush}" />
+  </Style>
 </ResourceDictionary>

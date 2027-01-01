@@ -23,4 +23,8 @@ internal sealed partial class QueuePage
         }
         if (shown?.Jobs.FirstOrDefault(job => job.Id == id) is { } job) ShowDetails(job, moveFocus: true);
     }
+
+#if TEST_HOOKS
+    internal int? OpenDetailId => detailId;
+#endif
 }

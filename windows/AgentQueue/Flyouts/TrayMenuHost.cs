@@ -26,6 +26,7 @@ internal sealed partial class TrayMenuHost
     private MenuFlyout? flyout;
     private TrayMenuKind? chosen;
     private bool lostActivation, withoutTransitions;
+    private RoutedEventHandler? loadedHandler;
 
     public TrayMenuHost(TrayIcon tray, Action<TrayMenuKind> invoke)
     {
@@ -40,8 +41,10 @@ internal sealed partial class TrayMenuHost
     {
         try
         {
+            // The window that has the keyboard, unless it is this menu's own (a second right click while it is open), which keeps what was noted the first time.
+            var foreground = PanelNative.GetForegroundWindow();
             Hide();
-            previous = PanelNative.GetForegroundWindow();
+            if (foreground != handle && !PanelNative.IsOwnedBy(foreground, handle)) previous = foreground;
             chosen = null;
             lostActivation = false;
             EnsureWindow();
@@ -51,21 +54,25 @@ internal sealed partial class TrayMenuHost
             appWindow.Show();
             window.Activate();
             _ = NativeMethods.SetForegroundWindow(handle);
-            // ShowAt needs its target in the live tree, which a window shown a moment ago has only once the target has loaded.
+            // A host that did not come up on screen is no place to hang a menu: the caller gets the native one.
+            if (!appWindow.IsVisible) throw new InvalidOperationException("The menu's host window did not appear.");
+            // ShowAt needs its target in the live tree, which a window shown a moment ago has only once the target has loaded. Two right clicks before that open one menu, the last.
             var target = anchor!;
+            if (loadedHandler is not null) target.Loaded -= loadedHandler;
+            loadedHandler = null;
             if (target.IsLoaded)
             {
                 OpenMenu(x, y);
             }
             else
             {
-                RoutedEventHandler? loaded = null;
-                loaded = (_, _) =>
+                loadedHandler = (_, _) =>
                 {
-                    target.Loaded -= loaded;
+                    target.Loaded -= loadedHandler;
+                    loadedHandler = null;
                     OpenMenu(x, y);
                 };
-                target.Loaded += loaded;
+                target.Loaded += loadedHandler;
             }
             return true;
         }
@@ -101,7 +108,7 @@ internal sealed partial class TrayMenuHost
     private void EnsureWindow()
     {
         if (window is not null) return;
-        var (created, hwnd) = FlyoutWindow.Create(PanelWords.Title + " menu", withoutTransitions);
+        var (created, hwnd) = FlyoutWindow.Create(PanelWords.Title + " menu", withoutTransitions, systemFrame: false);
         window = created;
         handle = hwnd;
         // The window is the one pixel the menu hangs from; the menu itself is a popup of its own and may stand beyond the window's edge.
@@ -115,7 +122,6 @@ internal sealed partial class TrayMenuHost
             {
                 var foreground = PanelNative.GetForegroundWindow();
                 if (flyout?.IsOpen != true || foreground == handle || PanelNative.IsOwnedBy(foreground, handle)) return;
-                lostActivation = true;
                 flyout.Hide();
             });
         };
@@ -134,6 +140,10 @@ internal sealed partial class TrayMenuHost
             }
             var entry = new MenuFlyoutItem { Text = item.Text, IsEnabled = item.Enabled, KeyboardAcceleratorTextOverride = item.Shortcut ?? "" };
             AutomationProperties.SetName(entry, item.Text);
+            // A disabled row takes no keyboard focus here, as a native menu's does, so its sentence is also the help text of the row the arrows do reach: the quit explanation on
+            // Quit, and the startup line on Retry (or on Open Agent Queue while the helpers only start).
+            if (item.Kind == TrayMenuKind.Quit) AutomationProperties.SetHelpText(entry, TrayMenuItems.QuitExplanation);
+            else if (item.Kind == TrayMenuKind.Retry || (item.Kind == TrayMenuKind.OpenWindow && tray.Startup is { Line.Length: > 0, CanRetry: false })) AutomationProperties.SetHelpText(entry, tray.Startup.Line);
             var kind = item.Kind;
             entry.Click += (_, _) => chosen = kind;
             menu.Items.Add(entry);

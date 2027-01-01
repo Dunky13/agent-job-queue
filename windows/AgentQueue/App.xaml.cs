@@ -196,6 +196,7 @@ public partial class App : Application, IDisposable
                 if (Volatile.Read(ref quitting) == 1) { done.SetResult(LaunchReply.Quitting); return; }
                 if (request.Setup)
                 {
+                    flyouts?.Quiet(); // the setup page is the person's whole attention: the panel does not stay open over it
                     window!.RequestSetup();
                     if (supervisor is { } helpers) Fault.Run(helpers.CheckAgainAsync);
                 }
@@ -218,6 +219,7 @@ public partial class App : Application, IDisposable
     {
         if (Interlocked.Exchange(ref quitting, 1) == 1) return;
         SingleInstance.BeginQuitting(); // a launch from here on is told so, and does not start a second app beside this one
+        flyouts?.Stop(); // the panel and the menu close, and the icon opens nothing while the helpers stop
         // A harness that Ask agent started is ended with its whole tree and its private directory removed before anything else is: it is nobody's to keep.
         if (window is { } assisting) await assisting.QuitAssistAsync();
 #if TEST_HOOKS

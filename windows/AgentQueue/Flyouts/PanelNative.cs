@@ -9,9 +9,10 @@ namespace AgentQueue.Flyouts;
 internal static class PanelNative
 {
     private const uint MONITOR_DEFAULTTONEAREST = 2, GW_OWNER = 4;
-    private const int MDT_EFFECTIVE_DPI = 0, GWL_EXSTYLE = -20, VK_LBUTTON = 0x01;
+    private const int MDT_EFFECTIVE_DPI = 0, GWL_EXSTYLE = -20;
     private const long WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000;
-    private const int DWMWA_TRANSITIONS_FORCEDISABLED = 3, DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2;
+    private const int DWMWA_TRANSITIONS_FORCEDISABLED = 3, DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWA_BORDER_COLOR = 34, DWMWCP_ROUND = 2;
+    private const uint DWMWA_COLOR_DEFAULT = 0xFFFFFFFF;
     private const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -46,8 +47,11 @@ internal static class PanelNative
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetCursorPos(out NativeMethods.Point point);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowW(string className, string? windowName);
+
     [DllImport("user32.dll")]
-    private static extern short GetAsyncKeyState(int key);
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     private static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
@@ -58,6 +62,12 @@ internal static class PanelNative
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Margins { public int Left, Right, Top, Bottom; }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmExtendFrameIntoClientArea(IntPtr window, ref Margins margins);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
@@ -79,8 +89,22 @@ internal static class PanelNative
 
     public static (int X, int Y) CursorPosition() => GetCursorPos(out var point) ? (point.X, point.Y) : (int.MinValue, int.MinValue);
 
-    /// <summary>Whether the left mouse button is down at this moment, wherever the pointer is.</summary>
-    public static bool LeftButtonIsDown() => (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    /// <summary>Whether the pointer is over the rectangle right now (its position, not a button: this is asked when the panel loses the activation).</summary>
+    public static bool PointerIsOver(ScreenRect area) => CursorPosition() is var (x, y) && x >= area.Left && x < area.Right && y >= area.Top && y < area.Bottom;
+
+    /// <summary>
+    /// Whether the window that has the activation now belongs to the shell's process (the taskbar or its overflow flyout): a press on the icon gives it the activation, which
+    /// nothing else that takes the activation from the panel does (Alt+Tab and a click in another app give it to that app).
+    /// </summary>
+    public static bool ForegroundIsTheShell()
+    {
+        var taskbar = FindWindowW("Shell_TrayWnd", null);
+        var foreground = GetForegroundWindow();
+        if (taskbar == IntPtr.Zero || foreground == IntPtr.Zero) return false;
+        _ = GetWindowThreadProcessId(taskbar, out var shell);
+        _ = GetWindowThreadProcessId(foreground, out var owner);
+        return shell == owner;
+    }
 
     /// <summary>A flyout is a tool window: no taskbar button, no Alt+Tab entry and no flash of either while it appears.</summary>
     public static void MakeToolWindow(IntPtr window)
@@ -96,11 +120,19 @@ internal static class PanelNative
         return (style & WS_EX_TOOLWINDOW) != 0 && (style & WS_EX_APPWINDOW) == 0;
     }
 
-    /// <summary>Round corners on Windows 11 (an older Windows ignores the request, and the panel is square there).</summary>
-    public static void RoundCorners(IntPtr window)
+    /// <summary>
+    /// A flyout on Windows 11 as the system draws one: the rounded corner and the system's own border (its default color, which is the soft one), and a frame extended
+    /// into the client area by a pixel, which is what gives a borderless window its shadow. Windows 10 is left as it is.
+    /// </summary>
+    public static void SystemFlyoutFrame(IntPtr window)
     {
-        var preference = DWMWCP_ROUND;
-        _ = DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, ref preference, sizeof(int));
+        if (!IsWindows11) return;
+        var round = DWMWCP_ROUND;
+        _ = DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+        var systemBorder = unchecked((int)DWMWA_COLOR_DEFAULT);
+        _ = DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, ref systemBorder, sizeof(int));
+        var margins = new Margins { Left = 0, Right = 0, Top = 1, Bottom = 0 };
+        _ = DwmExtendFrameIntoClientArea(window, ref margins);
     }
 
     /// <summary>DWMWA_TRANSITIONS_FORCEDISABLED: the window appears at once, with no fade, so a capture never sees it half drawn (a test-hook run asks for it).</summary>

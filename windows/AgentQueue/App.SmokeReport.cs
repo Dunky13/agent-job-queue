@@ -112,7 +112,7 @@ public partial class App
             if (options.ProvePermissions && !RunPageProof(window.ProvePermissionsAsync, ref permissionsStarted, permissionsProof, proof => permissionsProof = proof)) return;
             if (options.ProveSetup && !RunPageProof(window.ProveSetupAsync, ref setupStarted, setupProof, proof => setupProof = proof)) return;
             if (options.AwaitStartup && supervisor is not { Startup: Startup.Ready or Startup.Failed }) return;
-            if (PanelOptions.Prove && !RunPageProof(ProvePanelAsync, ref panelStarted, panelProof, proof => panelProof = proof)) return;
+            if (options.ProvePanel && !RunPageProof(ProvePanelAsync, ref panelStarted, panelProof, proof => panelProof = proof)) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
             var waiting = bounds is null || (options.Confirm is not null && popups == 0) || (options.AssistOpen && popups == 0) || !window.DetailReady || window.SetupFocusPending;

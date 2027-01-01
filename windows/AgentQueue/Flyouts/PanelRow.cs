@@ -59,6 +59,8 @@ internal sealed class PanelRow : ListViewItem
     {
         Job = job;
         Tag = job.Id;
+        // ItemClick reports a row that is its own list item by its content, so the job is named on that too.
+        if (Content is FrameworkElement body) body.Tag = job.Id;
         title.Text = job.Title;
         var key = $"{job.Icon}/{job.Tone}";
         if (key != glyphKey)
