@@ -10,6 +10,7 @@ Two parity gaps of the GTK app (`linux/`).
 - The result is a toast, and on libadwaita 1.5 also one announcement to a screen reader. Single-row actions behave as before.
 - **Tray:** the menu now has the update line the [spec](../specs/cross-platform-desktop.md) lists for it (the About page's "Agent Queue … is available", after **Open window**, a line with no action). It shows after a check of this run found a newer build. The update-waiting line is still WP13.
 - **Stop waiting** was offered while helpers finished after phone access was turned off, where Go refuses `stop-waiting`, and never during Quit, where Go accepts it, because the app stopped reading status lines then. Quit now reads them until `supervise` ends, and the item shows only then.
+- An open Cancel or Start now question follows the job: when Go's words change (a waiting job started), a new dialog replaces it on the safe button and is announced, and the old one's answer is ignored. When Go no longer allows the action it closes. `linux/tests/gtk/question.rs`.
 - `--pick ID,ID` picks jobs of a recording, for the captures.
 
 ## Tests

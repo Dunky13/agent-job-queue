@@ -33,6 +33,8 @@ mod permissions;
 mod phone;
 #[path = "support/pidfd.rs"]
 mod pidfd;
+#[path = "gtk/question.rs"]
+mod question;
 #[path = "gtk/scheduling.rs"]
 mod scheduling;
 #[path = "gtk/setup.rs"]
@@ -404,6 +406,9 @@ fn main() {
     bulk::several_waiting_jobs(&app);
 
     // 12. The desktop routes the Queue page uses: the clipboard, and opening or showing a file.
+    step("question::the_question_follows_the_job");
+    question::the_question_follows_the_job(&app);
+
     step("desktop_routes");
     desktop_routes(&shell);
 

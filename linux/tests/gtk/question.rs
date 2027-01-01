@@ -1,0 +1,104 @@
+//! An open Cancel question and a job that starts meanwhile: the question takes Go's words for the job as it is now, on the
+//! safe button, and the answer of the dialog that asked about the waiting job sends nothing.
+
+use super::{fixture, pump, settle_first_layout};
+use adw::prelude::*;
+use agent_queue::client::parse_status;
+use agent_queue::pages::Page;
+use agent_queue::ui::{Shell, Source};
+use gtk::glib;
+use serde_json::Value;
+
+pub fn the_question_follows_the_job(app: &adw::Application) {
+    let shell = Shell::new(app, Source::Fixture(fixture(), None, None));
+    shell.window.present();
+    settle_first_layout(&shell);
+    shell.show(Page::Queue);
+    let waiting: Value = serde_json::from_slice(&fixture()).unwrap();
+    let mut running = waiting.clone();
+    let job = running["jobs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|job| job["list"] == "waiting")
+        .expect("a waiting job");
+    let id = job["id"].as_i64().unwrap();
+    job["list"] = "running".into();
+    job["state"] = "running".into();
+    job["actions"]["cancel"]["confirm"]["body"] = "This stops the running command.".into();
+    let mut finished = running.clone();
+    finished["jobs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|job| job["id"] == id)
+        .unwrap()["actions"]["cancel"]["enabled"] = false.into();
+    let render = |value: &Value| {
+        shell.render(parse_status(value.to_string().as_bytes()).expect("a status"));
+        pump();
+    };
+    let open = || {
+        shell
+            .window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+    };
+
+    render(&waiting);
+    shell.menu_action("cancel", id);
+    pump();
+    let old = open().expect("Cancel asks first");
+    let words = old.body();
+
+    // The same reading leaves the question as it is.
+    render(&waiting);
+    assert_eq!(open().as_ref(), Some(&old));
+
+    // The job starts: a new dialog in Go's words, the keyboard on the safe button, and it is told.
+    render(&running);
+    let new = loop {
+        match open() {
+            Some(dialog) if dialog != old => break dialog,
+            _ => {
+                glib::MainContext::default().iteration(true);
+            }
+        }
+    };
+    assert_ne!(new.body(), words);
+    assert_eq!(new.body(), "This stops the running command.");
+    assert_eq!(new.default_response().as_deref(), Some("decline"));
+    let focus = gtk::prelude::GtkWindowExt::focus(&shell.window)
+        .and_downcast::<gtk::Button>()
+        .expect("a button has the keyboard");
+    assert_eq!(
+        focus.label().as_deref(),
+        Some(new.response_label("decline").as_str())
+    );
+    assert!(
+        shell
+            .copy_announced()
+            .last()
+            .is_some_and(|text| text.ends_with("This stops the running command."))
+    );
+
+    // A press meant for the old words goes nowhere; the new question's answer is sent.
+    let sent = shell.actions_sent();
+    old.response("accept");
+    assert_eq!(shell.actions_sent(), sent);
+    new.response("accept");
+    assert_eq!(shell.actions_sent(), sent + 1);
+    while shell.actions_locked() || shell.is_refreshing() {
+        glib::MainContext::default().iteration(true);
+    }
+
+    // A job Go no longer lets the person cancel takes its question with it.
+    render(&waiting);
+    shell.menu_action("cancel", id);
+    pump();
+    assert!(open().is_some());
+    render(&finished);
+    while open().is_some() {
+        glib::MainContext::default().iteration(true);
+    }
+    shell.window.destroy();
+}

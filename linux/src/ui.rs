@@ -236,6 +236,15 @@ const SNIPPET: &str = "agent-heavy run -- <command>";
 /// What the Copy button next to it says it did (Linux-only words: the Mac's component copies without a word).
 pub const COMMAND_COPIED: &str = "Command copied";
 
+/// An open confirmation and what it asks about.
+struct Question {
+    dialog: adw::AlertDialog,
+    command: &'static str,
+    id: i64,
+    words: Confirmation,
+    destructive: bool,
+}
+
 /// Told the tray's update line.
 pub type LineHook = Box<dyn Fn(Option<String>)>;
 
@@ -247,6 +256,8 @@ pub struct Shell {
     selection_shown: RefCell<Vec<i64>>,
     /// The jobs just moved, and the first read that can show them moved: the keyboard goes with them.
     follow: RefCell<Option<(u32, Vec<i64>)>>,
+    /// The confirmation that is open.
+    question: RefCell<Option<Question>>,
     queue_scroll: gtk::ScrolledWindow,
     pub window: adw::ApplicationWindow,
     pub sidebar: gtk::ListBox,
@@ -1034,6 +1045,7 @@ impl Shell {
 
             selection_shown: RefCell::default(),
             follow: RefCell::default(),
+            question: RefCell::default(),
             queue_scroll,
             window,
             sidebar,
@@ -1750,6 +1762,7 @@ impl Shell {
         self.update_empties(&snapshot);
         self.apply_fold_for(&snapshot);
         self.apply_sensitivity();
+        self.sync_question(&snapshot);
         // Before focus is given back: a checkbox that hides here is not a widget to return to.
         self.sync_selection(&snapshot);
         if moved_focus.is_some() || neighbour.is_some() {
@@ -4390,9 +4403,23 @@ impl Shell {
             self.send(command, id);
             return;
         };
-        let dialog = adw::AlertDialog::new(Some(&title), Some(&body));
-        dialog.add_response("decline", &decline);
-        dialog.add_response("accept", &accept);
+        let words = (title, body, decline, accept);
+        self.ask(from.upcast_ref(), command, id, words, destructive);
+    }
+
+    /// Opens the confirmation in Go's words. It follows the job: `sync_question` replaces it when the words change.
+    fn ask(
+        self: &Rc<Self>,
+        from: &gtk::Widget,
+        command: &'static str,
+        id: i64,
+        words: Confirmation,
+        destructive: bool,
+    ) {
+        let (title, body, decline, accept) = &words;
+        let dialog = adw::AlertDialog::new(Some(title), Some(body));
+        dialog.add_response("decline", decline);
+        dialog.add_response("accept", accept);
         dialog.set_response_appearance(
             "accept",
             if destructive {
@@ -4405,12 +4432,88 @@ impl Shell {
         dialog.set_default_response(Some("decline"));
         dialog.set_close_response("decline");
         let shell = Rc::clone(self);
-        dialog.connect_response(None, move |_, response| {
+        dialog.connect_response(None, move |dialog, response| {
+            // A dialog that was replaced no longer speaks for the person.
+            let current = shell
+                .question
+                .borrow()
+                .as_ref()
+                .is_some_and(|question| question.dialog == *dialog);
+            if !current {
+                return;
+            }
+            shell.question.take();
             if response == "accept" {
                 shell.send(command, id);
             }
         });
+        *self.question.borrow_mut() = Some(Question {
+            dialog: dialog.clone(),
+            command,
+            id,
+            words,
+            destructive,
+        });
         dialog.present(Some(from));
+    }
+
+    /// An open confirmation says what the job is now: a waiting job's words must not end a job that started meanwhile. New
+    /// words come in a new dialog, on its safe button, so that a press aimed at the old one reaches nothing. When Go no longer
+    /// allows the action the question goes.
+    fn sync_question(self: &Rc<Self>, snapshot: &Snapshot) {
+        let Some((command, id)) = self
+            .question
+            .borrow()
+            .as_ref()
+            .map(|question| (question.command, question.id))
+        else {
+            return;
+        };
+        let now = snapshot
+            .jobs
+            .iter()
+            .find(|job| job.id == id)
+            .and_then(|job| {
+                let action = match command {
+                    "next" => &job.actions.next,
+                    "start" => &job.actions.start,
+                    _ => &job.actions.cancel,
+                };
+                action.confirm.as_ref().filter(|_| action.enabled)
+            })
+            .map(|c| {
+                (
+                    c.title.clone(),
+                    c.body.clone(),
+                    c.decline.clone(),
+                    c.action.clone(),
+                )
+            });
+        if self.question.borrow().as_ref().map(|q| &q.words) == now.as_ref() {
+            return;
+        }
+        let Some(old) = self.question.take() else {
+            return;
+        };
+        old.dialog.force_close();
+        if let Some(words) = now {
+            let text = format!("{} {}", words.0, words.1);
+            self.ask(
+                self.window.clone().upcast_ref(),
+                command,
+                id,
+                words,
+                old.destructive,
+            );
+            if self.window.is_mapped() {
+                announce(
+                    &self.window,
+                    &text,
+                    gtk::AccessibleAnnouncementPriority::High,
+                );
+                self.copy_announced.borrow_mut().push(text);
+            }
+        }
     }
 
     fn send(self: &Rc<Self>, command: &'static str, id: i64) {
