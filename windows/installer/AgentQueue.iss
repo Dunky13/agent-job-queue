@@ -1138,10 +1138,11 @@ begin
     end;
     // The Start menu shortcut is this product's too, and Inno deletes it once with no retry: a shell or an indexer that has just looked at a new
     // shortcut refuses it (error 32, seen in CI) and Inno reports success with the shortcut left. Here it is retried like the files.
+    // It goes only once nothing else has failed, so a run that stops leaves the shortcut where it was.
     Shortcut := ExpandConstant('{autoprograms}\Agent Queue.lnk');
-    if FileExists(Shortcut) then begin
+    if (Result = '') and FileExists(Shortcut) then begin
       ClearReadOnly(Shortcut);
-      if not RemoveImage(Shortcut) and (Result = '') then
+      if not RemoveImage(Shortcut) then
         Result := Shortcut;
     end;
     if (Result = '') and FileExists(ListFile) then begin
