@@ -582,7 +582,9 @@ func TestStartupContinueSurvivesATransientFailure(t *testing.T) {
 		}
 		return BootIdentity()
 	}
-	_ = d.serveTick(false) // the tick reports the row it could not verify; the loop logs that and goes on
+	if err := d.serveTick(false); err != nil { // the row it could not verify is logged, not returned
+		t.Fatal(err)
+	}
 	if !stillStopped(t, pgid) {
 		t.Fatal("a group whose verification failed was continued")
 	}

@@ -187,3 +187,66 @@ func TestSettledAttemptKeysOnTheSameAttempt(t *testing.T) {
 		t.Fatalf("a retired row stays settled for its attempt: %v %v %v", current.phase, settled, err)
 	}
 }
+
+// When a daemon and its workers are killed together (`pkill -f agent-heavy`), the next
+// daemon finds a running row whose recorded worker is gone while the command it started
+// lives on in the group. That row keeps its slot and is not signalled, the other jobs
+// settle and start, and it settles itself once the group is gone.
+func TestUnverifiedRunningRowDoesNotStopTheQueue(t *testing.T) {
+	d, s, _, output := corruptedDaemon(t)
+	if _, err := s.db.Exec("UPDATE queue_settings SET parallel_limit=2"); err != nil {
+		t.Fatal(err)
+	}
+	worker, pgid := orphanedWorker(t)
+	runningWithWorker(t, s, 0, worker)
+	transitionCommand(t, s, 1, "outcome")
+	transitionCommand(t, s, 2, "queued")
+	transitionCommand(t, s, 3, "queued")
+	d.serving = true
+	d.reportUnverified(transitionRow(t, s, 0), errors.New("a check that failed once"))
+	tick := func() {
+		t.Helper()
+		if err := d.serveTick(false); err != nil {
+			t.Fatalf("one unverified row stopped the queue: %v", err)
+		}
+		d.cleanup.Wait()
+	}
+
+	tick()
+	if j := transitionRow(t, s, 1); j.phase != "done" {
+		t.Fatalf("a finished job did not settle: %+v", j)
+	}
+	tick()
+	if j := transitionRow(t, s, 2); j.phase == "queued" {
+		t.Fatal("a waiting job was not launched into the free slot")
+	}
+	if j := transitionRow(t, s, 3); j.phase != "queued" {
+		t.Fatalf("the unverified row lost its slot: %+v", j)
+	}
+	if j := transitionRow(t, s, 0); j.phase != "running" {
+		t.Fatalf("a row with a live group was settled: %+v", j)
+	}
+	requireGroupNotSignalled(t, pgid, "the tick")
+	// The command starts another process, which changes the cause's text.
+	member := exec.Command("/bin/sleep", "60")
+	member.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: pgid}
+	if err := member.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = member.Wait() }()
+	tick()
+	if count := strings.Count(output.String(), errGroupOwnershipUnverified.Error()); count != 1 {
+		t.Fatalf("the unverified group must be logged once, got %d: %q", count, output.String())
+	}
+
+	if err := signalProcessGroup(pgid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	fixtureUntil(t, 10*time.Second, func() bool {
+		tick()
+		return transitionRow(t, s, 0).phase != "running"
+	})
+	if j := transitionRow(t, s, 0); j.outcome.Int64 != 125 {
+		t.Fatalf("settled row: %+v", j)
+	}
+}
