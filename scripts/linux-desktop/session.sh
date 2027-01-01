@@ -94,6 +94,9 @@ case ${1:-} in
           --method org.freedesktop.DBus.Peer.Ping
         ;;
       kde)
+        # KWin carries file capabilities (cap_sys_nice) that a container's bounding set does not have, so it will not even exec; it
+        # runs without them (no real-time priority, which a virtual output does not need).
+        setcap -r "$(command -v kwin_wayland)" 2>/dev/null || true
         in_session bash -c 'nohup kwin_wayland --virtual --width 1280 --height 800 --socket wayland-0 --no-lockscreen --no-global-shortcuts >/tmp/kwin.log 2>&1 &'
         wait_for 'the Wayland socket' 60 test -S "$run/wayland-0"
         in_session bash -c 'nohup kded6 >/tmp/kded.log 2>&1 &'
