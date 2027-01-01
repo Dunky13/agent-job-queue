@@ -598,15 +598,7 @@ public sealed class HelperSupervisor : IAsyncDisposable
     {
         ISuperviseSession? current;
         lock (gate) current = session;
-        if (current is null) return;
-        try
-        {
-            await current.SendAsync(SuperviseProtocol.Command.StopWaiting).ConfigureAwait(false);
-        }
-        catch (Exception error) when (error is IOException or ObjectDisposedException)
-        {
-            // The helpers finished first and supervise has closed its end: there is nothing left to stop waiting for.
-        }
+        if (current is not null) await current.SendAsync(SuperviseProtocol.Command.StopWaiting).ConfigureAwait(false);
     }
 
     public async Task SetPhoneAccessAsync(bool enabled)

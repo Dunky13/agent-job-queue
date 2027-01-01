@@ -92,7 +92,7 @@ public partial class App : Application, IDisposable
             Pages.AgentsPage.StillSpinner = true;
             // The Phone access page's poll would read between a proof's steps; the proof reads by hand and checks the poll on its own.
             Pages.PhonePage.PollEnabled = false;
-            if (options.AgentsJournal) TestJournal.Open(smoke + ".journal");
+            if (options.AgentsJournal || options.Journal) TestJournal.Open(smoke + ".journal");
             if (backend is FixtureBackend recordedQueue)
             {
                 recordedQueue.RefuseNextChange = options.AgentsRefuse;
@@ -166,6 +166,8 @@ public partial class App : Application, IDisposable
 
     private void OnTrayCommand(TrayCommand command)
     {
+        // A quit takes nothing but Stop waiting, also from the fallback of a panel that could not open.
+        if (Volatile.Read(ref quitting) == 1 && command != TrayCommand.StopWaiting) return;
         switch (command)
         {
             case TrayCommand.OpenWindow:
@@ -232,7 +234,7 @@ public partial class App : Application, IDisposable
         // Out of the handler that asked (the menu's Closed event, a button's Click), which stands on what the steps close.
         await Task.Yield();
         var steps = new QuitSteps(Fault.Note);
-        await steps.RunAsync("the flyouts", () => { flyouts?.Stop(); return Task.CompletedTask; }, ShortStep); // the panel and the menu close, and the icon opens nothing while the helpers stop
+        await steps.RunAsync("the flyouts", () => { flyouts?.Stop(); return Task.CompletedTask; }, ShortStep); // the panel and the menu close; the icon opens them again only to offer Stop waiting
         // A harness that Ask agent started is ended with its whole tree and its private directory removed before anything else is: it is nobody's to keep.
         if (window is { } assisting) await steps.RunAsync("Ask agent", assisting.QuitAssistAsync, AssistStep);
 #if TEST_HOOKS
@@ -275,7 +277,7 @@ public partial class App : Application, IDisposable
     // The helpers' startup: the tray menu's line and Retry, the window's bar, and the tooltip while they are not ready.
     private void OnSupervisorChanged()
     {
-        if (supervisor is not { } helpers || tray is null) return;
+        if (disposed || supervisor is not { } helpers || tray is null) return; // a late change must not touch what the quit has closed
         var line = PanelStartup.From(helpers.Startup, helpers.Message, helpers.CanStopWaiting);
         tray.SetStartup(line);
         // The wait is over: a panel or menu opened for Stop waiting has nothing left to offer.

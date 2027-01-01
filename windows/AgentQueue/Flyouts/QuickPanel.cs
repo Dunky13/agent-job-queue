@@ -53,7 +53,8 @@ internal sealed partial class QuickPanel
     public bool IsOpen => state.IsOpen;
 
     /// <summary>
-    /// An event of the icon, as the tray reports it; the menu is not the panel's (see <see cref="TrayFlyouts"/>). After <see cref="Stop"/> every one is answered and none does anything.
+    /// An event of the icon, as the tray reports it; the menu is not the panel's (see <see cref="TrayFlyouts"/>). After <see cref="Stop"/> every one is answered and none does anything,
+    /// except while the quit waits for the helpers, when the panel opens for Stop waiting alone.
     /// False only for a click or Enter that could not open the panel, so the icon opens the window as it did before the panel existed.
     /// </summary>
     public bool OnGesture(TrayGesture gesture)
@@ -68,7 +69,8 @@ internal sealed partial class QuickPanel
                 state.Other();
                 return true;
             case TrayGesture.DoubleClick:
-                // As on the Mac, a double click opens the window.
+                // As on the Mac, a double click opens the window; not while the app quits.
+                if (stopped) return true;
                 var wasOpen = state.IsOpen;
                 if (state.DoubleClick() == PanelStep.OpenWindow)
                 {
@@ -117,7 +119,7 @@ internal sealed partial class QuickPanel
         if (state.Close()) Hide(reason);
     }
 
-    /// <summary>The app is quitting: the panel closes and the icon stops opening it, as the Mac's tear-down does.</summary>
+    /// <summary>The app is quitting: the panel closes and the icon stops opening it, as the Mac's tear-down does, unless the quit waits for the helpers.</summary>
     public void Stop()
     {
         stopped = true;
@@ -139,7 +141,7 @@ internal sealed partial class QuickPanel
         PanelJournal.Write("panel action " + what);
 #endif
         CloseFor(PanelClosed.MainWindow);
-        then();
+        if (!stopped) then(); // while the app quits only Stop waiting does anything
     }
 
     private void Open(PanelInput by)

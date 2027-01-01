@@ -224,6 +224,8 @@ public sealed partial class MainWindow : Window
 
     internal string StartupText => StartupBar.IsOpen ? StartupBar.Message : "";
 
+    internal Button StartupButton => StartupRetry;
+
     /// <summary>The startup line's button, for the launch check; empty when there is none.</summary>
     internal string StartupAction => StartupBar.IsOpen && StartupRetry.Visibility == Visibility.Visible ? (string)StartupRetry.Content : "";
 

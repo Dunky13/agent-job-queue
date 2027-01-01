@@ -116,7 +116,7 @@ internal sealed class JobRowView : UserControl, IDetailRow
         UseSystemFocusVisuals = true;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         Tapped += (_, args) => OnTapped(args.OriginalSource as DependencyObject, Modifiers());
-        KeyDown += (_, args) => args.Handled = OnKey(args.Key, args.OriginalSource, Modifiers());
+        KeyDown += (_, args) => args.Handled = OnKey(args.Key, args.OriginalSource, Modifiers(), args.KeyStatus.WasKeyDown);
         SizeChanged += (_, args) =>
         {
             var narrow = args.NewSize.Width < LabelledActionsWidth;
@@ -225,7 +225,7 @@ internal sealed class JobRowView : UserControl, IDetailRow
         return true;
     }
 
-    /// <summary>Shows the job's detail: a click on the row, Enter or Space on it, its menu's Show details, or UI Automation's Invoke.</summary>
+    /// <summary>Shows the job's detail: a click on the row, Enter on it (or Space where the row cannot be picked), its menu's Show details, or UI Automation's Invoke.</summary>
     public void Activate(bool moveFocus = true) => commands.Show(Job, moveFocus);
 
     /// <summary>
@@ -244,9 +244,11 @@ internal sealed class JobRowView : UserControl, IDetailRow
     /// Enter on the row itself shows the detail. Space picks a row that can be picked (with Shift, from the last pick), and shows the detail of any other.
     /// On one of the row's buttons both are the button's. True when handled.
     /// </summary>
-    internal bool OnKey(Windows.System.VirtualKey key, object? source, Windows.System.VirtualKeyModifiers keys = default)
+    internal bool OnKey(Windows.System.VirtualKey key, object? source, Windows.System.VirtualKeyModifiers keys = default, bool repeat = false)
     {
         if (key is not (Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Space) || !ReferenceEquals(source, this)) return false;
+        // A held Space repeats: it must not flip the pick on and off.
+        if (repeat && key == Windows.System.VirtualKey.Space) return true;
         if (key == Windows.System.VirtualKey.Enter || !commands.Pick(Job, keys)) Activate();
         return true;
     }

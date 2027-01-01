@@ -289,10 +289,11 @@ try {
   Write-Host 'frame check self-test: blank, still-changing and duplicate frames do not settle, a drawn unchanged one does; a sparse page settles only through parts that are drawn.'
 } finally { $probe.Dispose() }
 
-# $Prove is the page proof the case asserts: 'system' (the System page's), 'scheduling', 'general' and 'agents' (theirs, with a UI Automation read of the controls), 'agent-rows' (the Agents page over the answer in $AgentsFile: its rows and switches read in the process and from outside it), 'agents-unavailable' (its first read failing with the injected sentence in $AgentsFile), 'agents-input' and 'agents-input-refused' (the same page driven by real key presses, read from the journal the app writes), 'meters' (the Queue page's meters and notes), 'hint' (its advice hint) or 'login' (a recorded sign-in state, which $Login describes: the switch, whether it can be used, whether Startup apps is offered and the sentence). $FixturePath and $Now
-# replace the Mac's recorded queue and its clock pin; $Jobs and $Rows are what that recording holds.
 # The startup line while a quit waits for the helpers (PanelStartup.Finishing).
 $finishingLine = 'Waiting for the helpers to finish…'
+
+# $Prove is the page proof the case asserts: 'system' (the System page's), 'scheduling', 'general' and 'agents' (theirs, with a UI Automation read of the controls), 'agent-rows' (the Agents page over the answer in $AgentsFile: its rows and switches read in the process and from outside it), 'agents-unavailable' (its first read failing with the injected sentence in $AgentsFile), 'agents-input' and 'agents-input-refused' (the same page driven by real key presses, read from the journal the app writes), 'meters' (the Queue page's meters and notes), 'hint' (its advice hint), 'queue-input' (picking waiting jobs with real keys and clicks, read from the journal) or 'login' (a recorded sign-in state, which $Login describes: the switch, whether it can be used, whether Startup apps is offered and the sentence). $FixturePath and $Now
+# replace the Mac's recorded queue and its clock pin; $Jobs and $Rows are what that recording holds.
 function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false, [string]$Prove = '', [string]$FixturePath = '', [string]$Now = '', [int]$Jobs = 3, [int]$Rows = 3, [hashtable]$Login = @{}, [string]$AgentsFile = '') {
   $report = Join-Path $Output "$Name.json"
   # The side files a case writes beside its report (the journal, the release of a held change) go with it, so a rerun into the same directory starts clean.
@@ -601,6 +602,39 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That (@($uia | Where-Object { $null -ne $_.toggle }).Count -eq 0) "UI Automation shows a switch although Go gave no agents: $(@($uia | ForEach-Object { $_.name }) -join ', ')."
       Assert-That (@($uia | Where-Object { $_.name -eq 'Queue instructions' }).Count -eq 0) 'UI Automation shows the Other harness disclosure although Go gave no agents.'
     }
+    if ($Prove -eq 'queue-input') {
+      # Picking as a person does it, so the page's own reading of Space, Shift and Ctrl runs: each step waits for the count the app says.
+      $journal = "$report.journal"
+      $uiaScript = Join-Path $PSScriptRoot 'test-windows-app-uia.ps1'
+      function Count-Said([string]$What) { if (Test-Path $journal) { @(Get-Content $journal | Where-Object { $_ -eq "said $What" }).Count } else { 0 } }
+      function Wait-Said([string]$What, [int]$Times, [string]$Step) { Wait-Until { (Count-Said $What) -ge $Times } 20 "${Name}: $Step did not say '$What' within 20 seconds: $(Get-Content $journal -ErrorAction SilentlyContinue | Out-String)" }
+      function Give-Keyboard([string]$Control) {
+        $focus = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uiaScript -ProcessId $process.Id -Focus $Control) | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw "${Name}: the keyboard could not be put on '$Control'." }
+        Assert-That ([bool]$focus.focused) "'$Control' did not take the keyboard."
+        return $focus
+      }
+      [void][Native]::SetForegroundWindow($process.MainWindowHandle)
+      [void](Give-Keyboard 'Select job 103')
+      [System.Windows.Forms.SendKeys]::SendWait(' ')
+      Wait-Said '1 selected' 1 'Space on the checkbox of job 103'
+      $box = Give-Keyboard 'Select job 102'
+      $x = [int]($box.x + $box.width / 2); $y = [int]($box.y + $box.height / 2)
+      [Flyouts]::Key($VK.Shift, $true)
+      try { [Flyouts]::Click($x, $y); Wait-Said '2 selected' 1 'Shift+click on the checkbox of job 102' } finally { [Flyouts]::Key($VK.Shift, $false) }
+      # The row itself, right of its checkbox: Ctrl+click picks and opens nothing.
+      [Flyouts]::Key($VK.Ctrl, $true)
+      try { [Flyouts]::Click([int]($box.x + $box.width + 60), $y); Wait-Said '1 selected' 2 'Ctrl+click on the row of job 102' } finally { [Flyouts]::Key($VK.Ctrl, $false) }
+      # Shift+Tab from the checkbox is the row. Space held for two key presses picks once.
+      [void](Give-Keyboard 'Select job 102')
+      [System.Windows.Forms.SendKeys]::SendWait('+{TAB}')
+      [Flyouts]::Key(0x20, $true); [Flyouts]::Key(0x20, $true); [Flyouts]::Key(0x20, $false)
+      Wait-Said '2 selected' 2 'Space on the row of job 102'
+      [void](Give-Keyboard 'Clear')
+      [System.Windows.Forms.SendKeys]::SendWait(' ')
+      Wait-Said 'Selection cleared' 1 'Clear'
+      Assert-That ((Count-Said '1 selected') -eq 2) "a held Space flipped the pick: $(Get-Content $journal | Out-String)"
+    }
     if ($Prove -in 'agents-input', 'agents-input-refused') {
       # Real key presses, as a person at the keyboard makes them: the switch is given the keyboard through UI Automation, Space is sent to the foreground window,
       # and the script waits on the journal the app writes (what its recorded controller received, what it finished and what it said to a screen reader), never a
@@ -704,8 +738,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
         throw "${Name}: the quick panel proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$($proof.Seen | ConvertTo-Json -Compress)"
       }
-      # Exactly the checks the proof has (a count, so a check that silently does not run fails here): 63.
-      Assert-That ($checks.Count -eq 63) "the quick panel proof ran $($checks.Count) checks, expected 63."
+      # Exactly the checks the proof has (a count, so a check that silently does not run fails here): 72.
+      Assert-That ($checks.Count -eq 72) "the quick panel proof ran $($checks.Count) checks, expected 72."
       $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
       if ($failed.Count -gt 0) { throw "${Name}: the quick panel failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)" }
     }
@@ -1069,6 +1103,9 @@ public static class Flyouts {
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
   // A click as the mouse makes it: the pointer moves there, the left button goes down and comes up.
   public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); mouse_event(0x4, 0, 0, 0, UIntPtr.Zero); }
+  [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+  // One key going down or coming up, for a key held while the mouse clicks, or held long enough to repeat.
+  public static void Key(int key, bool down) { keybd_event((byte)key, 0, down ? 0u : 2u, UIntPtr.Zero); }
 
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct HIGHCONTRAST { public uint cbSize; public uint dwFlags; public string lpszDefaultScheme; }
   [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SystemParametersInfoW")] private static extern bool SystemParametersInfo(uint action, uint param, ref HIGHCONTRAST value, uint flags);
@@ -1573,6 +1610,7 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "queue-$theme" @('--theme', $theme, '--revisit') $false $true
   # Both waiting jobs picked: the checkboxes and the bar below the lists, also in a narrow window.
   Invoke-Case "queue-selection-$theme" @('--theme', $theme, '--pick-waiting') $false
+  if ($theme -eq 'light') { Invoke-Case 'queue-input' @('--page', 'Queue', '--journal') $false $false '' $false $false 'queue-input' }
   Invoke-Case "queue-selection-narrow-$theme" @('--theme', $theme, '--pick-waiting', '--window-width', '700') $false
   Invoke-Case "start-now-$theme" @('--theme', $theme, '--confirm', 'start') $true
   # The running job's detail beside the page, with its output: the Mac's inspector.

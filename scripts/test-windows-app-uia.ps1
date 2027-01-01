@@ -100,7 +100,9 @@ if ($Focus) {
   $target = $window.FindAll('Descendants', [System.Windows.Automation.Automation]::ControlViewCondition) | Where-Object { $_.Current.Name -eq $Focus -and $_.Current.IsKeyboardFocusable } | Select-Object -First 1
   if ($null -eq $target) { throw "UI Automation has no keyboard-focusable control named '$Focus'." }
   $target.SetFocus()
-  ConvertTo-Json -Compress -InputObject ([pscustomobject]@{ name = $Focus; focused = $target.Current.HasKeyboardFocus })
+  # Where it is on screen, for a case that clicks it with the mouse.
+  $box = $target.Current.BoundingRectangle
+  ConvertTo-Json -Compress -InputObject ([pscustomobject]@{ name = $Focus; focused = $target.Current.HasKeyboardFocus; x = $box.X; y = $box.Y; width = $box.Width; height = $box.Height })
   exit 0
 }
 if ($Controls) {

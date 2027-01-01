@@ -20,7 +20,7 @@ namespace AgentQueue.Pages;
 /// and buttons and never replaces a row, and the keyboard and Narrator keep their place. A row that moves is
 /// removed from its stack and inserted again (never re-parented while attached), and Narrator hears "item x of y"
 /// from each row's set position and size. A row opens the job's detail in a
-/// column beside the page (a click, or Enter or Space on the row, or "Show details" in its menu); its actions are
+/// column beside the page (a click, Enter on the row, Space on a row that cannot be picked, or "Show details" in its menu); its actions are
 /// trailing buttons and a context menu, as ADR 0008 requires, with the Mac's labels. Above the lists are the queue's
 /// controls (the parallel limit, the scheduling mode and Drain) and below them the last change, as on the Mac.
 /// </summary>
@@ -539,8 +539,6 @@ internal sealed partial class QueuePage : UserControl
             var job = jobs[i];
             if (!rows.TryGetValue((list, job.Id), out var row)) rows[(list, job.Id)] = row = new JobRowView(new RowCommands(RequestChangeAsync, ShowDetails, OpenLog, chosen => openLearning(chosen.Resources?.Learning?.Id ?? ""), Pick, chosen => selection.Anchor(chosen.Id)));
             row.Update(job, enabled);
-            // Only a waiting row shows a checkbox.
-            row.SetPicked(list == JobList.Waiting && selection.CanPick(job.Id), selection.IsPicked(job.Id));
             var at = section.Items.IndexOf(row);
             if (at != i)
             {
@@ -578,6 +576,7 @@ internal sealed partial class QueuePage : UserControl
         if (keys.HasFlag(Windows.System.VirtualKeyModifiers.Shift)) selection.ExtendTo(job.Id, [.. waiting.Items.Select(r => r.Job.Id)], keys.HasFlag(Windows.System.VirtualKeyModifiers.Control));
         else selection.Toggle(job.Id);
         ShowSelection();
+        SaySelection();
         return true;
     }
 
@@ -585,7 +584,11 @@ internal sealed partial class QueuePage : UserControl
     {
         selection.Clear();
         ShowSelection();
+        SaySelection();
     }
+
+    // A pick changes a row, its checkbox and the bar, none of which need have the screen reader's attention: the person's own picks are said.
+    private void SaySelection() => Announce.Say(footer, selection.Selected.Count is var count and > 0 ? SelectionWords.Count(count) : SelectionWords.Cleared, refusal: false);
 
     // The rows' checkboxes and the bar, from the selection model.
     private void ShowSelection()
@@ -599,8 +602,12 @@ internal sealed partial class QueuePage : UserControl
             // The bar never takes the keyboard with it: it goes to a job it was about, else Refresh.
             if (ReferenceEquals(focused, clearSelection) || ReferenceEquals(focused, moveToTop) || ReferenceEquals(focused, moveToEnd))
             {
+                // A moved job that folded away leaves the fold's toggle, as a single job does; the page header, which would scroll the page away, is the last resort.
                 var back = barJobs.Select(id => rows.Values.FirstOrDefault(r => r.Job.Id == id)).FirstOrDefault(r => r is not null);
-                if (back is null || !back.Focus(FocusState.Programmatic)) _ = refresh.Focus(FocusState.Programmatic);
+                var placed = back?.Focus(FocusState.Programmatic) == true
+                    || waiting.Fold.Visibility == Visibility.Visible && waiting.Fold.Focus(FocusState.Programmatic)
+                    || rows.Values.FirstOrDefault()?.Focus(FocusState.Programmatic) == true;
+                if (!placed) _ = refresh.Focus(FocusState.Programmatic);
             }
             selectionBar.Visibility = Visibility.Collapsed;
             return;
@@ -984,6 +991,9 @@ internal sealed partial class QueuePage : UserControl
         Open(notice, true);
         // The template exists once the bar is measured, and WinUI names its close button then: name it again, now.
         Ui.NamePartsNow(notice, NoticeParts);
+        // The change may have been asked for far down the page, or from the bar below it: the sentence is brought into view.
+        notice.UpdateLayout();
+        notice.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
         Announce.Say(notice, message, refusal: true);
     }
 

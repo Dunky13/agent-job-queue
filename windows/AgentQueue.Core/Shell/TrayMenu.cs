@@ -29,7 +29,7 @@ public static class TrayMenuItems
             if (startup.CanStopWaiting) items.Add(new TrayMenuItem(TrayMenuKind.StopWaiting, PanelStartup.StopWaiting));
             items.Add(new TrayMenuItem(TrayMenuKind.Separator, ""));
         }
-        // Stop waiting is offered only while the app quits, when opening a window or quitting again would do nothing.
+        // Stop waiting is offered only while the app quits, and then nothing else acts: the app takes no other command.
         if (startup.CanStopWaiting)
         {
             items.Add(new TrayMenuItem(TrayMenuKind.QuitNote, QuitExplanation, Enabled: false));

@@ -361,7 +361,7 @@ internal sealed partial class PanelView : UserControl
             failure.Title = model.ErrorTitle;
             failure.Message = model.ErrorMessage + (model.ErrorNote is { } note ? "\n" + note : "");
         }
-        var actionable = !failed;
+        var actionable = !failed && model.Startup?.CanStopWaiting != true; // a quit that waits for the helpers changes nothing else
         resumeState = queue?.Actions?.Resume;
         Open(paused, queue?.PausedText is { Length: > 0 });
         paused.Message = queue?.PausedText ?? "";

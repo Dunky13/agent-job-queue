@@ -11,7 +11,10 @@ public static class SelectionWords
     public const string TopHelp = "Run the selected jobs next, in the order they have", EndHelp = "Run the selected jobs last, in the order they have";
 
     /// <summary>What a row says of itself to a screen reader while it is picked.</summary>
-    public const string Picked = "Selected";
+    public const string Picked = "Picked to move";
+
+    /// <summary>Said when the last pick goes.</summary>
+    public const string Cleared = "Selection cleared";
 
     public static string Checkbox(int id) => $"Select job {id.ToString(CultureInfo.InvariantCulture)}";
     public static string Count(int count) => $"{count.ToString(CultureInfo.InvariantCulture)} selected";
