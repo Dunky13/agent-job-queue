@@ -49,6 +49,21 @@ None of this was done here, and none of it is done by the code.
 - **The page** (`UpdatesPage.Proof.cs`, `windows-app` job): the proof walks check, up to date, available with notes, the links, a failed download, downloading, cancel, waiting, the choice kept and refused, and the install through the real controls; captures in light, dark and narrow for every state (`updates-*`), including the page of a real test-hook build, which never checks.
 - **End to end** (`scripts/test-windows-update.ps1`, job `windows-update`): two builds of the real app that trust a throwaway key and read a local HTTPS feed; build 11 is installed, a queue job runs through it, UI Automation presses Check for Updates… and Install Update, and build 12 is installed and running, finished the update, and the job, its `agent-heavy run` and the daemon survived.
 
+## Evidence (PR #276, Windows jobs at 373abc75)
+
+| Spec check | Where | Test |
+|---|---|---|
+| The page in each state (checking, up to date, available with notes, downloading, waiting, waiting failed, failed, install failed, last install not finished, untracked, pull request, no key, test build), light, dark and narrow | `windows-app` (artifact `Windows-app-<attempt>`: `updates-*`) | `scripts/test-windows-app.ps1`, cases `updates-*` |
+| The page's proof: no network on opening, the flow through the real controls, the menu's lines, the choice kept and refused, contrast | `windows-app` | `updates-proof-*`, `UpdatesPage.Proof.cs` (25 checks or more) |
+| An update from build N to N+1 while a job runs: the job, its `agent-heavy run` and the daemon survive, the new build runs and finishes the update | `windows-update` (artifact `Windows-update-<attempt>`) | `scripts/test-windows-update.ps1` |
+| Tampered feed, tampered signature, wrong key, older build, truncated and oversize download, file swapped after the check, http URL, redirect to http | `windows-app-tests`, and the macOS-independent Core tests | `UpdateSourceTests`, `UpdateInstallTests` |
+| Windows' own Authenticode check accepts Microsoft's signed program and refuses an unsigned one | `windows-app-tests` | `WindowsOwnCheckAcceptsASignedProgram...` |
+| The feed: written, signed, verified with both formats, nothing without an installer; the workflow's switched-off state | `tooling-tests`, Go | `internal/pages/windows_feed_test.go`, `TestWindowsFeedIsSwitchedOffWithoutTheOwnersKey` |
+
+## Landing order
+
+#272 merges cleanly with this branch (the payload's `THIRD-PARTY-NOTICES.md` is listed by its file list). #275 draws the tray menu from one list in Core: `feat/windows-updates-on-275` is this branch with #275 merged and `TrayMenuItems.For(startupLine, canRetry, updates)` taking the update lines (two new kinds, `InstallUpdate` and `UpdateWaiting`, and a Core test); when #275 is on main, merge main into this branch and take that resolution.
+
 ## Found by the first Windows run
 
 A cancelled download deleted its temporary file while the download still held it open (Windows refuses; fixed by ending the download first); the page asked for the keyboard focus before it was shown (a crash in the captures); a local feed's own port was refused as a link (the end-to-end update never saw build 12); an indeterminate progress bar never lets a capture settle (paused in test-hook captures).
