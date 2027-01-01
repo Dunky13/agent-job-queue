@@ -215,64 +215,75 @@ public partial class App : Application, IDisposable
         return done.Task;
     }
 
-    // Every way the quit can go is bounded and ends the process (QuitSteps): the helpers stop gracefully (supervise ends them, within its own bounds); running jobs are not
-    // the app's to stop. Quit twice, or Quit from the menu and a hook, is one quit. The single-instance lock is the last thing given up, by the process ending, so no second app
-    // can start beside one that is still alive.
-    private static readonly TimeSpan QuitBudget = TimeSpan.FromMinutes(2), ExitGrace = TimeSpan.FromSeconds(10), ShortStep = TimeSpan.FromSeconds(5), AssistStep = TimeSpan.FromSeconds(20);
+    // Every way the quit can go ends the process (QuitSteps). The helpers are asked to stop first, off the UI thread, so a UI thread that blocks later cannot keep them from being asked;
+    // they stop gracefully (supervise ends them, within its own bounds), and running jobs are not the app's to stop. Quit twice, or Quit from the menu and a hook, is one quit. The
+    // single-instance lock goes with the process, so no second app can start beside one that is still alive; the process is ended by Exit, and by a watchdog if Exit does not do it.
+    private static readonly TimeSpan QuitBudget = TimeSpan.FromMinutes(2), ExitGrace = TimeSpan.FromSeconds(10), AssistStep = TimeSpan.FromSeconds(20);
+
+    private Task<StopOutcome>? helpersStopping;
 
     private async Task QuitAsync(TimeSpan? grace)
     {
         if (Interlocked.Exchange(ref quitting, 1) == 1) return;
         SingleInstance.BeginQuitting(); // a launch from here on is told so, and does not start a second app beside this one
-        // Over every step's bound together: a UI thread that is stuck in a step cannot keep the process alive past this. The helpers end with it (the Job Object closes).
-        QuitSteps.EndsProcess(QuitBudget, EndNow);
-        // Out of the handler that asked (the menu's Closed event, a button's Click), which stands on what the steps close.
-        await Task.Yield();
-        var steps = new QuitSteps(Fault.Note);
-        await steps.RunAsync("the flyouts", () => { flyouts?.Stop(); return Task.CompletedTask; }, ShortStep); // the panel and the menu close, and the icon opens nothing while the helpers stop
-        // A harness that Ask agent started is ended with its whole tree and its private directory removed before anything else is: it is nobody's to keep.
-        if (window is { } assisting) await steps.RunAsync("Ask agent", assisting.QuitAssistAsync, AssistStep);
 #if TEST_HOOKS
         var alive = supervisor is { } known ? RecordHelpers(known) : null; // as they stand at the moment of quitting
 #endif
-        if (supervisor is { } stopping)
+        if (supervisor is { } stopping) helpersStopping = Task.Run(() => stopping.StopAsync(grace));
+        // Over every step together: a UI thread that is stuck in one cannot keep the process alive past this. The helpers were asked first, and are given their own grace.
+        QuitSteps.EndsProcess(QuitBudget, () => EndAfterHelpers(grace));
+        // Out of the handler that asked (the menu's Closed event, a button's Click), which stands on what the steps close.
+        await Task.Yield();
+        var steps = new QuitSteps(Fault.Note);
+        steps.Run("the flyouts", () => flyouts?.Stop()); // the panel and the menu close, and the icon opens nothing while the helpers stop
+        // A harness that Ask agent started is ended with its whole tree and its private directory removed: it is nobody's to keep.
+        if (window is { } assisting) await steps.RunAsync("Ask agent", assisting.QuitAssistAsync, AssistStep);
+        if (helpersStopping is { } stoppingHelpers)
         {
             var bound = (grace ?? HelperSupervisor.GracefulStop) + TimeSpan.FromSeconds(10);
 #if TEST_HOOKS
             StopOutcome? outcome = null;
-            await steps.RunAsync("the helpers", async () => outcome = await stopping.StopAsync(grace), bound);
+            await steps.RunAsync("the helpers", async () => outcome = await stoppingHelpers, bound);
             if (outcome is { } stopped) RecordQuit(alive, stopped);
 #else
-            await steps.RunAsync("the helpers", () => stopping.StopAsync(grace), bound);
+            await steps.RunAsync("the helpers", () => stoppingHelpers, bound);
 #endif
         }
-        await steps.RunAsync("the icon", () => { Dispose(); return Task.CompletedTask; }, ShortStep);
+        steps.Run("the icon", Dispose);
         // Every window the app owns is closed for good, so none is kept alive by a page, a dialog or a flyout that was open.
-        await steps.RunAsync("the flyout windows", () => { flyouts?.CloseWindows(); return Task.CompletedTask; }, ShortStep);
-        await steps.RunAsync("the window", () => { window?.CloseForQuit(); return Task.CompletedTask; }, ShortStep);
+        steps.Run("the flyout windows", () => flyouts?.CloseWindows());
+        steps.Run("the window", () => window?.CloseForQuit());
         QuitSteps.EndsProcess(ExitGrace, EndNow);
-        try
-        {
-            Exit();
-        }
-        catch (Exception error)
-        {
-            Fault.Note($"Quit: Exit failed: {error}");
-        }
+        steps.Run("Exit", Exit);
     }
 
-    // The last resort of a quit: the lock is given up, then the process ends.
+    // The watchdog of the whole quit, off the UI thread (which may be what is stuck): the helpers were asked to stop when the quit began, and are given their own grace before
+    // the process ends, so the job that holds them is closed only after that.
+    private void EndAfterHelpers(TimeSpan? grace)
+    {
+        try
+        {
+            helpersStopping?.Wait((grace ?? HelperSupervisor.GracefulStop) + TimeSpan.FromSeconds(10));
+        }
+        catch (AggregateException error)
+        {
+            Fault.Note($"Quit: the helpers did not stop cleanly: {error.GetBaseException()}");
+        }
+        EndNow();
+    }
+
+    // The last resort of a quit. TerminateProcess, not Environment.Exit: Exit runs code that can wait for a thread that is stuck, and the lock must go with the process, not before it.
     private static void EndNow()
     {
         Fault.Note("Quit: the process was still running after the quit; ending it.");
-        SingleInstance.Release();
-        Environment.Exit(0);
+        _ = NativeMethods.TerminateProcess(NativeMethods.GetCurrentProcess(), 0);
     }
 
     // The helpers' startup: the tray menu's line and Retry, the window's bar, and the tooltip while they are not ready.
     private void OnSupervisorChanged()
     {
-        if (supervisor is not { } helpers || tray is null) return;
+        // A change that comes after the quit began (the helpers stopping) has nothing left to show: the window and the icon are closing.
+        if (disposed || Volatile.Read(ref quitting) == 1 || supervisor is not { } helpers || tray is null) return;
         var failed = helpers.Startup == Startup.Failed;
         tray.SetStartup(helpers.Startup is Startup.Starting or Startup.Failed ? helpers.Message : "", failed);
         window?.ShowStartup(helpers.Startup, helpers.Message, helpers.RetryAsync);

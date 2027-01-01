@@ -16,6 +16,9 @@ internal static class Fault
     public static void Report(Exception error)
     {
         if (Interlocked.Exchange(ref reporting, 1) == 1) return;
+        // A launch from here on is told the app is stopping, never handed to an app that has failed, and the lock stays until the process ends.
+        var quitting = SingleInstance.IsQuitting;
+        SingleInstance.BeginQuitting();
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
@@ -25,6 +28,8 @@ internal static class Fault
         {
             // The message below still carries the error; a log that cannot be written must not hide it.
         }
+        // A quit is under way: its steps and its watchdog end the process, and a box here would hold it open.
+        if (quitting) return;
         (Application.Current as App)?.Dispose();
         _ = NativeMessage.Show("Agent Queue stopped", $"{error.Message}{Environment.NewLine}{Environment.NewLine}Details: {LogPath}");
         Environment.Exit(1);
