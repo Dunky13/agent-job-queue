@@ -52,6 +52,7 @@ public partial class App
             ["rows"] = kind == "panel" ? flyouts.Panel.View?.Rows.Select(r => r.TitleText) : flyouts.Menu.Rows,
             ["startup"] = flyouts.Panel.View?.StartupText,
             ["previous"] = flyouts.Panel.Previous.ToInt64(),
+            ["dwm"] = flyouts.Panel.Handle == IntPtr.Zero ? null : FlyoutWindow.Frames.GetValueOrDefault(flyouts.Panel.Handle),
             ["panelHandle"] = flyouts.Panel.Handle.ToInt64(),
             ["menuHandle"] = flyouts.Menu.Handle.ToInt64(),
         }));
