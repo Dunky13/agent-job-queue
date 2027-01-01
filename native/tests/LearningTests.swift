@@ -338,11 +338,71 @@ private func checkLearningFixtures(_ check: (Bool, String) throws -> Void) throw
     try check(nullable.isSubset(of: present), "every nullable key is non-null in some fixture (null only: \(nullable.subtracting(present).sorted()))")
 }
 
+/// The corrections fields' numbers, with the same tables as Linux (`a_typed_number_is_never_guessed`) and Windows (`LearningChangeTests`): a number is read from what was
+/// typed and never from the region, so "1.024" is never a thousand on a Dutch Mac and "1,024" never one on an English Mac.
+@MainActor
+private func checkLearningNumbers(_ check: (Bool, String) throws -> Void) throws {
+    typealias Result = LearningNumbers.Result
+    let english = LearningDecimalSign(Locale(identifier: "en_US")), dutch = LearningDecimalSign(Locale(identifier: "nl_NL"))
+    try check(english == .point && dutch == .comma, "A region's decimal sign is a point, or a comma where it uses one")
+    let values: [(String, Result)] = [
+        ("", .blank), ("   ", .blank), ("2", .value(2)), ("1.5", .value(1.5)), ("1,5", .value(1.5)), ("0.125", .value(0.125)), ("0,125", .value(0.125)),
+        ("00,125", .value(0.125)), (".125", .value(0.125)), ("5.", .value(5)), (" 12 ", .value(12)), ("1024", .value(1024)), ("1.1250", .value(1.125)),
+        ("1,1250", .value(1.125)), ("1,02", .value(1.02)), ("12.34", .value(12.34)), ("1234.567", .value(1234.567)),
+        ("1.024", .ambiguous), ("1,024", .ambiguous), ("12.288", .ambiguous), ("12,288", .ambiguous), ("123,456", .ambiguous), ("1.125", .ambiguous),
+        ("10,000", .ambiguous), ("100.000", .ambiguous), ("01,024", .ambiguous), ("999,999", .ambiguous),
+        ("1,234.567", .invalid), ("1.234,5", .invalid), ("1,234,567", .invalid), ("1..5", .invalid), ("0", .invalid), ("0.0", .invalid), ("0,000", .invalid),
+        ("-1", .invalid), ("+1", .invalid), ("1e3", .invalid), ("1E3", .invalid), ("1 000", .invalid), ("1 024", .invalid), ("abc", .invalid), (".", .invalid),
+        (",", .invalid), ("٣", .invalid), ("１２", .invalid), ("4 GiB", .invalid), ("inf", .invalid), ("NaN", .invalid),
+    ]
+    for (text, want) in values {
+        // The same in every region: a separator is a decimal sign wherever the person lives.
+        for sign in [english, dutch] {
+            let got = LearningNumbers.parse(text, sign: sign)
+            try check(got == want, "\"\(text)\" reads \(got) with \(sign.shown) as the sign, want \(want)")
+        }
+    }
+    let arabic = LearningDecimalSign(Locale(identifier: "ar_EG"))
+    try check(arabic.shown == "." && arabic.also == "٫" && LearningNumbers.parse("1٫5", sign: arabic) == .value(1.5) && LearningNumbers.parse("1٫024", sign: arabic) == .ambiguous,
+        "A region's own other sign is read as a decimal point, and shown as a point")
+    for (value, sign, shown) in [(1.125, english, "1.1250"), (1.125, dutch, "1,1250"), (2.0, english, "2"), (3.5, dutch, "3,5"), (0.125, english, "0.125"), (0.125, dutch, "0,125"),
+                                 (1024.0, english, "1024"), (12.288, english, "12.2880"), (1234.567, english, "1234.567"), (1e-12, english, "0.000000000001"),
+                                 (1e-13, english, "0.0000000000001"), (1e-20, english, "0.00000000000000000001"), (1.0000000000004, english, "1")] {
+        try check(LearningNumbers.text(value, sign: sign) == shown, "\(value) is shown \(LearningNumbers.text(value, sign: sign)) with \(sign.shown), want \(shown)")
+    }
+    // Nothing shown is a text the parser refuses, in either sign.
+    let sweep = (1...3000).map { Double($0) / 8 } + (1...400).map(Double.init) + [0.1, 0.2, 0.3, 1.0 / 3, 2.0 / 3, 1e-9, 7.77777, 1099.511627776]
+    for value in sweep {
+        for sign in [english, dutch] {
+            let shown = LearningNumbers.text(value, sign: sign)
+            guard case .value(let read) = LearningNumbers.parse(shown, sign: sign), abs(read - value) <= max(1e-12, value * 1e-12) else {
+                throw ClientError.message("\(value) is shown \(shown), which is read as \(LearningNumbers.parse(shown, sign: sign))")
+            }
+        }
+    }
+    try check(LearningNumbers.hint("1,024", sign: dutch) == "‘1,024’ could mean a thousand or a fraction. Write a thousand as 1024, and the fraction with another digit, as 1,0240."
+        && LearningNumbers.hint("1.024", sign: dutch) == "‘1.024’ could mean a thousand or a fraction. Write a thousand as 1024, and the fraction with another digit, as 1,0240."
+        && LearningNumbers.hint(" 12.288 ", sign: english) == "‘12.288’ could mean a thousand or a fraction. Write a thousand as 12288, and the fraction with another digit, as 12.2880.",
+        "A number that could be a thousand says how to write each, in the person's decimal sign")
+    // An untouched field is the stored number in the new unit, exactly; a typed number is converted as typed; anything else is left alone.
+    let stored: Int64 = 1_207_959_552 // 1.125 GiB
+    try check(LearningNumbers.switchUnit(storedBytes: stored, text: "1.1250", from: LearningMemoryUnit.gib.bytes, to: LearningMemoryUnit.mib.bytes, sign: english) == "1152"
+        && LearningNumbers.switchUnit(storedBytes: stored, text: "1152", from: LearningMemoryUnit.mib.bytes, to: LearningMemoryUnit.gib.bytes, sign: english) == "1.1250"
+        && LearningNumbers.switchUnit(storedBytes: stored, text: "1,1250", from: LearningMemoryUnit.gib.bytes, to: LearningMemoryUnit.mib.bytes, sign: dutch) == "1152"
+        && LearningNumbers.switchUnit(storedBytes: stored, text: "2", from: LearningMemoryUnit.gib.bytes, to: LearningMemoryUnit.mib.bytes, sign: english) == "2048"
+        && LearningNumbers.switchUnit(storedBytes: stored, text: "512", from: LearningMemoryUnit.mib.bytes, to: LearningMemoryUnit.gib.bytes, sign: dutch) == "0,5"
+        && LearningNumbers.switchUnit(storedBytes: stored, text: "abc", from: LearningMemoryUnit.gib.bytes, to: LearningMemoryUnit.mib.bytes, sign: english) == nil
+        && LearningNumbers.switchUnit(storedBytes: stored, text: "1.024", from: LearningMemoryUnit.gib.bytes, to: LearningMemoryUnit.mib.bytes, sign: dutch) == nil
+        && LearningNumbers.switchUnit(storedBytes: nil, text: "", from: LearningMemoryUnit.gib.bytes, to: LearningMemoryUnit.mib.bytes, sign: english) == nil,
+        "A unit switch converts the exact stored number when untouched, and a typed number as typed")
+}
+
 @main
 struct LearningTests {
     @MainActor static func main() async throws {
         try checkLearningFixtures(check)
         try checkSharedCopy(check)
+        try checkLearningNumbers(check)
         try checkStatusFixtures(check)
         guard let transparent = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
@@ -381,6 +441,35 @@ struct LearningTests {
         try check(learningMemoryFloor(1).hasSuffix(" bytes") && learningMemoryFloor(1_048_576).hasSuffix(" MiB") &&
             learningMemoryFloor(1_073_741_824).hasSuffix(" GiB"),
             "Explicit RAM floor labels use byte or MiB units for values below one GiB")
+        // With Dutch settings, the region that reads "1.024" as a thousand: the store refuses it with the hint and shows and keeps numbers in its own sign.
+        let dutchData = try JSONEncoder().encode(testDetail(memory: 1_207_959_552, cpu: 2.125))
+        let dutchStore = LearningStore(command: { _ in dutchData })
+        dutchStore.locale = Locale(identifier: "nl_NL")
+        await dutchStore.select(sourceID)?.value
+        try check(dutchStore.draftMemory == "1,1250" && dutchStore.draftCPU == "2,1250",
+            "Untouched minimums are shown in the region's decimal sign, with a fourth decimal where three would read as a thousand")
+        let dutchUntouched = try dutchStore.editPayload()
+        try check(dutchUntouched.memoryFloorBytes == 1_207_959_552 && dutchUntouched.cpuFloorCores == 2.125,
+            "Untouched minimums are sent back exactly, whatever the region")
+        dutchStore.changeMemoryUnit(.mib)
+        try check(dutchStore.draftMemory == "1152", "An untouched memory field switches unit from the exact stored number")
+        dutchStore.changeMemoryUnit(.gib)
+        try check(dutchStore.draftMemory == "1,1250", "An untouched memory field switches back to the same text")
+        for typed in ["1.024", "1,024"] {
+            dutchStore.draftMemory = typed
+            try check((try? dutchStore.editPayload()) == nil, "\(typed) is refused, not read as a thousand or as 1.024")
+            do { _ = try dutchStore.editPayload() } catch {
+                try check(error.localizedDescription == "‘\(typed)’ could mean a thousand or a fraction. Write a thousand as 1024, and the fraction with another digit, as 1,0240.",
+                    "The refusal is the hint, with the fraction written in the region's sign")
+            }
+            dutchStore.changeMemoryUnit(.mib)
+            try check(dutchStore.draftMemory == typed, "A number that cannot be read is left as typed by a unit switch")
+            dutchStore.changeMemoryUnit(.gib)
+        }
+        dutchStore.draftMemory = "1.5"
+        dutchStore.draftCPU = "2,5"
+        let dutchTyped = try dutchStore.editPayload()
+        try check(dutchTyped.memoryFloorBytes == 1_610_612_736 && dutchTyped.cpuFloorCores == 2.5, "A point or a comma is a decimal sign in any region")
         let tiny = testDetail(memory: 1, cpu: 1e-20)
         let tinyData = try JSONEncoder().encode(tiny)
         let tinyStore = LearningStore(command: { _ in tinyData })
