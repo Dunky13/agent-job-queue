@@ -1,7 +1,7 @@
 //! An open Cancel question and a job that starts meanwhile: the question takes Go's words for the job as it is now, on the
 //! safe button, and the answer of the dialog that asked about the waiting job sends nothing.
 
-use super::{fixture, pump, settle_first_layout};
+use super::{fixture, pump, settle_first_layout, step};
 use adw::prelude::*;
 use agent_queue::client::parse_status;
 use agent_queue::pages::Page;
@@ -49,11 +49,19 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
     pump();
     let old = open().expect("Cancel asks first");
     let words = old.body();
+    let on_the_safe_button = |dialog: &adw::AlertDialog| {
+        gtk::prelude::GtkWindowExt::focus(&shell.window)
+            .and_downcast::<gtk::Button>()
+            .and_then(|button| button.label())
+            == Some(dialog.response_label("decline"))
+    };
+    assert!(on_the_safe_button(&old));
 
     // The same reading leaves the question as it is.
     render(&waiting);
     assert_eq!(open().as_ref(), Some(&old));
 
+    step("question: the job starts");
     // The job starts: a new dialog in Go's words, the keyboard on the safe button, and it is told.
     render(&running);
     let new = loop {
@@ -86,13 +94,7 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
     assert_ne!(new.body(), words);
     assert_eq!(new.body(), format!("{lead}This stops the running command."));
     assert_eq!(new.default_response().as_deref(), Some("decline"));
-    let focus = gtk::prelude::GtkWindowExt::focus(&shell.window)
-        .and_downcast::<gtk::Button>()
-        .expect("a button has the keyboard");
-    assert_eq!(
-        focus.label().as_deref(),
-        Some(new.response_label("decline").as_str())
-    );
+    assert!(on_the_safe_button(&new));
     assert!(
         shell
             .copy_announced()
@@ -100,16 +102,20 @@ pub fn the_question_follows_the_job(app: &adw::Application) {
             .is_some_and(|text| text.ends_with("This stops the running command."))
     );
 
+    step("question: the answers");
     // A press meant for the old words goes nowhere; the new question's answer is sent.
     let sent = shell.actions_sent();
-    old.response("accept");
+    old.emit_by_name::<()>("response", &[&"accept"]);
     assert_eq!(shell.actions_sent(), sent);
-    new.response("accept");
+    new.emit_by_name::<()>("response", &[&"accept"]);
     assert_eq!(shell.actions_sent(), sent + 1);
+    // Emitting the answer does not close the dialog, as a press would.
+    new.force_close();
     while shell.actions_locked() || shell.is_refreshing() {
         glib::MainContext::default().iteration(true);
     }
 
+    step("question: no longer allowed");
     // A job Go no longer lets the person cancel takes its question with it.
     render(&waiting);
     shell.menu_action("cancel", id);

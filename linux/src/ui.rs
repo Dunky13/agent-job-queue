@@ -4571,6 +4571,10 @@ impl Shell {
             destructive,
         });
         dialog.present(Some(from));
+        // The dialog gives no button the keyboard by itself: it starts on the safe one.
+        if let Some(button) = dialog.default_widget() {
+            button.grab_focus();
+        }
     }
 
     /// An open confirmation says what the job is now: a waiting job's words must not end a job that started meanwhile. New
