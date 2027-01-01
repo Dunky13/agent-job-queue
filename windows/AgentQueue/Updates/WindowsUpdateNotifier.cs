@@ -38,12 +38,28 @@ internal sealed class WindowsUpdateNotifier : IUpdateNotifier
         }
     }
 
+    public void Adopt()
+    {
+        try
+        {
+            if (!AppNotificationManager.IsSupported()) return;
+            Register();
+            // One an earlier run left is of no use now: what it announced was this run's to decide again.
+            Withdraw();
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException or NotSupportedException or UnauthorizedAccessException)
+        {
+            // Without the registration a click starts the app by Windows' own argument, which the launch turns into the same page.
+        }
+    }
+
     public void Withdraw()
     {
         if (!registered) return;
         try
         {
-            _ = AppNotificationManager.Default.RemoveByTagAsync(Tag);
+            // Windows does the removal in the background; the end of the app waits for it, for a moment, so the notification is gone when the app is.
+            _ = AppNotificationManager.Default.RemoveByTagAsync(Tag).AsTask().Wait(TimeSpan.FromSeconds(3));
         }
         catch (Exception error) when (error is COMException or InvalidOperationException or NotSupportedException)
         {

@@ -59,7 +59,14 @@ public sealed class UpdateInstaller(UpdateBuild build, IInstallerLauncher launch
 {
     /// <summary>The installer's command line: silent, no restart, and wait for this app to be gone before touching a file.</summary>
     public static IReadOnlyList<string> Arguments(int processId) =>
-        ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/WaitForPid=" + processId.ToString(System.Globalization.CultureInfo.InvariantCulture)];
+        ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/WaitForPid=" + processId.ToString(System.Globalization.CultureInfo.InvariantCulture), "/WaitSeconds=" + WaitSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)];
+
+    /// <summary>
+    /// How long the installer waits for this app to exit before it gives up without changing anything, decided here and nowhere else. The installer starts before the app quits,
+    /// and a quit is bounded by the app's quit budget (two minutes, <c>QuitBudget</c> in <c>App.xaml.cs</c>), so the wait is that and a minute more: a slow quit is never
+    /// outlasted by an installer that has already gone, and a test holds the two numbers together.
+    /// </summary>
+    public const int WaitSeconds = 180;
 
     /// <summary>The first look, before the queue is asked to do anything: the same checks as <see cref="VerifyAndStart"/>, without starting.</summary>
     public void Check(UpdateOffer offer, string path)

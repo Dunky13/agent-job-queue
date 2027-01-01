@@ -19,6 +19,7 @@ public static class UpdateWords
     // The Mac's, from the Swift source (AgentUpdates.swift).
     public const string TestBuild = "This is a test build, which never checks for updates.";
     public const string Intro = "Agent Queue checks for updates automatically once you allow it. An update is verified, installed in place and the app relaunches. Running jobs keep running through the restart: the queue closes to new jobs for a few seconds and the restarted queue picks them up again.";
+    public const string NoBuildNumber = "This installation has no published build number.";
     public const string IncompleteInstallation = "Agent Queue is finishing an incomplete installation. Updates resume once setup completes.";
     public const string WaitingRefused = "Update ready: waiting for starting jobs before it restarts";
     public const string WaitingFailed = "Update ready: could not check the queue before it restarts. Trying again";
@@ -32,6 +33,9 @@ public static class UpdateWords
     public const string AvailableLine = "Agent Queue {} is available.";
     public const string ReleaseNotes = "Open the release notes";
     public const string Downloading = "Downloading Agent Queue {}…";
+    public const string Draining = "Update ready: the queue is closed to new jobs while it prepares to restart";
+    public const string Cancelling = "Stopping the update…";
+    public const string InstallName = "Install Update";
     public const string DownloadingProgress = "Downloading Agent Queue {}… {}";
     public const string Verifying = "Checking the download…";
     public const string Starting = "Starting the installer. Agent Queue closes and opens again by itself.";
@@ -44,6 +48,7 @@ public static class UpdateWords
     public const string SaveFailed = "Could not save this choice. {}";
     public const string NotificationBody = "Open Agent Queue to install it, or choose Install Update in the notification-area menu.";
     public const string OpenFailed = "Cannot open the page: {}";
+    public const string DiskWrite = "The installer could not be saved in this account's update folder. {}";
     public const string Unexpected = "The update check returned an answer this app does not understand.";
 
     /// <summary>"0.1.0 · build 6", "0.1.0 · untracked build", "0.1.0 · build 6 (untracked)" for a build that was numbered but not published: the Mac's display.</summary>

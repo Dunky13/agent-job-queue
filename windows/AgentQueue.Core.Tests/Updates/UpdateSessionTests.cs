@@ -29,11 +29,16 @@ public sealed class UpdateSessionTests
         public Exception? DownloadFails { get; set; }
         public TaskCompletionSource? DownloadHeld { get; set; }
         public int Checks { get; private set; }
+        public int Forgotten { get; private set; }
+        public Action? DuringCheck { get; set; }
+
+        public void Forget() => Forgotten++;
 
         public Task<UpdateCheck> CheckAsync(CancellationToken cancellation)
         {
             Checks++;
             log.Steps.Add("check");
+            DuringCheck?.Invoke();
             return Task.FromResult(Result);
         }
 
@@ -50,11 +55,15 @@ public sealed class UpdateSessionTests
     private sealed class Installer(Log log) : IUpdateInstaller
     {
         public UpdateRefusal? StartFails { get; set; }
+        public Action? OnStart { get; set; }
+        public int Starts { get; private set; }
 
         public void Check(UpdateOffer offer, string path) => log.Steps.Add("look");
 
         public void VerifyAndStart(UpdateOffer offer, string path)
         {
+            OnStart?.Invoke();
+            Starts++;
             log.Steps.Add("verify and start");
             if (StartFails is { } fails) throw fails;
         }
@@ -69,6 +78,9 @@ public sealed class UpdateSessionTests
         public List<string> Cancelled { get; } = [];
         public int Released { get; private set; }
         public bool ReleaseFails { get; set; }
+        public Action? BeforeReady { get; set; }
+        public TaskCompletionSource? CancelHeld { get; set; }
+        public bool CancelStarted { get; private set; }
 
         public async Task<GateResult> RunAsync(string session, Action<UpdateGateLine> onLine, CancellationToken cancellation)
         {
@@ -78,15 +90,17 @@ public sealed class UpdateSessionTests
             if (Waiting) onLine(new UpdateGateLine { Phase = "waiting", Message = UpdateWords.WaitingRefused });
             if (Held is { } held) await held.Task.WaitAsync(cancellation);
             var result = Results.Count > 1 ? Results.Dequeue() : Results.Peek();
+            BeforeReady?.Invoke();
             if (result == GateResult.Ready) onLine(new UpdateGateLine { Phase = "ready", Adoptable = true });
             return result;
         }
 
-        public Task CancelAsync(string session)
+        public async Task CancelAsync(string session)
         {
+            CancelStarted = true;
+            if (CancelHeld is { } held) await held.Task;
             Cancelled.Add(session);
             log.Steps.Add("gate cancel");
-            return Task.CompletedTask;
         }
 
         public Task ReleaseAsync()
@@ -224,7 +238,7 @@ public sealed class UpdateSessionTests
     }
 
     [Fact]
-    public async Task AChoiceThatCannotBeSavedIsNotMadeAndSaysWhy()
+    public void AChoiceThatCannotBeSavedIsNotMadeAndSaysWhy()
     {
         var rig = new Rig();
         var session = rig.Session();
@@ -236,7 +250,6 @@ public sealed class UpdateSessionTests
         session.SetAutomatic(true);
         Assert.True(session.Automatic);
         Assert.Null(session.Failure);
-        await Task.CompletedTask;
     }
 
     [Fact]
@@ -426,8 +439,9 @@ public sealed class UpdateSessionTests
         var session = rig.Session();
         await session.AfterStartAsync();
         Assert.Equal((1, null, 0), (rig.Gate.Released, session.LastInstall, rig.Store.Settings.PendingBuild));
+        // Every start gives back a drain Go's own marker names, whether or not an update was started; what the private folder holds is cleared.
         await session.AfterStartAsync();
-        Assert.Equal(1, rig.Gate.Released);
+        Assert.Equal((2, 2), (rig.Gate.Released, rig.Source.Forgotten));
 
         // The installer did not finish: this build is still the old one.
         rig = new Rig();
@@ -437,6 +451,17 @@ public sealed class UpdateSessionTests
         await session.AfterStartAsync();
         Assert.Equal("The update to 0.2.0 · build 7 did not finish installing. Agent Queue is still on this build.", session.LastInstall);
         Assert.Equal((1, 0), (rig.Gate.Released, rig.Store.Settings.PendingBuild));
+    }
+
+    [Fact]
+    public async Task EveryStartReleasesTheDrainEvenWithNoUpdateMarker()
+    {
+        // The app was quit, killed or crashed while the update waited: no marker was written, and Go's own marker is what names the drain.
+        var rig = new Rig();
+        var session = rig.Session();
+        Assert.Equal(0, rig.Store.Settings.PendingBuild);
+        await session.AfterStartAsync();
+        Assert.Equal((1, null), (rig.Gate.Released, session.LastInstall));
     }
 
     [Fact]
@@ -475,5 +500,183 @@ public sealed class UpdateSessionTests
         var untracked = new Rig { Build = new UpdateBuild("0.1.0", 0, false, null, UpdateBuild.ProductionFeed, null) };
         var view = UpdateView.From(untracked.Session());
         Assert.Equal((UpdateWords.UntrackedReason, null, false, false, false, "0.1.0 · untracked build"), (view.Line, view.Intro, view.CanCheck, view.AutomaticUsable, view.CanInstall, view.Version));
+    }
+
+    [Fact]
+    public async Task ACancelPressedAsTheGateBecomesReadyWinsAndNothingStarts()
+    {
+        var rig = new Rig();
+        UpdateSession? session = null;
+        rig.Gate.BeforeReady = () => session!.Cancel();
+        session = rig.Session();
+        await session.CheckAsync(manual: true, CancellationToken.None);
+        await session.InstallAsync();
+        Assert.Equal((UpdateState.Available, 0, 0), (session.State, rig.Quits, rig.Installer.Starts));
+        Assert.Equal([rig.Gate.Session!], rig.Gate.Cancelled);
+        Assert.Equal(0, rig.Store.Settings.PendingBuild);
+    }
+
+    [Fact]
+    public async Task CancelIsNotOfferedOnceTheInstallerIsCommittedAndDoesNothingThen()
+    {
+        var rig = new Rig();
+        UpdateSession? session = null;
+        var seen = new List<(bool Shown, bool Can)>();
+        rig.Installer.OnStart = () =>
+        {
+            seen.Add((session!.CancelShown, session.CanCancel));
+            session.Cancel();
+        };
+        session = rig.Session();
+        await session.CheckAsync(manual: true, CancellationToken.None);
+        await session.InstallAsync();
+        Assert.Equal([(false, false)], seen);
+        Assert.Equal((1, 1), (rig.Installer.Starts, rig.Quits));
+    }
+
+    [Fact]
+    public async Task PressingCancelSaysSoAndCannotBePressedTwiceWhileTheGateIsLetGo()
+    {
+        var rig = new Rig();
+        rig.Gate.Held = new TaskCompletionSource();
+        rig.Gate.CancelHeld = new TaskCompletionSource();
+        var session = rig.Session();
+        await session.CheckAsync(manual: true, CancellationToken.None);
+        var install = session.InstallAsync();
+        await Until(() => session.State == UpdateState.Waiting);
+        session.Cancel();
+        await Until(() => rig.Gate.CancelStarted);
+        var view = UpdateView.From(session);
+        Assert.Equal((UpdateWords.Cancelling, true, false), (view.Line, view.CancelShown, view.CanCancel));
+        session.Cancel();
+        rig.Gate.CancelHeld.SetResult();
+        await install;
+        Assert.Single(rig.Gate.Cancelled);
+        Assert.Equal((UpdateState.Available, false), (session.State, session.Cancelling));
+    }
+
+    [Fact]
+    public async Task AQuitWhileTheUpdateWaitsGivesTheDrainBackBeforeTheAppEnds()
+    {
+        var rig = new Rig();
+        rig.Gate.Waiting = true;
+        rig.Gate.Held = new TaskCompletionSource();
+        var session = rig.Session();
+        await session.CheckAsync(manual: true, CancellationToken.None);
+        var install = session.InstallAsync();
+        await Until(() => session.State == UpdateState.Waiting);
+        await session.CancelForQuitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(install.IsCompleted, "the quit returned before the install gave the drain back");
+        Assert.Equal([rig.Gate.Session!], rig.Gate.Cancelled);
+        Assert.Equal(0, rig.Quits);
+        // Nothing running: nothing to do, and the update's own quit (committed) is never cancelled.
+        await session.CancelForQuitAsync(TimeSpan.FromSeconds(30));
+        Assert.Single(rig.Gate.Cancelled);
+
+        var own = new Rig();
+        UpdateSession? committed = null;
+        own.Installer.OnStart = () => committed!.CancelForQuitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+        committed = own.Session();
+        await committed.CheckAsync(manual: true, CancellationToken.None);
+        await committed.InstallAsync();
+        Assert.Equal((1, 1, 0), (own.Quits, own.Installer.Starts, own.Gate.Cancelled.Count));
+    }
+
+    [Fact]
+    public async Task AQuitThatTheDrainCannotBeGivenBackInTimeStillReturns()
+    {
+        var rig = new Rig();
+        rig.Gate.Held = new TaskCompletionSource();
+        rig.Gate.CancelHeld = new TaskCompletionSource();
+        var session = rig.Session();
+        await session.CheckAsync(manual: true, CancellationToken.None);
+        var install = session.InstallAsync();
+        await Until(() => session.State == UpdateState.Waiting);
+        await session.CancelForQuitAsync(TimeSpan.FromMilliseconds(50));
+        Assert.False(install.IsCompleted);
+        rig.Gate.CancelHeld.SetResult();
+        await install;
+    }
+
+    [Fact]
+    public async Task TurningChecksOffIsNeverUndoneByACheckThatIsFinishing()
+    {
+        for (var round = 0; round < 200; round++)
+        {
+            var rig = new Rig();
+            rig.Store.Settings = rig.Store.Settings with { Automatic = true };
+            var session = rig.Session();
+            var check = Task.Run(() => session.CheckAsync(manual: true, CancellationToken.None));
+            var off = Task.Run(() => session.SetAutomatic(false));
+            await Task.WhenAll(check, off);
+            Assert.False(session.Automatic);
+            Assert.False(rig.Store.Settings.Automatic);
+        }
+    }
+
+    [Fact]
+    public async Task ConsentIsReadWhereTheRequestIsMadeAndACheckThatFinishesAfterItIsWithdrawnTellsNobody()
+    {
+        var rig = new Rig();
+        rig.Store.Settings = rig.Store.Settings with { Automatic = true };
+        var session = rig.Session();
+        rig.Source.DuringCheck = () => session.SetAutomatic(false);
+        await session.CheckAsync(manual: false, CancellationToken.None);
+        Assert.Empty(rig.Announced);
+        Assert.Equal((false, 0), (rig.Store.Settings.Automatic, rig.Store.Settings.NotifiedBuild));
+        // And a scheduled check that starts after the choice was withdrawn makes no request.
+        var checks = rig.Source.Checks;
+        await session.CheckAsync(manual: false, CancellationToken.None);
+        Assert.Equal(checks, rig.Source.Checks);
+    }
+
+    [Fact]
+    public async Task TheQueueBeingClosedIsSaidBeforeTheMacsRefusalAndTheMenuShowsIt()
+    {
+        var rig = new Rig();
+        rig.Gate.Held = new TaskCompletionSource();
+        var session = rig.Session();
+        await session.CheckAsync(manual: true, CancellationToken.None);
+        var install = session.InstallAsync();
+        await Until(() => session.State == UpdateState.Waiting);
+        Assert.Equal(UpdateWait.Draining, session.Wait);
+        Assert.Equal(new TrayUpdateLines(null, UpdateWords.Draining), TrayUpdateLines.From(session));
+        Assert.Equal(UpdateWords.Draining, UpdateView.From(session).Line);
+        rig.Gate.Held.SetResult();
+        await install;
+    }
+
+    [Fact]
+    public async Task OnlyAFailureTheAskedForIsMarkedForAnnouncementAndANoteOutlastsNoInstall()
+    {
+        var rig = new Rig();
+        rig.Store.Settings = rig.Store.Settings with { Automatic = true, PendingBuild = 7, PendingVersion = "0.2.0" };
+        var session = rig.Session();
+        await session.AfterStartAsync();
+        Assert.NotNull(session.LastInstall);
+        rig.Source.Result = UpdateCheck.Failed("The update server could not be reached.");
+        await session.CheckAsync(manual: false, CancellationToken.None);
+        Assert.Equal((UpdateState.Failed, false), (session.State, session.FailureAsked));
+        await session.CheckAsync(manual: true, CancellationToken.None);
+        Assert.True(session.FailureAsked);
+        // An install that begins, or a check that finds the build current, ends the note.
+        rig.Source.Result = UpdateCheck.Current;
+        await session.CheckAsync(manual: true, CancellationToken.None);
+        Assert.Null(session.LastInstall);
+    }
+
+    [Fact]
+    public async Task AQuitWhileTheUpdateDownloadsEndsItAndAsksGoNothing()
+    {
+        var rig = new Rig();
+        rig.Source.DownloadHeld = new TaskCompletionSource();
+        var session = rig.Session();
+        await session.CheckAsync(manual: true, CancellationToken.None);
+        var install = session.InstallAsync();
+        await Until(() => session.State == UpdateState.Downloading);
+        await session.CancelForQuitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(install.IsCompleted);
+        Assert.Equal((UpdateState.Available, 0, 0), (session.State, rig.Gate.Cancelled.Count, rig.Quits));
+        Assert.DoesNotContain("gate", rig.Log.Steps);
     }
 }

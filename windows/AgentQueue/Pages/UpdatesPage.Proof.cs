@@ -24,6 +24,12 @@ internal sealed partial class UpdatesPage
         ((IToggleProvider)FrameworkElementAutomationPeer.CreatePeerForElement(toggle).GetPattern(PatternInterface.Toggle)).Toggle();
 
     /// <summary>Waits for something the session does on its own (a download that is held, a state that follows a press), and names the step if it never happens.</summary>
+    private bool Redrawn()
+    {
+        Render();
+        return true;
+    }
+
     private async Task Until(Func<bool> condition, string step)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -91,12 +97,16 @@ internal sealed partial class UpdatesPage
         // Checking, then up to date.
         recorded.Engine.Result = UpdateCheck.Current;
         recorded.Engine.HoldCheck = new TaskCompletionSource();
+        var said0 = Announce.Log.Count;
+        var focusedCheck = check.Focus(FocusState.Programmatic);
         Press(check);
         await Until(() => session.State == UpdateState.Checking, "the check to start");
         UpdateLayout();
+        Check("the keyboard moved to a stop that stays when Check turned itself off, and was not lost", focusedCheck && ReferenceEquals(FocusHandoff.Held(XamlRoot), releases));
         Check("while it checks the page says so, shows a bar that is not a percentage, and Check cannot be pressed again", line.Text == UpdateWords.Checking && bar.Visibility == Visibility.Visible && bar.IsIndeterminate && !check.IsEnabled);
         recorded.Engine.HoldCheck.SetResult();
         await Until(() => session.State == UpdateState.Current, "the check to finish");
+        Check("the answer of the button is said once, politely, and a redraw does not say it again", Announce.Log.Skip(said0).SequenceEqual([UpdateWords.UpToDate]) && Redrawn() && Announce.Log.Count == said0 + 1);
         Check("a build that is current says it is up to date, in the positive tone, and shows no bar", line.Text == UpdateWords.UpToDate && bar.Visibility == Visibility.Collapsed && check.IsEnabled && recorded.Toasts.Withdrawn > 0);
 
         // An update is found: the notes, the link, Install and the menu's line.
@@ -106,6 +116,7 @@ internal sealed partial class UpdatesPage
         await Until(() => session.State == UpdateState.Available, "the update to be found");
         UpdateLayout();
         var label = "Install Update 0.2.0 · build 7…";
+        Check("an answer that is available is said once too, and no notification was sent for a button press", Announce.Log.Skip(said0).SequenceEqual([UpdateWords.UpToDate, "Agent Queue 0.2.0 · build 7 is available."]));
         Check("an available update is named by version and build, shows its notes and offers Install", line.Text == "Agent Queue 0.2.0 · build 7 is available." && notes.Text == offer.Notes && install.Visibility == Visibility.Visible && AutomationProperties.GetName(install) == label && installLabel.Text == label);
         Check("a button press found nothing to announce: the person is looking at the answer", recorded.Toasts.Posted.Count == 0);
         Check("the notification-area menu gets Install Update with the same words, and no waiting line", service.Lines == new TrayUpdateLines(label, null));
@@ -127,14 +138,19 @@ internal sealed partial class UpdatesPage
 
         // Downloading, with a bar, and Cancel before the gate is asked anything.
         recorded.Engine.HoldDownload = new TaskCompletionSource();
+        var focusedInstall = install.Focus(FocusState.Programmatic);
         Press(install);
         await Until(() => session.State == UpdateState.Downloading && session.Progress.Received > 0, "the download to start");
         UpdateLayout();
+        Check("the keyboard followed Install to Cancel when Install went", focusedInstall && ReferenceEquals(FocusHandoff.Held(XamlRoot), cancel));
+        Check("the bar is named for what is going on, without its percentage", AutomationProperties.GetName(bar) == "Downloading Agent Queue 0.2.0 · build 7…");
         Check("downloading shows the build and the share, a determinate bar and Cancel, and no Install", line.Text.StartsWith("Downloading Agent Queue 0.2.0 · build 7… ", StringComparison.Ordinal) && line.Text.Contains("37%", StringComparison.Ordinal)
             && bar.Visibility == Visibility.Visible && !bar.IsIndeterminate && Math.Abs(bar.Value - 37) < 1 && cancel.Visibility == Visibility.Visible && install.Visibility == Visibility.Collapsed);
         Check("while it downloads the menu has neither line", service.Lines == TrayUpdateLines.None);
+        var focusedCancel = cancel.Focus(FocusState.Programmatic);
         Press(cancel);
         await Until(() => session.State == UpdateState.Available, "the download to be cancelled");
+        Check("the keyboard went back to Install when Cancel went", focusedCancel && ReferenceEquals(FocusHandoff.Held(XamlRoot), install));
         Check("cancelling the download asks Go nothing and keeps the update available", recorded.Queue.Cancelled == 0 && recorded.Setup.Checked == 0 && install.Visibility == Visibility.Visible && failure.Visibility == Visibility.Collapsed);
 
         // Go's gate waits for a job that is starting: the Mac's sentence, and the menu's line.
@@ -169,6 +185,7 @@ internal sealed partial class UpdatesPage
         Check("the installer is looked at before each ask of the gate (twice: the cancelled wait and this one) and started once, then the app quits once", recorded.Setup.Checked == 2 && recorded.Setup.Started == 1 && recorded.Quits == 1);
         Check("the page says the installer is starting and the app will reopen", line.Text == UpdateWords.Starting && !check.IsEnabled && install.Visibility == Visibility.Collapsed);
         Check("the update was marked as started for the next start to find installed or not", recorded.Settings.Settings.PendingBuild == 7);
+        Check("nothing said out loud moved with a percentage, and the waiting and the start were said once each", Announce.Log.All(l => !l.StartsWith("Downloading", StringComparison.Ordinal)) && Announce.Log.Count(l => l == UpdateWords.WaitingRefused) == 1 && Announce.Log.Count(l => l == UpdateWords.Starting) == 1);
 
         // The sentences are readable against the card, 4.5:1 (WCAG 1.4.3).
         var under = Resolve((SolidColorBrush)Ui.Resources["SolidBackgroundFillColorBaseBrush"], new Rgba(0, 0, 0));

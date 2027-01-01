@@ -915,5 +915,48 @@ try {
 }
 Write-Host 'Jobs of an app the installer started read through a junction the user made.'
 
+# --- 10. An update the app started that fails after the app quit puts the app back; uninstalling removes what its notifications registered. ---------------
+# The updater quits the app itself and starts the installer with /WaitForPid, so the installer did not close it and Inno's own message is hidden by /SUPPRESSMSGBOXES: a run that is
+# refused or fails must start the app again, or the queue stays down. Another installer holding its mutex is the refusal; the process id is one that has already ended.
+Write-Host '=== failed update and notification registration'
+Assert-That ((Invoke-Setup $installers[3] @() (Join-Path $logs 'failed-update-install.log')) -eq 0) 'The install of the real app failed.'
+$gone = Start-Process -FilePath cmd.exe -ArgumentList '/c', 'exit' -PassThru -WindowStyle Hidden
+$gone.WaitForExit()
+$held = $false
+$mutex = [System.Threading.Mutex]::new($true, 'Local\AgentQueue.Installer', [ref]$held)
+try {
+  Assert-That $held 'The test could not take the installer''s mutex.'
+  Assert-That ((Installed-App).Count -eq 0) 'The app is running before the failed update.'
+  $failed = Invoke-Setup $installers[3] @("/WaitForPid=$($gone.Id)") (Join-Path $logs 'failed-update.log')
+  Assert-That ($failed -ne 0) 'An update that another installer blocked reported success.'
+} finally {
+  $mutex.ReleaseMutex()
+  $mutex.Dispose()
+}
+Wait-Until { (Installed-App).Count -ge 1 } 90 'the app to be started again after the failed update'
+Assert-That ((Get-Content -Raw (Join-Path $logs 'failed-update.log')) -match 'is started again, in the background') 'The installer did not say it started the app again.'
+Write-Host 'An update that failed after the app quit started the app again.'
+foreach ($process in Installed-Processes) { Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue }
+Wait-Until { (Installed-Processes).Count -eq 0 } 60 'the app and its helpers to end'
+# What the app's notifications register for an unpackaged app: a class that starts this folder's program, and an AppUserModelId that names it. A look-alike of another program stays.
+$classes = 'HKCU:\Software\Classes\CLSID'
+$ids = 'HKCU:\Software\Classes\AppUserModelId'
+$ours = '{5E2B1C58-0B7E-4C52-9A10-7E2E4D5F0A11}'
+$other = '{5E2B1C58-0B7E-4C52-9A10-7E2E4D5F0A12}'
+foreach ($entry in @(@{ Class = $ours; Command = "`"$installDir\AgentQueue.exe`" ----AppNotificationActivated:"; Id = 'AgentQueue.Test.Ours' }, @{ Class = $other; Command = '"C:\Other\Other.exe" ----AppNotificationActivated:'; Id = 'Other.Test.Decoy' })) {
+  New-Item -Path "$classes\$($entry.Class)\LocalServer32" -Force | Out-Null
+  Set-Item -Path "$classes\$($entry.Class)\LocalServer32" -Value $entry.Command
+  New-Item -Path "$ids\$($entry.Id)" -Force | Out-Null
+  Set-ItemProperty -Path "$ids\$($entry.Id)" -Name CustomActivator -Value $entry.Class
+}
+try {
+  Uninstall $installDir (Join-Path $logs 'registration-uninstall.log')
+  Assert-That (-not (Test-Path "$classes\$ours") -and -not (Test-Path "$ids\AgentQueue.Test.Ours")) 'The uninstall left the notification registration of this folder''s program.'
+  Assert-That ((Test-Path "$classes\$other") -and (Test-Path "$ids\Other.Test.Decoy")) 'The uninstall removed a registration that is not this program''s.'
+} finally {
+  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$classes\$ours", "$classes\$other", "$ids\AgentQueue.Test.Ours", "$ids\Other.Test.Decoy"
+}
+Write-Host 'The uninstall removed this folder''s notification registration and left another program''s.'
+
 Write-Host 'Installer acceptance passed.'
 exit 0

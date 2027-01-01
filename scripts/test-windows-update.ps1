@@ -51,6 +51,9 @@ function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [int]$S
   return $process.ExitCode
 }
 
+# The files of the queue's closed intake, which an update's gate writes and only its release removes.
+function Drain-Files { @(Get-ChildItem -Path $state -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -in 'drain.json', 'update-drain.json' }) }
+
 function Installed-Processes { @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -like "$installDir*" }) }
 
 # --- The tools, the keys and the two builds. -----------------------------------------------------------------------------
@@ -92,6 +95,7 @@ try {
   Assert-That ((Invoke-Setup $installers[11] @() (Join-Path $logs 'install-11.log')) -eq 0) 'The install of build 11 failed.'
   Assert-That ((Build-Of $installDir) -eq '11') 'The installed build is not 11.'
   Remove-Item -ErrorAction SilentlyContinue $updatesFile
+  Assert-That ((Drain-Files).Count -eq 0) 'The queue is closed to new jobs before the update starts.'
   $app = Start-Process -FilePath (Join-Path $installDir 'AgentQueue.exe') -ArgumentList @('--open-window', '--page', '"About and updates"') -PassThru
   Wait-Until { & $heavy status --json 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 120 'the app to start the queue'
   $client = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '900', '127.0.0.1') -PassThru -WindowStyle Hidden
@@ -124,11 +128,29 @@ try {
   Wait-Until { (Build-Of $installDir) -eq '12' } 240 'the installer to put build 12 in place'
   Wait-Until { @(Installed-Processes | Where-Object { $_.Name -eq 'AgentQueue.exe' -and $_.ProcessId -ne $oldApp }).Count -ge 1 } 240 'the new app to run'
   Wait-Until { (Test-Path $updatesFile) -and ((Get-Content -Raw $updatesFile | ConvertFrom-Json).pendingBuild -eq 0) } 240 'the new app to finish the update (it reads the marker once its helpers are up)'
-  Write-Host 'The new build runs and finished the update.'
+  # The drain the gate began is given back by the new build's start, and the queue takes new jobs again: the marker above is written before that, so it proves nothing about it.
+  Wait-Until { (Drain-Files).Count -eq 0 } 120 'the new build to release the drain the update began'
+  Write-Host 'The new build runs, finished the update and released the drain.'
   Assert-That (-not $client.HasExited) 'The agent-heavy run of the job died with the update.'
   Assert-That (@($ping | Where-Object { -not $_.HasExited }).Count -ge 1) 'The queue job command died with the update.'
   $status = & $heavy status --json | ConvertFrom-Json
   Assert-That (@($status.jobs | Where-Object { $_.list -eq 'running' -and $_.kind -eq 'command' }).Count -ge 1) 'The new build does not see the running job.'
+  # --- 5. An update whose app was quit, killed or crashed while it waited leaves a drain; the next start gives it back. ----------------------------------------
+  # A gate with nobody behind it: it runs (as an update's does), reaches ready and is killed, as the app's end would kill it. Its drain is still there.
+  $orphanOut = Join-Path $logs 'orphan-gate.out'
+  $orphan = Start-Process -FilePath $heavy -ArgumentList @('update-gate', 'run', '--json', '--session', 'aaaabbbbccccdddd') -PassThru -WindowStyle Hidden -RedirectStandardOutput $orphanOut
+  Wait-Until { (Test-Path $orphanOut) -and ((Get-Content -Raw $orphanOut) -match '"phase":"ready"') } 120 'an orphan gate to report ready'
+  Stop-Process -Id $orphan.Id -Force
+  Assert-That ((Drain-Files).Count -ge 1) 'A gate that was killed after ready left no drain, so the next start has nothing to release.'
+  # The app ends and starts again (as the person would): the start alone must give the drain back, whatever the update marker says.
+  $appAgain = @(Installed-Processes | Where-Object { $_.Name -eq 'AgentQueue.exe' })
+  Assert-That ($appAgain.Count -ge 1) 'The new build is not running.'
+  & (Join-Path $installDir 'AgentQueue.exe') --quit --wait-seconds 60 | Out-Host
+  Wait-Until { @(Installed-Processes | Where-Object { $_.Name -eq 'AgentQueue.exe' }).Count -eq 0 } 120 'the new app to quit'
+  Assert-That ((Drain-Files).Count -ge 1) 'Quitting the app released a drain that was not its own.'
+  $app = Start-Process -FilePath (Join-Path $installDir 'AgentQueue.exe') -ArgumentList @('--background') -PassThru
+  Wait-Until { (Drain-Files).Count -eq 0 } 180 'the start to release the drain an earlier update left'
+  Write-Host 'A start released the drain of a gate that had been killed.'
   Write-Host "Job survived: $(@($ping | Where-Object { -not $_.HasExited }).Count) ping process(es) alive, build $(Build-Of $installDir) installed."
 } finally {
   foreach ($process in @($app, $client)) { if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue } }

@@ -5,13 +5,14 @@ namespace AgentQueue.Core.Updates;
 
 public enum UpdateState { Unavailable, Idle, Checking, Current, Available, Downloading, Verifying, Waiting, Starting, Failed }
 
-/// <summary>Why a ready update is not restarting yet, in the Mac's two words (<c>QueueUpdateWait</c>).</summary>
-public enum UpdateWait { None, Refused, Failed }
+/// <summary>Why a ready update is not restarting yet: the queue is being closed to new jobs, or the Mac's two words (<c>QueueUpdateWait</c>).</summary>
+public enum UpdateWait { None, Draining, Refused, Failed }
 
 /// <summary>
 /// Everything the page, the notification and the notification-area menu show about updates, and the one flow that changes it: check, download, Go's restart gate,
 /// the installer, the app's quit. It decides nothing about the queue (Go's gate does) and nothing about trust (NetSparkle's verifier and <see cref="UpdateInstaller"/> do);
 /// it keeps the order and says what happened. A failure at any step leaves the installed app as it was and says why. One operation runs at a time.
+/// Cancel wins until the moment the installer is committed to start; from then on it is not offered.
 /// </summary>
 public sealed class UpdateSession
 {
@@ -28,9 +29,13 @@ public sealed class UpdateSession
     private readonly Func<DateTimeOffset> now;
     private readonly Action quit;
     private readonly Func<TimeSpan, CancellationToken, Task> delay;
+    // State, the running install and the flags below change under this lock; the settings under their own, so a check that is finishing can never write an older choice back.
     private readonly object sync = new();
+    private readonly object settingsLock = new();
     private CancellationTokenSource? running;
-    private UpdateSettings settings;
+    private TaskCompletionSource? installEnded;
+    private volatile UpdateSettings settings;
+    private bool committing, cancelling, saveFailed;
 
     public UpdateSession(UpdateBuild build, bool testHooks, IUpdateSource source, IUpdateInstaller installer, IUpdateGate gate, IUpdateStore store, Func<bool> installationIncomplete,
         Func<DateTimeOffset> now, Action quit, Func<TimeSpan, CancellationToken, Task>? delay = null)
@@ -67,18 +72,28 @@ public sealed class UpdateSession
     /// <summary>The sentence for a failure, already worded; null when nothing failed.</summary>
     public string? Failure { get; private set; }
 
+    /// <summary>Whether the person asked for what failed (the button, Install, their choice): only then is the failure announced to a screen reader.</summary>
+    public bool FailureAsked { get; private set; }
+
     /// <summary>The Mac's reason this build does not check, or null if it may.</summary>
     public string? UnavailableReason => unavailable;
 
     public bool Automatic => settings.Automatic;
 
-    /// <summary>The update that was started and did not finish installing, told once after the next start.</summary>
+    /// <summary>The update that was started and did not finish installing, told until the next install or check.</summary>
     public string? LastInstall { get; private set; }
 
     public bool Busy => State is UpdateState.Checking or UpdateState.Downloading or UpdateState.Verifying or UpdateState.Waiting or UpdateState.Starting;
     public bool CanCheck => unavailable is null && !Busy;
     public bool CanInstall => unavailable is null && Offer is not null && State is UpdateState.Available or UpdateState.Failed;
-    public bool CanCancel => State is UpdateState.Downloading or UpdateState.Verifying or UpdateState.Waiting;
+
+    /// <summary>Whether Cancel is on the page: while the update downloads, is looked at or waits for Go, and until the installer is committed to start.</summary>
+    public bool CancelShown { get { lock (sync) return !committing && State is UpdateState.Downloading or UpdateState.Verifying or UpdateState.Waiting; } }
+
+    /// <summary>Whether Cancel can be pressed: it is shown, and has not been pressed already (ending the wait can take a moment).</summary>
+    public bool CanCancel { get { lock (sync) return CancelShown && !cancelling; } }
+
+    public bool Cancelling { get { lock (sync) return cancelling; } }
 
     private void Set(Action change)
     {
@@ -86,23 +101,39 @@ public sealed class UpdateSession
         Changed?.Invoke();
     }
 
+    /// <summary>
+    /// Read, change, save and keep the settings as one step. <paramref name="mustSave"/>: a change that cannot be saved is not made and its reason is returned (the person's choice);
+    /// otherwise it is kept for this run and the next start asks again (a timestamp).
+    /// </summary>
+    private string? Change(Func<UpdateSettings, UpdateSettings> change, bool mustSave)
+    {
+        lock (settingsLock)
+        {
+            var next = change(settings);
+            try
+            {
+                store.Save(next);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                if (mustSave) return error.Message;
+            }
+            settings = next;
+            return null;
+        }
+    }
+
     /// <summary>Changes the automatic-check choice. A choice that cannot be saved is not made, and says why.</summary>
     public void SetAutomatic(bool allowed)
     {
-        var next = settings with { Automatic = allowed };
-        try
+        if (Change(s => s with { Automatic = allowed }, mustSave: true) is { } reason)
         {
-            store.Save(next);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            Set(() => Failure = Words.Fill(UpdateWords.SaveFailed, error.Message));
+            Set(() => (Failure, FailureAsked, saveFailed) = (Words.Fill(UpdateWords.SaveFailed, reason), true, true));
             return;
         }
         Set(() =>
         {
-            settings = next;
-            if (Failure?.StartsWith("Could not save", StringComparison.Ordinal) == true) Failure = null;
+            if (saveFailed) (Failure, saveFailed) = (null, false);
         });
         if (!allowed) Withdraw?.Invoke();
     }
@@ -124,12 +155,13 @@ public sealed class UpdateSession
         if (unavailable is not null) return;
         if (installationIncomplete())
         {
-            if (manual) Set(() => (State, Failure) = (UpdateState.Failed, UpdateWords.IncompleteInstallation));
+            if (manual) Set(() => (State, Failure, FailureAsked) = (UpdateState.Failed, UpdateWords.IncompleteInstallation, true));
             return;
         }
         lock (sync)
         {
-            if (Busy) return;
+            // Consent is read here, where the request is about to be made: a scheduled check never goes out after the person turned checks off.
+            if (Busy || (!manual && !settings.Automatic)) return;
             State = UpdateState.Checking;
             Failure = null;
         }
@@ -148,7 +180,7 @@ public sealed class UpdateSession
         {
             result = UpdateCheck.Failed(refusal.Message);
         }
-        Remember(s => s with { LastChecked = now() });
+        _ = Change(s => s with { LastChecked = now() }, mustSave: false);
         UpdateOffer? announce = null;
         var withdraw = false;
         lock (sync)
@@ -158,56 +190,81 @@ public sealed class UpdateSession
                 case UpdateCheckKind.Available:
                     Offer = result.Offer;
                     State = UpdateState.Available;
-                    if (!manual && result.Offer!.Build > settings.NotifiedBuild) announce = result.Offer;
+                    // A check that finishes after the person turned checks off tells nobody.
+                    if (!manual && settings.Automatic && result.Offer!.Build > settings.NotifiedBuild) announce = result.Offer;
                     break;
                 case UpdateCheckKind.Current:
                     Offer = null;
                     State = UpdateState.Current;
+                    LastInstall = null;
                     withdraw = true;
                     break;
                 default:
                     State = UpdateState.Failed;
                     Failure = Words.Fill(UpdateWords.CheckFailed, result.Reason ?? UpdateWords.Unexpected);
+                    FailureAsked = manual;
                     break;
             }
         }
-        if (announce is not null) Remember(s => s with { NotifiedBuild = announce.Build });
+        if (announce is not null) _ = Change(s => s with { NotifiedBuild = announce.Build }, mustSave: false);
         Changed?.Invoke();
         if (announce is not null) Announce?.Invoke(announce);
         if (withdraw) Withdraw?.Invoke();
     }
 
-    private void Remember(Func<UpdateSettings, UpdateSettings> change)
+    /// <summary>Ends the download or the wait for the gate, and lifts the drain the gate began. Acts only while Cancel is offered; the installer, once committed, is not stopped.</summary>
+    public void Cancel()
     {
-        var next = change(settings);
-        try
+        lock (sync)
         {
-            store.Save(next);
-            lock (sync) settings = next;
+            if (!CanCancel || running is null) return;
+            cancelling = true;
+            running.Cancel();
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            // A setting that cannot be kept only means the next start asks again; it never stops an update.
-            lock (sync) settings = next;
-        }
+        Changed?.Invoke();
     }
 
-    /// <summary>Ends the download or the wait for the gate, and lifts the drain the gate began.</summary>
-    public void Cancel() => running?.Cancel();
+    /// <summary>
+    /// The app is quitting for its own reasons: an install that is downloading or waiting is cancelled, and this returns when it has given the drain back (so
+    /// <c>update-gate cancel</c> reaches a live daemon) or after <paramref name="limit"/>. An install that is committed to start is its own quit and is left alone.
+    /// </summary>
+    public async Task CancelForQuitAsync(TimeSpan limit)
+    {
+        Task ended;
+        lock (sync)
+        {
+            if (running is null || committing || installEnded is null) return;
+            cancelling = true;
+            running.Cancel();
+            ended = installEnded.Task;
+        }
+        try
+        {
+            await ended.WaitAsync(limit, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // The quit is bounded; the gate's own process ends with this one (its Job Object), and the next start releases the drain.
+        }
+    }
 
     /// <summary>The whole install: download, verify, wait for Go's gate, start the installer, quit. Returns when it ended or the app is quitting.</summary>
     public async Task InstallAsync()
     {
         UpdateOffer offer;
         using var cancellation = new CancellationTokenSource();
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (sync)
         {
             if (!CanInstall || Offer is null) return;
             offer = Offer;
             running = cancellation;
+            installEnded = ended;
+            committing = cancelling = false;
             State = UpdateState.Downloading;
             Progress = new UpdateProgress(0, offer.Length);
             Failure = null;
+            LastInstall = null;
             Wait = UpdateWait.None;
         }
         Changed?.Invoke();
@@ -222,9 +279,15 @@ public sealed class UpdateSession
             installer.Check(offer, path);
             gateStarted = true;
             await WaitForGateAsync(session, cancellation.Token).ConfigureAwait(false);
-            Set(() => (State, Wait) = (UpdateState.Starting, UpdateWait.None));
+            // The commit point: a Cancel that came before it wins, and after it none is offered. Taken under the lock, so no Cancel falls between the look and the state.
+            lock (sync)
+            {
+                cancellation.Token.ThrowIfCancellationRequested();
+                (committing, State, Wait) = (true, UpdateState.Starting, UpdateWait.None);
+            }
+            Changed?.Invoke();
             // The marker comes first: the next start finds it either installed or not, and says which.
-            Remember(s => s with { PendingBuild = offer.Build, PendingVersion = offer.Version });
+            _ = Change(s => s with { PendingBuild = offer.Build, PendingVersion = offer.Version }, mustSave: false);
             Withdraw?.Invoke();
             try
             {
@@ -232,7 +295,7 @@ public sealed class UpdateSession
             }
             catch
             {
-                Remember(s => s with { PendingBuild = 0, PendingVersion = null });
+                _ = Change(s => s with { PendingBuild = 0, PendingVersion = null }, mustSave: false);
                 throw;
             }
             quit();
@@ -240,20 +303,25 @@ public sealed class UpdateSession
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             if (gateStarted) await CancelGateAsync(session).ConfigureAwait(false);
-            Set(() => (State, Wait, Failure) = (UpdateState.Available, UpdateWait.None, null));
+            Set(() => (State, Wait, Failure, cancelling) = (UpdateState.Available, UpdateWait.None, null, false));
         }
         catch (Exception error) when (error is UpdateRefusal or ClientException or IOException)
         {
             if (gateStarted) await CancelGateAsync(session).ConfigureAwait(false);
-            Set(() => (State, Wait, Failure) = (UpdateState.Failed, UpdateWait.None, Words.Fill(UpdateWords.InstallFailed, error.Message)));
+            Set(() => (State, Wait, Failure, FailureAsked, committing, cancelling) = (UpdateState.Failed, UpdateWait.None, Words.Fill(UpdateWords.InstallFailed, error.Message), true, false, false));
         }
         finally
         {
-            lock (sync) running = null;
+            lock (sync)
+            {
+                running = null;
+                installEnded = null;
+            }
+            ended.TrySetResult();
         }
     }
 
-    /// <summary>Runs Go's gate until it says ready, starting it again after a minute if it ends without; each phase is what the menu shows.</summary>
+    /// <summary>Runs Go's gate until it says ready, starting it again after a minute if it ends without; each phase is what the page and the menu show.</summary>
     private async Task WaitForGateAsync(string session, CancellationToken cancellation)
     {
         while (true)
@@ -263,7 +331,9 @@ public sealed class UpdateSession
             {
                 result = await gate.RunAsync(session, line =>
                 {
-                    if (line.Phase == "waiting") Set(() => (State, Wait) = (UpdateState.Waiting, UpdateWait.Refused));
+                    // The queue is closed to new jobs from the first line on, which the person is told; "waiting" is the Mac's refusal of a restart that would lose a starting job.
+                    if (line.Phase == "draining") Set(() => (State, Wait) = (UpdateState.Waiting, Wait == UpdateWait.Refused ? UpdateWait.Refused : UpdateWait.Draining));
+                    else if (line.Phase == "waiting") Set(() => (State, Wait) = (UpdateState.Waiting, UpdateWait.Refused));
                 }, cancellation).ConfigureAwait(false);
             }
             catch (UpdateRefusal)
@@ -284,24 +354,26 @@ public sealed class UpdateSession
         }
         catch (ClientException)
         {
-            // Go resumes dispatch on its own after ten minutes; the person is told nothing they could act on.
+            // Go resumes dispatch on its own after ten minutes, and the next start releases what is left; the person is told nothing they could act on.
         }
     }
 
     /// <summary>
-    /// Run once after the helpers are up. If an update was started, it is installed when this build is at least that one, and the drain the gate began is released;
-    /// otherwise the installer did not finish, which is told once. The installed app was working in both cases.
+    /// Run once after the helpers are up. The drain Go's own marker names is given back on every start, as the Mac does: <c>update-gate release</c> only lifts a drain an update
+    /// flow began, so it is nothing when there is none, and it is what ends one whose app was quit, killed or crashed while the update waited. If an update was started, it is
+    /// installed when this build is at least that one; otherwise the installer did not finish, which is told. The installed app was working in both cases.
     /// </summary>
     public async Task AfterStartAsync()
     {
         var pending = settings;
-        if (pending.PendingBuild == 0) return;
-        var installed = build.Build >= pending.PendingBuild;
-        Remember(s => s with { PendingBuild = 0, PendingVersion = null });
-        if (!installed)
+        if (pending.PendingBuild != 0)
         {
-            var target = Words.Fill(UpdateWords.Build, pending.PendingVersion ?? UpdateWords.UnknownVersion, pending.PendingBuild.ToString(System.Globalization.CultureInfo.InvariantCulture), "");
-            Set(() => LastInstall = Words.Fill(UpdateWords.LastInstallFailed, target));
+            _ = Change(s => s with { PendingBuild = 0, PendingVersion = null }, mustSave: false);
+            if (build.Build < pending.PendingBuild)
+            {
+                var target = Words.Fill(UpdateWords.Build, pending.PendingVersion ?? UpdateWords.UnknownVersion, pending.PendingBuild.ToString(System.Globalization.CultureInfo.InvariantCulture), "");
+                Set(() => LastInstall = Words.Fill(UpdateWords.LastInstallFailed, target));
+            }
         }
         try
         {
@@ -311,12 +383,14 @@ public sealed class UpdateSession
         {
             // The drain expires on its own.
         }
+        // What an update left in the private folder is of no use now: the installer ran, or it did not and the next download starts over.
+        source.Forget();
     }
 }
 
-/// <summary>What the notification-area menu adds for updates, as data the menu draws, so a menu that replaces it takes the same lines.</summary>
+/// <summary>What the notification-area menu and the panel add for updates, as data they draw, so a menu that replaces it takes the same lines.</summary>
 /// <param name="InstallTitle">"Install Update 0.1.0 · build 7…" while an update is waiting to be installed; null otherwise.</param>
-/// <param name="WaitingLine">The Mac's "Update ready: waiting for starting jobs before it restarts" line while the gate waits; null otherwise.</param>
+/// <param name="WaitingLine">The Mac's "Update ready: waiting for starting jobs before it restarts" line (or its two siblings) while the gate holds the restart; null otherwise.</param>
 public sealed record TrayUpdateLines(string? InstallTitle, string? WaitingLine)
 {
     public static TrayUpdateLines None { get; } = new(null, null);
@@ -324,7 +398,12 @@ public sealed record TrayUpdateLines(string? InstallTitle, string? WaitingLine)
     public static TrayUpdateLines From(UpdateSession session)
     {
         var install = session.Offer is { } offer && session.State is UpdateState.Available or UpdateState.Failed ? UpdateWords.InstallLabel(offer) : null;
-        var waiting = session.State == UpdateState.Waiting ? (session.Wait == UpdateWait.Failed ? UpdateWords.WaitingFailed : UpdateWords.WaitingRefused) : null;
+        var waiting = session.State == UpdateState.Waiting ? session.Wait switch
+        {
+            UpdateWait.Failed => UpdateWords.WaitingFailed,
+            UpdateWait.Draining => UpdateWords.Draining,
+            _ => UpdateWords.WaitingRefused,
+        } : null;
         return new TrayUpdateLines(install, waiting);
     }
 }

@@ -42,7 +42,7 @@ public sealed class UpdateInstallTests
         new UpdateInstaller(s.Build, launcher, null, 4242).VerifyAndStart(offer, path);
         var started = Assert.Single(launcher.Started);
         Assert.Equal(path, started.Installer);
-        Assert.Equal(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/WaitForPid=4242"], started.Arguments);
+        Assert.Equal(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/WaitForPid=4242", "/WaitSeconds=180"], started.Arguments);
     }
 
     [Fact]
@@ -180,6 +180,40 @@ public sealed class UpdateInstallTests
         finally
         {
             File.Delete(unsigned);
+        }
+    }
+
+    [Fact]
+    public void TheInstallersWaitOutlastsTheAppsBoundedQuit()
+    {
+        // The installer starts before the app quits, and the quit is bounded by QuitBudget in App.xaml.cs once that exists (#280): the wait is decided once, here, above it.
+        var app = File.ReadAllText(Path.Combine(Repository.Root, "windows", "AgentQueue", "App.xaml.cs"));
+        var match = System.Text.RegularExpressions.Regex.Match(app, @"QuitBudget = TimeSpan\.FromMinutes\((\d+)\)");
+        var budget = match.Success ? int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) * 60 : 120;
+        Assert.True(UpdateInstaller.WaitSeconds > budget, $"the installer waits {UpdateInstaller.WaitSeconds} s for a quit that may take {budget} s");
+        Assert.Contains("/WaitSeconds=" + UpdateInstaller.WaitSeconds, UpdateInstaller.Arguments(1));
+    }
+
+    [Fact]
+    public async Task TheGateEndsWithTheAppWhateverTheAppDoesBecauseItRunsInAJobThatClosesWithIt()
+    {
+        // Windows only: the gate process is in a Job Object that is closed when the app ends (here: when it is disposed, which the operating system does for a killed process).
+        if (!OperatingSystem.IsWindows()) return;
+        var script = Path.Combine(Path.GetTempPath(), "agent-queue-gate-" + Guid.NewGuid().ToString("N") + ".cmd");
+        await File.WriteAllTextAsync(script, "@echo off\r\necho {\"phase\":\"draining\"}\r\nping -n 120 127.0.0.1 > nul\r\n");
+        try
+        {
+            using var gate = new UpdateGateProcess(script, new Cli.ProcessRunner());
+            var draining = new TaskCompletionSource();
+            var run = gate.RunAsync("aabbccdd", line => { if (line.Phase == "draining") draining.TrySetResult(); }, CancellationToken.None);
+            await draining.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            gate.Dispose();
+            // Nobody cancelled and nobody killed it: the job did. Without it this would wait for the script's two minutes and fail here.
+            Assert.Equal(GateResult.Ended, await run.WaitAsync(TimeSpan.FromSeconds(60)));
+        }
+        finally
+        {
+            File.Delete(script);
         }
     }
 }

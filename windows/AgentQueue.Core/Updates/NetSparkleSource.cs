@@ -20,6 +20,9 @@ public interface IUpdateSource
 
     /// <summary>Downloads the offered installer into the private update folder and returns its path, once the size and the Ed25519 signature checked out.</summary>
     Task<string> DownloadAsync(UpdateOffer offer, IProgress<UpdateProgress> progress, CancellationToken cancellation);
+
+    /// <summary>Removes what an earlier download left in the private folder.</summary>
+    void Forget();
 }
 
 /// <summary>
@@ -95,11 +98,27 @@ public sealed class NetSparkleSource(UpdateBuild build, string folder, Func<Http
         {
             // The download is ended and let go of its temporary file before the file is removed (Windows refuses to delete one that is open).
             downloader.CancelDownload();
-            await downloader.Finished.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false);
-            UpdateFolder.Remove(path);
+            try
+            {
+                await downloader.Finished.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // A download that is slow to let go is left for the next one to clear; it does not end the app, and a cancel stays a cancel.
+            }
+            try
+            {
+                UpdateFolder.Remove(path);
+            }
+            catch (UpdateRefusal) when (cancellation.IsCancellationRequested)
+            {
+                // What could not be removed is removed by the next download.
+            }
             throw;
         }
     }
+
+    public void Forget() => UpdateFolder.RemoveAll(folder);
 
     /// <summary>NetSparkle's verifier in strict mode with the key built into this build and no file lookup: its default would read a public key from a file named in the working directory.</summary>
     internal static Ed25519Checker? Verifier(UpdateBuild build)
@@ -296,10 +315,15 @@ internal sealed class FileDownloader(UpdateHttp http, long expected, IProgress<U
             DownloadStarted?.Invoke(this, url.ToString(), downloadFilePath);
             await using (var file = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
+                var last = -1;
                 await http.DownloadAsync(url, expected, file, new Progress<UpdateProgress>(p =>
                 {
+                    // One report for each whole percent (and the end): a page is drawn for each, and a download is thousands of reads.
+                    var percent = (int)(p.Share * 100);
+                    if (percent == last && p.Received != p.Total) return;
+                    last = percent;
                     progress.Report(p);
-                    DownloadProgressChanged?.Invoke(this, new ItemDownloadProgressEventArgs((int)(p.Share * 100), null, p.Received, p.Total));
+                    DownloadProgressChanged?.Invoke(this, new ItemDownloadProgressEventArgs(percent, null, p.Received, p.Total));
                 }), cancelling.Token).ConfigureAwait(false);
             }
             File.Move(part, downloadFilePath, overwrite: false);

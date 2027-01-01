@@ -48,7 +48,7 @@ public partial class App : Application, IDisposable
         };
         try
         {
-            options = StartupOptions.Parse(Environment.GetCommandLineArgs().Skip(1).ToList());
+            options = StartupOptions.Parse(AgentQueue.Core.Shell.LaunchRequest.FromActivation(Environment.GetCommandLineArgs().Skip(1).ToList()).ToList());
         }
         catch (ArgumentException error)
         {
@@ -119,7 +119,7 @@ public partial class App : Application, IDisposable
 #if TEST_HOOKS
         if (options.UpdatesFixture is { } recordedName) updates = (recordedUpdates = RecordedUpdates.Create(recordedName, ui)).Service;
 #endif
-        updates ??= UpdateService.Create(ui, () => supervisor?.Setup is { Kind: SetupKind.Attention or SetupKind.Stalled or SetupKind.Mismatch }, () => Fault.Run(() => QuitAsync(null)), () => window?.ShowPage("updates"));
+        updates ??= UpdateService.Create(ui, () => supervisor?.Setup is { Kind: SetupKind.Attention or SetupKind.Stalled or SetupKind.Mismatch }, () => Fault.Run(() => QuitAsync(null)), () => { if (Volatile.Read(ref quitting) == 0) window?.ShowPage("updates"); });
         window = new MainWindow(monitor, options, login, updates);
         window.QuitRequested = () => Fault.Run(() => QuitAsync(null));
         // Once Go has recorded a phone-access change the page tells the helper supervisor, which starts or stops the service. A recorded run has no helpers: it notes the
@@ -130,7 +130,7 @@ public partial class App : Application, IDisposable
         updates.Changed += () => tray?.SetUpdate(updates.Lines);
         // A left click on the icon opens the quick panel and a right click the themed menu; the window and the helpers' Retry are reached through the same commands as the menu's.
         flyouts = new TrayFlyouts(tray, monitor, new PanelActions(
-            () => window.Reveal(), () => window.ShowSettings(), id => window.ShowJob(id), () => window.ShowPage("queue"), () => window.ShowPage("system"), () => OnTrayCommand(TrayCommand.Retry)), OnTrayCommand);
+            () => window.Reveal(), () => window.ShowSettings(), id => window.ShowJob(id), () => window.ShowPage("queue"), () => window.ShowPage("system"), () => OnTrayCommand(TrayCommand.Retry), () => OnTrayCommand(TrayCommand.InstallUpdate)), OnTrayCommand);
         var queue = DispatcherQueue.GetForCurrentThread();
         // A later launch's request, and any that waited while this one started, are served on this thread; the launch ends once it was.
         SingleInstance.AcceptRequests(request => Serve(queue, request));
@@ -245,6 +245,8 @@ public partial class App : Application, IDisposable
         flyouts?.Stop(); // the panel and the menu close, and the icon opens nothing while the helpers stop
         // A harness that Ask agent started is ended with its whole tree and its private directory removed before anything else is: it is nobody's to keep.
         if (window is { } assisting) await assisting.QuitAssistAsync();
+        // An update that is downloading or waiting for Go is cancelled, and the drain it began given back, while the daemon still answers; the update's own quit is left alone.
+        if (updates is { } updating) await updating.Session.CancelForQuitAsync(TimeSpan.FromSeconds(20));
 #if TEST_HOOKS
         var alive = supervisor is { } known ? RecordHelpers(known) : null; // as they stand at the moment of quitting
 #endif

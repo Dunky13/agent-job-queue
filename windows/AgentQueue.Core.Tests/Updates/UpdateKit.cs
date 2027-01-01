@@ -60,10 +60,10 @@ internal sealed class Scenario : IDisposable
     public const string Release = "https://github.com/Dunky13/agent-job-queue/releases/tag/build-7-aaaaaaa";
     public const string Download = "https://github.com/Dunky13/agent-job-queue/releases/download/build-7-aaaaaaa/Agent-Queue-Setup-0.2.0-x64.exe";
 
-    public Scenario(int running = 6, string? signer = null)
+    public Scenario(int running = 6, string? signer = null, int installerSize = 0)
     {
         Keys = KeyKit.Create();
-        Installer = Encoding.UTF8.GetBytes("the installer of build 7, as bytes " + Guid.NewGuid());
+        Installer = installerSize > 0 ? RandomNumberGenerator.GetBytes(installerSize) : Encoding.UTF8.GetBytes("the installer of build 7, as bytes " + Guid.NewGuid());
         Folder = Path.Combine(Path.GetTempPath(), "agent-queue-update-test-" + Guid.NewGuid().ToString("N"));
         Build = new UpdateBuild("0.1.0", running, Published: true, Keys.PublicBase64, FeedUrl, signer);
         Server = new FakeServer();

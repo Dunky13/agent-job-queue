@@ -117,4 +117,26 @@ public class LaunchRequestTests
         Assert.Null(LaunchReply.FromWire("0\nsaid")); // a number is not a name
         Assert.Null(LaunchReply.FromWire("served\nsaid")); // and the names are exact
     }
+
+    [Fact]
+    public void ANotificationsLaunchIsTheRequestForTheUpdatesPageAndNothingElseIsTranslated()
+    {
+        var mapped = LaunchRequest.FromActivation(["----AppNotificationActivated:"]);
+        Assert.Equal(["--page", "About and updates"], mapped);
+        Assert.True(LaunchRequest.TryParse(mapped, out var request, out _));
+        Assert.Equal(("updates", true), (request.Page, request.WantsWindow));
+        // The same with a payload the system may add, and nothing else goes: another option beside it, a second argument, a longer or odd one, or a look-alike.
+        Assert.Equal(["--page", "About and updates"], LaunchRequest.FromActivation(["----AppNotificationActivated:abc-123"]));
+        foreach (var other in new[]
+        {
+            new[] { "----AppNotificationActivated:", "--smoke-report", "x" }, ["--setup", "----AppNotificationActivated:"], ["----AppNotificationActivated:", "----AppNotificationActivated:"],
+            ["----AppNotificationActivated:" + new string('a', 65)], ["----AppNotificationActivated: x"], ["---AppNotificationActivated:"], ["--AppNotificationActivated:"], [],
+        })
+        {
+            Assert.Equal(other, LaunchRequest.FromActivation(other));
+        }
+        // A launch that is not ours is still refused.
+        Assert.False(LaunchRequest.TryParse(["----AppNotificationActivated:", "--status-fixture", "x"], out _, out var refusal));
+        Assert.Contains("not an option", refusal, StringComparison.Ordinal);
+    }
 }

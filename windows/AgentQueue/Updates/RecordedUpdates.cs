@@ -21,6 +21,9 @@ internal sealed class RecordedUpdates
         public TaskCompletionSource? HoldDownload { get; set; }
         public Exception? DownloadFails { get; set; }
         public int Checks { get; private set; }
+        public int Forgotten { get; private set; }
+
+        public void Forget() => Forgotten++;
 
         public async Task<UpdateCheck> CheckAsync(CancellationToken cancellation)
         {
@@ -103,6 +106,8 @@ internal sealed class RecordedUpdates
         public int Withdrawn { get; private set; }
         public void Post(UpdateOffer offer) => Posted.Add(offer.Build);
         public void Withdraw() => Withdrawn++;
+        public void Adopt() => Adopted++;
+        public int Adopted { get; private set; }
         public void Dispose() { }
     }
 

@@ -64,6 +64,10 @@ None of this was done here, and none of it is done by the code.
 
 #272 and #275 are on main and merged into this branch. The tray's update lines went into #275's one list: `TrayMenuItems.For(startupLine, canRetry, updates)` takes the `TrayUpdateLines` (two new kinds, `InstallUpdate` and `UpdateWaiting`), the themed menu and the native one both draw them, and `TrayMenuUpdateTests` pins their place above the startup line.
 
+## Review findings, round one (behaviour and spec)
+
+Fixed: the gate runs in a Job Object that ends with the app, a quit cancels a waiting update and gives the drain back first, and every start releases (M1); a notification's launch argument opens the page, registration at start, and the uninstaller removes it (M2, S10); a failed installer starts the app again and waits 180 s (S1, S2; the quit step joins #280's `QuitSteps` when that lands); Cancel wins until the commit point under one lock (S3, m2); settings are one locked read-change-save and consent is read where the request is made (S4); the keyboard is handed on before a button goes, answers are announced once and percentages never, and a scheduled failure is not read out (S5, S6, m11); the page and General work down to 360 px (S7); Install Update is in the quick panel's foot (S8); the update test waits for the drain files to go and proves a start releases the drain of a killed gate (S9); the queue being closed has its own sentence, Cancel says it is stopping, the bar is named, a full disk is said as one, the folder is cleared after an update, the note about the last install goes, and the Mac's "no published build number" note is shown (m1 to m10, m12). The spec rows stay out of this PR on purpose.
+
 ## Found by the first Windows run
 
 A cancelled download deleted its temporary file while the download still held it open (Windows refuses; fixed by ending the download first); the page asked for the keyboard focus before it was shown (a crash in the captures); a local feed's own port was refused as a link (the end-to-end update never saw build 12); an indeterminate progress bar never lets a capture settle (paused in test-hook captures).

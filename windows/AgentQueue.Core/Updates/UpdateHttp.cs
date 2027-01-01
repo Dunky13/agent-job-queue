@@ -53,7 +53,15 @@ public sealed class UpdateHttp : IDisposable
         long received = 0;
         return FetchAsync(url, expected, expected, sameHostOnly: false, InstallerTime, chunk =>
         {
-            destination.Write(chunk.Span);
+            try
+            {
+                destination.Write(chunk.Span);
+            }
+            catch (IOException error)
+            {
+                // A full or failing disk is not the network's fault, and is said on its own.
+                throw new UpdateRefusal(Shell.Words.Fill(UpdateWords.DiskWrite, error.Message));
+            }
             received += chunk.Length;
             progress?.Report(new UpdateProgress(received, expected));
         }, cancellation);

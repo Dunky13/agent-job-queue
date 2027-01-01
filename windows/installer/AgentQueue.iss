@@ -185,6 +185,8 @@ var
   Committed: Boolean;
   // This run asked the app to quit and it did (so it has to be started again if the run stops), and why asking did not help otherwise.
   AppWasQuit: Boolean;
+  // An update the app started itself (/WaitForPid): the app quit on its own, so this run did not close it, and a failure still has to put it back.
+  UpdateRun, AppRestarted: Boolean;
   QuitNote: String;
   // The record of installed files as it was before this install copied anything (the shipped list then replaces it on disk).
   PreviousEntries: TStringList;
@@ -285,6 +287,8 @@ begin
   Result := (Outcome = WAIT_OBJECT_0) or (Outcome = WAIT_ABANDONED);
 end;
 
+procedure StartAfterFailedUpdate; forward;
+
 function InitializeSetup: Boolean;
 var
   ProcessId, Seconds: Integer;
@@ -293,11 +297,13 @@ begin
   RenamedFrom := TStringList.Create;
   RenamedTo := TStringList.Create;
   ProcessId := StrToIntDef(ExpandConstant('{param:WaitForPid|0}'), 0);
+  UpdateRun := ProcessId > 0;
   Seconds := StrToIntDef(ExpandConstant('{param:WaitSeconds|' + IntToStr(DefaultWaitSeconds) + '}'), -1);
   if (Seconds < 0) or (Seconds > MaxWaitSeconds) then begin
     Log('/WaitSeconds must be a whole number from 0 to ' + IntToStr(MaxWaitSeconds) + '; nothing was changed.');
     SuppressibleMsgBox('/WaitSeconds must be a whole number from 0 to ' + IntToStr(MaxWaitSeconds) + '. Nothing was changed.', mbError, MB_OK, IDOK);
     Result := False;
+    StartAfterFailedUpdate;
     exit;
   end;
   // A process id that an unrelated program reused makes the installer wait the whole time and then fail without changes.
@@ -307,6 +313,7 @@ begin
       Log('Process ' + IntToStr(ProcessId) + ' did not exit; nothing was changed.');
       SuppressibleMsgBox('Agent Queue is still closing. Nothing was changed. Try the update again in a moment.', mbError, MB_OK, IDOK);
       Result := False;
+      StartAfterFailedUpdate;
       exit;
     end;
   end;
@@ -314,6 +321,7 @@ begin
     Log('Another Agent Queue installer or cleanup holds ' + InstallerMutexName + '; nothing was changed.');
     SuppressibleMsgBox('Another Agent Queue installer is running. Nothing was changed.', mbError, MB_OK, IDOK);
     Result := False;
+    StartAfterFailedUpdate;
   end;
 end;
 
@@ -928,11 +936,21 @@ var
   Status: Integer;
 begin
   AppWasQuit := False;
+  AppRestarted := True;
   ReleaseInstallerMutex;
-  if Exec(ExpandConstant('{app}\AgentQueue.exe'), '--background', '', SW_HIDE, ewNoWait, Status) then
+  if Exec(ExpandConstant('{localappdata}\Programs\Agent Queue\AgentQueue.exe'), '--background', '', SW_HIDE, ewNoWait, Status) then
     Log('Agent Queue was closed for this run and is started again, in the background.')
   else
     Log('Agent Queue was closed for this run and could not be started again.');
+end;
+
+// StartAfterFailedUpdate: an update the app started quit the app itself, and this run then refused or failed before the files were in place (another installer held the lock,
+// a rename or the copy failed). Nothing was closed by this run, so AppWasQuit is not set; the installed app is still there and working, and is started again, in the
+// background, unless it is running. /SUPPRESSMSGBOXES hides the refusal, so this is how the person finds the app back.
+procedure StartAfterFailedUpdate;
+begin
+  if UpdateRun and not Committed and not AppRestarted and not AppRunning and FileExists(ExpandConstant('{localappdata}\Programs\Agent Queue\AgentQueue.exe')) then
+    StartAppAgain;
 end;
 
 // ReleaseAppFiles looks at the install folder, which decides: when no file in it is in use there is nothing to free, and no other copy of
@@ -1101,6 +1119,8 @@ begin
   // An install that closed the app and then failed (a rename, the copy) leaves the person where they were, if the app is still there to start.
   if AppWasQuit and not Committed and FileExists(ExpandConstant('{app}\AgentQueue.exe')) then
     StartAppAgain;
+  // An update the app started that did not reach its files (a rename, the copy): the app quit on its own, and this puts it back.
+  StartAfterFailedUpdate;
 end;
 
 // The app writes its own sign-in value when the user turns the switch on (ADR 0015). Uninstall removes it, so Windows does not look for a program that is
@@ -1112,6 +1132,27 @@ begin
   if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'AgentQueue', Command)
       and (Pos(Lowercase(ExpandConstant('{app}\')), Lowercase(Command)) > 0) then
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'AgentQueue');
+end;
+
+// RemoveNotificationRegistration takes out what the app's notifications registered in the user's classes (Windows App SDK, for an unpackaged app: a class whose
+// LocalServer32 command is this folder's AgentQueue.exe, and the AppUserModelId entries that name that class as their activator), so no notification can start a program that is
+// gone. Only a class that starts this folder's program is touched.
+procedure RemoveNotificationRegistration;
+var
+  Classes, Ids: TArrayOfString;
+  I, J: Integer;
+  Command, Activator, Folder: String;
+begin
+  Folder := Lowercase(ExpandConstant('{app}\'));
+  if not RegGetSubkeyNames(HKEY_CURRENT_USER, 'Software\Classes\CLSID', Classes) then exit;
+  for I := 0 to GetArrayLength(Classes) - 1 do
+    if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Classes\CLSID\' + Classes[I] + '\LocalServer32', '', Command) and (Pos(Folder, Lowercase(Command)) > 0) then begin
+      if RegGetSubkeyNames(HKEY_CURRENT_USER, 'Software\Classes\AppUserModelId', Ids) then
+        for J := 0 to GetArrayLength(Ids) - 1 do
+          if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Classes\AppUserModelId\' + Ids[J], 'CustomActivator', Activator) and (CompareText(Activator, Classes[I]) = 0) then
+            RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\AppUserModelId\' + Ids[J]);
+      RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\CLSID\' + Classes[I]);
+    end;
 end;
 
 // RemoveOurs deletes the files this product put in the folder (OurFiles), a held one retried for about two seconds, a read-only one
@@ -1223,6 +1264,7 @@ begin
     // waits for it) before usPostUninstall runs, so a PATH entry removed there would outlive that sign.
     RemoveFromPath(ExpandConstant('{app}'));
     RemoveSignInEntry;
+    RemoveNotificationRegistration;
   end;
   // What is still in the folder now is not this product's (Inno has removed what it logged): it stays, with the folders that hold it,
   // and the uninstall has succeeded. The person is told which files, as far as a silent run can tell: in the log.

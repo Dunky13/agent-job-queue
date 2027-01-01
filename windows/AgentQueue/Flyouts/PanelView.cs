@@ -16,7 +16,7 @@ using Windows.Foundation;
 namespace AgentQueue.Flyouts;
 
 /// <summary>What the panel's parts ask of the app: the Mac's panel opens the window, Settings, a job, the queue's page or System, and retries the helpers.</summary>
-internal sealed record PanelActions(Action OpenWindow, Action Settings, Action<int> OpenJob, Action OpenQueue, Action OpenSystem, Action Retry);
+internal sealed record PanelActions(Action OpenWindow, Action Settings, Action<int> OpenJob, Action OpenQueue, Action OpenSystem, Action Retry, Action? InstallUpdate = null);
 
 /// <summary>
 /// What the quick panel shows, drawn from a <see cref="PanelModel"/> and the status behind it: the Mac's menu bar panel (<c>MenuBarPanelView</c>) in the same order, the
@@ -61,6 +61,8 @@ internal sealed partial class PanelView : UserControl
     private readonly Grid notice = new() { ColumnSpacing = Ui.Space(2) };
     private readonly TextBlock noticeText = Ui.Secondary("");
     private readonly Button open;
+    private readonly Button installUpdate = new() { Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly TextBlock installUpdateText = new() { TextWrapping = TextWrapping.Wrap };
     private ActionState? resumeState, undrainState;
     private bool changing, attached;
     private ContentDialog? asking;
@@ -86,6 +88,12 @@ internal sealed partial class PanelView : UserControl
         draining.ActionButton = stopDraining;
         open = Ui.Named(new Button { Content = CommandWords.OpenWindow, Style = Ui.Style("AccentButtonStyle") }, CommandWords.OpenWindow);
         open.Click += (_, _) => actions.OpenWindow();
+        // Install Update, where the Mac's panel has it, in the foot: it opens About and updates, where the update is installed (as the menu's line does).
+        var installContent = Ui.Row(Ui.Space(1));
+        installContent.Children.Add(new FontIcon { Glyph = "\uE896", FontSize = 14 });
+        installContent.Children.Add(installUpdateText);
+        installUpdate.Content = installContent;
+        installUpdate.Click += (_, _) => actions.InstallUpdate?.Invoke();
 
         // The header: the mark, the name and the gear.
         var header = new Grid { ColumnSpacing = Ui.Space(2) };
@@ -203,7 +211,13 @@ internal sealed partial class PanelView : UserControl
         var foot = new Grid { ColumnSpacing = Ui.Space(2), Padding = new Thickness(Ui.Space(4), Ui.Space(2), Ui.Space(4), Ui.Space(3)) };
         foot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        foot.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        foot.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetColumnSpan(installUpdate, 2);
+        foot.Children.Add(installUpdate);
+        Grid.SetRow(notice, 1);
         foot.Children.Add(notice);
+        Grid.SetRow(open, 1);
         Grid.SetColumn(open, 1);
         foot.Children.Add(open);
 
@@ -306,6 +320,24 @@ internal sealed partial class PanelView : UserControl
     internal Button SettingsButton => settings;
 
     internal Button OpenButton => open;
+
+    internal Button InstallUpdateButton => installUpdate;
+
+    /// <summary>Shows or hides Install Update in the foot. The keyboard is handed on before the button goes, as for every other button that can go.</summary>
+    public void SetUpdate(AgentQueue.Core.Updates.TrayUpdateLines lines)
+    {
+        var held = FocusHandoff.Held(XamlRoot);
+        var shows = lines.InstallTitle is not null;
+        if (shows)
+        {
+            installUpdateText.Text = lines.InstallTitle!;
+            AutomationProperties.SetName(installUpdate, lines.InstallTitle!);
+            installUpdate.Visibility = Visibility.Visible;
+        }
+        _ = FocusHandoff.Hand(held, installUpdate, shows, () => open);
+        if (!shows) installUpdate.Visibility = Visibility.Collapsed;
+        Resized?.Invoke();
+    }
 
     /// <summary>The element that holds the keyboard, which the launch check reads back.</summary>
     internal object? Focused => XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);

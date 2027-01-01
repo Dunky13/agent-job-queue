@@ -331,4 +331,42 @@ public sealed class UpdateSourceTests
         Assert.False(StrictAppCastHelper.AllowedLink(Scenario.Download.Replace("github.com", "github.com:8443", StringComparison.Ordinal), production));
         Assert.False(StrictAppCastHelper.AllowedLink(null, production));
     }
+
+    [Fact]
+    public async Task AProgressReportIsMadeForEachWholePercentAndNotForEachRead()
+    {
+        using var s = new Scenario(installerSize: 20_000_000);
+        var offer = (await Check(s)).Offer!;
+        var seen = new List<UpdateProgress>();
+        await s.Source.DownloadAsync(offer, new Progress<UpdateProgress>(seen.Add), CancellationToken.None);
+        // Twenty megabytes are some two hundred and fifty reads; the reports are one for each whole percent at most (and the end), never one for each read.
+        Assert.InRange(seen.Count, 1, 102);
+    }
+
+    [Fact]
+    public async Task ADiskThatCannotBeWrittenIsSaidOnItsOwnNotAsAnInterruptedDownload()
+    {
+        using var http = new UpdateHttp(6, new FakeServer { Routes = { ["https://github.com/x"] = () => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[10]) } } });
+        var refusal = await Assert.ThrowsAsync<UpdateRefusal>(() => http.DownloadAsync(new Uri("https://github.com/x"), 10, new FullDisk(), null, CancellationToken.None));
+        Assert.StartsWith("The installer could not be saved in this account's update folder.", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("There is not enough space", refusal.Message, StringComparison.Ordinal);
+    }
+
+    private sealed class FullDisk : MemoryStream
+    {
+        public override void Write(ReadOnlySpan<byte> buffer) => throw new IOException("There is not enough space on the disk.");
+    }
+
+    [Fact]
+    public void WhatAnEarlierUpdateLeftInThePrivateFolderIsClearedAndNothingElse()
+    {
+        using var s = new Scenario();
+        Directory.CreateDirectory(s.Folder);
+        var keep = Path.Combine(s.Folder, "notes.txt");
+        foreach (var name in new[] { "Agent-Queue-Setup-7.exe", "Agent-Queue-Setup-8.exe.part" }) File.WriteAllText(Path.Combine(s.Folder, name), "x");
+        File.WriteAllText(keep, "y");
+        s.Source.Forget();
+        Assert.Equal([keep], Directory.GetFiles(s.Folder));
+        UpdateFolder.RemoveAll(Path.Combine(s.Folder, "missing"));
+    }
 }

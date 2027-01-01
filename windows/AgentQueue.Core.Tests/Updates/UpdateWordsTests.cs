@@ -12,8 +12,8 @@ public sealed class UpdateWordsTests
         var about = document.RootElement.GetProperty("aboutPage");
         string Word(string key) => about.GetProperty(key).GetString()!;
         Assert.Equal(
-            [Word("title"), Word("version"), Word("unknownVersion"), Word("untrackedBuild"), Word("build"), Word("untrackedSuffix"), Word("updates"), Word("untrackedReason"), Word("releases"), Word("check"), Word("available")],
-            [UpdateWords.About, UpdateWords.Version, UpdateWords.UnknownVersion, UpdateWords.UntrackedBuild, UpdateWords.Build, UpdateWords.UntrackedSuffix, UpdateWords.Updates, UpdateWords.UntrackedReason, UpdateWords.Releases, UpdateWords.Check, UpdateWords.Available]);
+            [Word("title"), Word("version"), Word("unknownVersion"), Word("untrackedBuild"), Word("build"), Word("untrackedSuffix"), Word("updates"), Word("untrackedReason"), Word("releases"), Word("check"), Word("available"), Word("noBuildNumber")],
+            [UpdateWords.About, UpdateWords.Version, UpdateWords.UnknownVersion, UpdateWords.UntrackedBuild, UpdateWords.Build, UpdateWords.UntrackedSuffix, UpdateWords.Updates, UpdateWords.UntrackedReason, UpdateWords.Releases, UpdateWords.Check, UpdateWords.Available, UpdateWords.NoBuildNumber]);
     }
 
     [Fact]

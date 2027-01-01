@@ -101,7 +101,15 @@ internal sealed class TrayIcon : IDisposable
     }
 
     /// <summary>The update lines the menu shows above its other items: Install Update while one waits, and the waiting line while Go's gate holds the restart (the Mac's menu).</summary>
-    public void SetUpdate(AgentQueue.Core.Updates.TrayUpdateLines lines) => updateLines = lines;
+    public void SetUpdate(AgentQueue.Core.Updates.TrayUpdateLines lines)
+    {
+        if (updateLines == lines) return;
+        updateLines = lines;
+        UpdatesChanged?.Invoke();
+    }
+
+    /// <summary>Raised when the update lines change, for the quick panel, whose foot has Install Update.</summary>
+    public event Action? UpdatesChanged;
 
     /// <summary>The update lines as the menu shows them, for the themed menu and the native one alike.</summary>
     public AgentQueue.Core.Updates.TrayUpdateLines Updates => updateLines;

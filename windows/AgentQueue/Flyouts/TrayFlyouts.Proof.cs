@@ -170,6 +170,14 @@ internal sealed partial class TrayFlyouts
         tray.SetStartup("", retry: false);
         check("when the helpers are ready it shows nothing of it", view.StartupText.Length == 0);
 
+        // ---- The update lines: Install Update in the foot where the Mac's panel has it, drawn from the same data as the icon's menu
+        var install = "Install Update 0.2.0 · build 7…";
+        tray.SetUpdate(new AgentQueue.Core.Updates.TrayUpdateLines(install, null));
+        check("an update that waits shows Install Update in the panel's foot, named for the build, as the icon's menu has it", view.InstallUpdateText == install && TrayMenuItems.For("", false, tray.Updates).Any(i => i.Kind == TrayMenuKind.InstallUpdate && i.Text == install));
+        _ = view.InstallUpdateButton.Focus(FocusState.Programmatic);
+        tray.SetUpdate(AgentQueue.Core.Updates.TrayUpdateLines.None);
+        check("when there is none it is gone, and the keyboard went to Open Agent Queue instead of being lost", view.InstallUpdateText.Length == 0 && ReferenceEquals(view.Focused, view.OpenButton));
+
         // ---- Closing, and nothing left running
         // The keyboard is left on Open Agent Queue, which a window shown again may remember: the next opening still starts on the first job.
         _ = view.OpenButton.Focus(FocusState.Programmatic);

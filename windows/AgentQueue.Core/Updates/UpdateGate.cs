@@ -30,8 +30,14 @@ public interface IUpdateGate
 }
 
 /// <summary>The real gate: <c>agent-heavy update-gate</c> of the installed helpers, one process per run, read line by line.</summary>
-public sealed class UpdateGateProcess(string heavy, IProcessRunner runner) : IUpdateGate
+public sealed class UpdateGateProcess(string heavy, IProcessRunner runner) : IUpdateGate, IDisposable
 {
+    // Every gate run is in this job, which ends with the app however the app ends: a gate that outlived it would keep closing the queue and asking the next daemon to prepare
+    // for a restart nobody wants. Disposing it, or the process ending, ends the run.
+    private readonly Cli.KillOnCloseJob? job = OperatingSystem.IsWindows() ? new Cli.KillOnCloseJob() : null;
+
+    public void Dispose() => job?.Dispose();
+
     private const int LineLimit = 65_536;
     private static readonly TimeSpan Short = TimeSpan.FromSeconds(60);
 
@@ -53,6 +59,7 @@ public sealed class UpdateGateProcess(string heavy, IProcessRunner runner) : IUp
         {
             ProcessLaunch.Gate.Release();
         }
+        job?.Add(process);
         process.StandardInput.Close();
         // Cancelling ends the gate; Go's cancel then lifts the drain it began.
         await using var ending = cancellation.Register(() => End(process));

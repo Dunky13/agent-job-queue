@@ -6,7 +6,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
 
 namespace AgentQueue.Pages;
 
@@ -23,14 +22,16 @@ internal sealed partial class UpdatesPage : UserControl
     private readonly UpdateService service;
     private readonly IDesktop desktop;
     private readonly Card about = new(UpdateWords.About), updates = new(UpdateWords.Updates);
-    private readonly TextBlock versionValue = Ui.Text("");
+    private readonly TextBlock versionValue = new() { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+    private readonly TextBlock versionNote = Ui.Secondary("");
     private readonly TextBlock intro = Ui.Secondary(UpdateWords.Intro);
     private readonly TextBlock line = Ui.Text("");
     private readonly TextBlock notes = Ui.Secondary("", caption: false);
-    private readonly ProgressBar bar = new() { Visibility = Visibility.Collapsed, MinWidth = 240, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly ProgressBar bar = Ui.Named(new ProgressBar { Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Stretch }, UpdateWords.Checking);
     private readonly Button check = Ui.Named(new Button { Content = UpdateWords.Check }, UpdateWords.Check);
-    private readonly Button install = new(), cancel = Ui.Named(new Button { Content = UpdateWords.Cancel }, UpdateWords.Cancel);
-    private readonly TextBlock installLabel = new();
+    private readonly Button install = new() { HorizontalContentAlignment = HorizontalAlignment.Left };
+    private readonly Button cancel = Ui.Named(new Button { Content = UpdateWords.Cancel }, UpdateWords.Cancel);
+    private readonly TextBlock installLabel = new() { TextWrapping = TextWrapping.Wrap };
     private readonly Button releases = Ui.IconButton(Open, UpdateWords.Releases), releaseNotes = Ui.IconButton(Open, UpdateWords.ReleaseNotes);
     private readonly ToggleSwitch automatic = Ui.Named(new ToggleSwitch { OnContent = "", OffContent = "", HorizontalAlignment = HorizontalAlignment.Right, MinWidth = 0 }, UpdateWords.Automatic);
     private readonly TextBlock automaticNote = Ui.Secondary(UpdateWords.AutomaticNote);
@@ -42,7 +43,8 @@ internal sealed partial class UpdatesPage : UserControl
 #endif
     private string? offerLink;
     private bool updating;
-    private string lastAnnounced = "";
+    // What has been said to a screen reader: the last answer, and the last failure the person asked for. An answer is said once, and a percentage never.
+    private string? saidLine, saidFailure;
 
     // Segoe MDL2 Assets and Segoe Fluent Icons: OpenInNewWindow, Download.
     private const string Open = "\uE8A7", Download = "\uE896";
@@ -52,23 +54,30 @@ internal sealed partial class UpdatesPage : UserControl
         this.service = service;
         this.desktop = desktop;
 
-        var version = Ui.Row(Ui.Space(3));
+        // The version row wraps at the window's smallest width and at large text, instead of being cut off.
+        var version = new Grid { ColumnSpacing = Ui.Space(3) };
+        version.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        version.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var versionLabel = Ui.Text(UpdateWords.Version, "BodyStrongTextBlockStyle");
-        versionValue.IsTextSelectionEnabled = true;
+        Grid.SetColumn(versionValue, 1);
         version.Children.Add(versionLabel);
         version.Children.Add(versionValue);
         about.Subtitle.Visibility = Visibility.Collapsed;
         about.Body.Children.Add(version);
+        about.Body.Children.Add(versionNote);
         releases.HorizontalAlignment = HorizontalAlignment.Left;
         releases.Click += (_, _) => Link(UpdateBuild.ReleasesPage);
         about.Body.Children.Add(releases);
 
         updates.Subtitle.Visibility = Visibility.Collapsed;
-        updates.Root.MinWidth = 480;
         line.IsTextSelectionEnabled = true;
         notes.IsTextSelectionEnabled = true;
-        var installContent = Ui.Row(Ui.Space(1));
-        installContent.Children.Add(new FontIcon { Glyph = Download, FontSize = 14 });
+        var installContent = new Grid { ColumnSpacing = Ui.Space(1) };
+        installContent.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        installContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var downloadIcon = new FontIcon { Glyph = Download, FontSize = 14, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) };
+        Grid.SetColumn(installLabel, 1);
+        installContent.Children.Add(downloadIcon);
         installContent.Children.Add(installLabel);
         install.Content = installContent;
         install.Style = Ui.Style("AccentButtonStyle");
@@ -100,10 +109,11 @@ internal sealed partial class UpdatesPage : UserControl
         foreach (UIElement item in new UIElement[] { intro, line, bar, notes, releaseNotes, buttons, failure, lastInstall, new Border { Style = Ui.Style("AqDividerStyle") }, switchRow, automaticNote })
             updates.Body.Children.Add(item);
 
+        // The cards take the width the window gives them, up to the page's width, so nothing is cut off at the smallest window.
         var body = Ui.Column(Ui.Space(3));
         body.Padding = new Thickness(Ui.Space(5));
         body.MaxWidth = (double)Ui.Resources["AqContentWidth"];
-        body.HorizontalAlignment = HorizontalAlignment.Left;
+        body.HorizontalAlignment = HorizontalAlignment.Stretch;
         foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination), about.Root, updates.Root }) body.Children.Add(item);
         Content = scroller = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
@@ -135,7 +145,22 @@ internal sealed partial class UpdatesPage : UserControl
     private void Render()
     {
         var view = UpdateView.From(service.Session);
+        // Where the keyboard goes when what holds it goes is decided before anything changes (afterwards WinUI has already picked the next stop); the button it goes to is shown first.
+        var held = FocusHandoff.Held(XamlRoot);
+        if (view.CanInstall) install.Visibility = Visibility.Visible;
+        if (view.CancelShown) cancel.Visibility = Visibility.Visible;
+        var checkOn = view.CanCheck;
+        var installOn = view.CanInstall;
+        var cancelOn = view.CancelShown && view.CanCancel;
+        if (checkOn) check.IsEnabled = true;
+        if (cancelOn) cancel.IsEnabled = true;
+        _ = FocusHandoff.Hand(held, install, installOn, () => cancelOn ? cancel : checkOn ? check : releases);
+        _ = FocusHandoff.Hand(held, cancel, cancelOn, () => installOn ? install : checkOn ? check : releases);
+        _ = FocusHandoff.Hand(held, check, checkOn, () => installOn ? install : cancelOn ? cancel : releases);
+
         versionValue.Text = view.Version;
+        versionNote.Text = view.Note ?? "";
+        versionNote.Visibility = view.Note is null ? Visibility.Collapsed : Visibility.Visible;
         intro.Text = view.Intro ?? "";
         intro.Visibility = view.Intro is null ? Visibility.Collapsed : Visibility.Visible;
         line.Text = view.Line;
@@ -147,15 +172,18 @@ internal sealed partial class UpdatesPage : UserControl
         bar.ShowPaused = StillBar;
 #endif
         bar.Value = (view.Progress ?? 0) * 100;
+        // The bar is named for the state, never for its percentage, which a screen reader would read out at every step.
+        if (view.BarName.Length > 0) AutomationProperties.SetName(bar, view.BarName);
         notes.Text = view.Notes ?? "";
         notes.Visibility = view.Notes is null ? Visibility.Collapsed : Visibility.Visible;
         offerLink = view.NotesLink;
         releaseNotes.Visibility = view.NotesLink is null ? Visibility.Collapsed : Visibility.Visible;
-        check.IsEnabled = view.CanCheck;
-        install.Visibility = view.CanInstall ? Visibility.Visible : Visibility.Collapsed;
+        check.IsEnabled = checkOn;
         installLabel.Text = view.InstallLabel ?? "";
-        AutomationProperties.SetName(install, view.InstallLabel ?? UpdateWords.InstallTitle);
-        cancel.Visibility = view.CanCancel ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(install, view.InstallLabel ?? UpdateWords.InstallName);
+        cancel.IsEnabled = view.CanCancel;
+        if (!installOn) install.Visibility = Visibility.Collapsed;
+        if (!view.CancelShown) cancel.Visibility = Visibility.Collapsed;
         updating = true;
         automatic.IsOn = view.Automatic;
         automatic.IsEnabled = view.AutomaticUsable;
@@ -165,11 +193,23 @@ internal sealed partial class UpdatesPage : UserControl
         else failure.Show(view.Failure);
         if (view.LastInstall is null) lastInstall.Hide();
         else lastInstall.Show(view.LastInstall);
-        // A sentence that is the outcome of what the person did is said once, and not again by a redraw.
-        var outcome = view.Failure ?? "";
-        if (outcome.Length > 0 && outcome != lastAnnounced) Announce.Say(failure.Label, outcome, refusal: true);
-        lastAnnounced = outcome;
-        // The focus does not stay on a button that has just gone: the keyboard moves to the one that took its place.
-        if (XamlRoot is not null && cancel.Visibility == Visibility.Visible && FocusManager.GetFocusedElement(XamlRoot) is Button { Visibility: Visibility.Collapsed }) _ = cancel.Focus(FocusState.Programmatic);
+        Announcements(view);
+    }
+
+    // What a screen reader is told: a failure the person asked for, once (an offline laptop's scheduled check is not read out), and each answer (up to date, available, waiting for
+    // Go, starting the installer) politely, once. Nothing while a download moves, and nothing before the page is on screen.
+    private void Announcements(UpdateView view)
+    {
+        var failed = view.FailureAsked ? view.Failure : null;
+        var answer = service.Session.State is UpdateState.Current or UpdateState.Available or UpdateState.Waiting or UpdateState.Starting && view.Line.Length > 0 ? view.Line : null;
+        if (XamlRoot is null)
+        {
+            (saidFailure, saidLine) = (failed, answer);
+            return;
+        }
+        if (failed is not null && failed != saidFailure) Announce.Say(failure.Label, failed, refusal: true);
+        saidFailure = failed;
+        if (answer is not null && answer != saidLine) Announce.Say(line, answer, refusal: false);
+        saidLine = answer;
     }
 }

@@ -63,9 +63,8 @@ internal sealed partial class GeneralPage : UserControl
             var wanted = toggle.IsOn;
             Fault.Run(() => ChangeAsync(wanted));
         };
-        // The Mac's card has no line under its title; the card is as wide as the Scheduling cards, so the switch sits at the same edge.
+        // The Mac's card has no line under its title; the card takes the width the window gives it (up to the page's), so nothing is cut off at the smallest window.
         card.Subtitle.Visibility = Visibility.Collapsed;
-        card.Root.MinWidth = 480;
         card.Body.Children.Add(row);
         card.Body.Children.Add(stateText);
         card.Body.Children.Add(startupApps);
@@ -74,7 +73,7 @@ internal sealed partial class GeneralPage : UserControl
         var body = Ui.Column(Ui.Space(3));
         body.Padding = new Thickness(Ui.Space(5));
         body.MaxWidth = (double)Ui.Resources["AqContentWidth"];
-        body.HorizontalAlignment = HorizontalAlignment.Left;
+        body.HorizontalAlignment = HorizontalAlignment.Stretch;
         foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination, refresh), card.Root, error }) body.Children.Add(item);
         Content = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 

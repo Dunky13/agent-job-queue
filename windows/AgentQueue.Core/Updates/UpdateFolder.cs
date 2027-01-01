@@ -44,6 +44,23 @@ public static class UpdateFolder
         }
     }
 
+    /// <summary>Removes every installer and temporary file of an earlier update from the folder, if there is one. Only files of the installer's own name are touched.</summary>
+    public static void RemoveAll(string folder)
+    {
+        if (!Directory.Exists(folder)) return;
+        foreach (var file in Directory.EnumerateFiles(folder, "Agent-Queue-Setup-*.exe*"))
+        {
+            try
+            {
+                File.Delete(file);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Still in use (an installer that is running): the next start tries again.
+            }
+        }
+    }
+
     [UnsupportedOSPlatform("windows")]
     private static void PrepareUnix(string path)
     {
