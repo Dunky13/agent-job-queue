@@ -26,6 +26,11 @@ public static class SetupWords
     public const string NotStarted = "Agent Queue could not start its helpers.";
     public const string Mismatch = "The helpers on disk are not this version of Agent Queue.";
     public const string ShowFile = "Show affected file";
+
+    /// <summary>What Go says of a program of the installation that is not there (internal/backend/install_windows.go); the app says it itself only when <c>agent-heavy.exe</c> is the one missing, because then Go cannot be asked.</summary>
+    public const string MissingFileTitle = "Agent Queue is missing a file";
+
+    public static string MissingFileDetail(string name) => $"{name} is missing from the install folder. Run the installer again to put it back.";
     public const string OpenFailed = "Cannot open that: {}";
 
     /// <summary>The Mac's address for Download the correct release; Go's recovery "download-release" opens it.</summary>

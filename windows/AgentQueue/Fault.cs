@@ -16,6 +16,9 @@ internal static class Fault
     public static void Report(Exception error)
     {
         if (Interlocked.Exchange(ref reporting, 1) == 1) return;
+        // A launch from here on is told the app is stopping, never handed to an app that has failed, and the lock stays until the process ends.
+        var quitting = SingleInstance.IsQuitting;
+        SingleInstance.BeginQuitting();
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
@@ -25,9 +28,25 @@ internal static class Fault
         {
             // The message below still carries the error; a log that cannot be written must not hide it.
         }
+        // A quit is under way: its steps and its watchdog end the process, and a box here would hold it open.
+        if (quitting) return;
         (Application.Current as App)?.Dispose();
         _ = NativeMessage.Show("Agent Queue stopped", $"{error.Message}{Environment.NewLine}{Environment.NewLine}Details: {LogPath}");
         Environment.Exit(1);
+    }
+
+    /// <summary>Writes a line about how a quit went (a step that failed or did not finish) to the crash log, and carries on.</summary>
+    public static void Note(string line)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
+            File.AppendAllText(LogPath, $"{DateTimeOffset.Now:O} (handled) {line}{Environment.NewLine}");
+        }
+        catch (Exception logError) when (logError is IOException or UnauthorizedAccessException)
+        {
+            // A log that cannot be written changes nothing for the quit.
+        }
     }
 
     /// <summary>Writes an exception the app has an answer to (a flyout that could not be built) to the crash log and carries on.</summary>

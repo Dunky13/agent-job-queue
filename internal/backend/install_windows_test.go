@@ -460,6 +460,11 @@ func TestWindowsInstallPreflightReportsWhatIsWrong(t *testing.T) {
 		if len(report.Issues) != 1 || report.Issues[0].ID != "app-file" || report.Issues[0].Path != filepath.Join(f.app, "agent-remote.exe") || len(report.Issues[0].Actions) != 2 {
 			t.Fatalf("report = %+v", report)
 		}
+		// It says the file is missing and names it, not "cannot be verified" with the system's error, and offers the same two recoveries as for a file that is there and unsound.
+		issue := report.Issues[0]
+		if issue.Title != "Agent Queue is missing a file" || issue.Detail != "agent-remote.exe is missing from the install folder. Run the installer again to put it back." || issue.Actions[0].ID != "download-release" || issue.Actions[1].ID != "reveal" {
+			t.Fatalf("a missing program is reported as %+v", issue)
+		}
 	})
 	t.Run("two unsound programs", func(t *testing.T) {
 		f := windowsInstallSetup(t)
