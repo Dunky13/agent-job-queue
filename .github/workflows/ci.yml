@@ -1300,7 +1300,8 @@ jobs:
           Copy-Item -LiteralPath $installer -Destination $stage -ErrorAction Stop
           $name = Split-Path -Leaf $installer
           $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $stage $name)).Hash.ToLowerInvariant()
-          "$hash  $name" | Set-Content -Path (Join-Path $stage "$name.sha256") -Encoding ascii
+          # LF and no byte-order mark: the cmdlets end a line with CRLF, and `shasum -c` and `sha256sum -c` then fail off Windows.
+          [IO.File]::WriteAllText((Join-Path $stage "$name.sha256"), "$hash  $name`n", [Text.UTF8Encoding]::new($false))
       - name: Retain the unsigned installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
