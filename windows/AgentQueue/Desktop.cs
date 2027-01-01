@@ -50,7 +50,7 @@ internal sealed class ShellDesktop : IDesktop
 
     public void OpenIssueForm(Uri form)
     {
-        if (!form.AbsoluteUri.StartsWith(AgentQueue.Core.Shell.ProblemReport.IssuesUrl + "?", StringComparison.Ordinal)) throw new InvalidOperationException("Only this project's issue form is opened.");
+        if (!AgentQueue.Core.Shell.ProblemReport.IsForm(form)) throw new InvalidOperationException("Only this project's issue form is opened.");
         using var _ = Process.Start(new ProcessStartInfo(form.AbsoluteUri) { UseShellExecute = true });
     }
 

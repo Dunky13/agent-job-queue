@@ -748,7 +748,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         throw "${Name}: the quick panel proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$($proof.Seen | ConvertTo-Json -Compress)"
       }
       # Exactly the checks the proof has (a count, so a check that silently does not run fails here): 72.
-      Assert-That ($checks.Count -eq 76) "the quick panel proof ran $($checks.Count) checks, expected 76."
+      Assert-That ($checks.Count -eq 77) "the quick panel proof ran $($checks.Count) checks, expected 77."
       $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
       if ($failed.Count -gt 0) { throw "${Name}: the quick panel failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)" }
     }
@@ -1615,32 +1615,58 @@ $keptPlace = Join-Path $Output 'window-place-kept.txt'
 Remove-Item -ErrorAction SilentlyContinue $keptPlace
 Invoke-Case 'panel-proof' @('--prove-panel', '--window-state', $keptPlace) $false $false '' $false $false 'panel' $windowsShifted $windowsNow 4 4
 if (-not (Test-Path $keptPlace) -or (Get-Content -Raw $keptPlace) -notmatch '^-?\d+ -?\d+ \d+ \d+$') { throw 'closing the window did not keep its size and place.' }
-# The crash prompt: offered when the window opens after a crash, once. The log carries a made-up user, computer, path, token and job text, and none
-# of them may reach what the prompt shows, what is copied or the link that opens.
-$crashLog = Join-Path $Output 'crash.log'
-$planted = @('jdoe', 'JDOE-PC', 'Users', 'ghp_plantedtoken123', 'npm run secretjob')
+# The crash prompt: offered when the window opens after a crash, once. Only the app's structured record is read; the lines here carry a made-up user,
+# computer, path, token and job text where an edited record could, and none of them may reach what the prompt shows, what is copied or the link that opens.
+$crashLog = Join-Path $Output 'crash-report.jsonl'
+$planted = @('jdoe', 'JDOE-PC', 'Users', 'ghp_plantedtoken123', 'secretjob')
 $stamp = [DateTimeOffset]::Parse($windowsNow).AddMinutes(-5).ToString('o')
-@(
-  "$stamp (version 9.9.9 build 7) System.InvalidOperationException: job 'npm run secretjob' of jdoe on JDOE-PC failed with token ghp_plantedtoken123",
-  '   at AgentQueue.Pages.QueuePage.Apply(Snapshot snapshot) in C:\Users\jdoe\src\QueuePage.cs:line 12',
-  '   at System.Threading.Tasks.Task.Run()'
-) | Set-Content -Path $crashLog
-Remove-Item -ErrorAction SilentlyContinue "$crashLog.seen"
-foreach ($run in @(@{ name = 'crash-report'; more = @('--press-report'); offered = $true }, @{ name = 'crash-report-seen'; more = @(); offered = $false })) {
-  Invoke-Case $run.name (@('--crash-log', $crashLog) + $run.more) $false
-  $result = Get-Content -Raw (Join-Path $Output "$($run.name).json") | ConvertFrom-Json
-  if (-not $run.offered) {
-    if ($result.crashSummary) { throw "$($run.name): a crash already offered was offered again." }
-    continue
-  }
+@{
+  At = $stamp; Version = '9.9.9'; Build = '7'; Message = "job 'npm run secretjob' of jdoe on JDOE-PC failed with token ghp_plantedtoken123"
+  Types = @('System.InvalidOperationException (0x80131509)')
+  Frames = @('AgentQueue.Pages.QueuePage.<Apply>d__9.MoveNext', 'C:\Users\jdoe\src\QueuePage.cs')
+} | ConvertTo-Json -Compress | Set-Content -Path $crashLog
+$version = (Get-Content -Raw (Join-Path $root 'VERSION')).Trim()
+function Get-Report([string]$Name) { Get-Content -Raw (Join-Path $Output "$Name.json") | ConvertFrom-Json }
+foreach ($run in @(@{ name = 'crash-report'; more = @(); copies = 1 }, @{ name = 'crash-report-not-copied'; more = @('--refuse-copy'); copies = 0 })) {
+  Remove-Item -ErrorAction SilentlyContinue "$crashLog.seen"
+  Invoke-Case $run.name (@('--crash-log', $crashLog, '--press-report') + $run.more) $false
+  $result = Get-Report $run.name
   if (-not $result.crashReported) { throw "$($run.name): Report did not run to its end." }
   $copied = @($result.desktopRequests | Where-Object { $_.Kind -eq 'copy' })
   $opened = @($result.desktopRequests | Where-Object { $_.Kind -eq 'issue' })
-  if ($copied.Count -ne 1 -or $opened.Count -ne 1) { throw "$($run.name): $($copied.Count) copies and $($opened.Count) forms, expected one of each." }
-  $all = @($result.crashSummary, $copied[0].Value, [Uri]::UnescapeDataString($opened[0].Value)) -join "`n"
-  foreach ($secret in $planted) { if ($all -like "*$secret*") { throw "$($run.name): '$secret' from the log reached the report: $all" } }
-  if ($all -notlike '*AgentQueue.Pages.QueuePage.Apply*' -or $opened[0].Value -notlike 'https://github.com/Dunky13/agent-job-queue/issues/new?template=problem.yml&*') { throw "$($run.name): the report is not the crash's: $all" }
+  if ($copied.Count -ne $run.copies -or $opened.Count -ne 1) { throw "$($run.name): $($copied.Count) copies and $($opened.Count) forms, expected $($run.copies) and one." }
+  if ([bool]$result.copyFailureSaid -ne ($run.copies -eq 0)) { throw "$($run.name): the failed copy was said: $($result.copyFailureSaid)." }
+  $link = [Uri]::UnescapeDataString($opened[0].Value)
+  if (($link -like '*on my clipboard*') -ne ($run.copies -eq 1)) { throw "$($run.name): the form says the wrong thing about the clipboard: $link" }
+  $all = @($result.crashSummary, ($copied | ForEach-Object { $_.Value }), $link) -join "`n"
+  foreach ($secret in $planted) { if ($all -like "*$secret*") { throw "$($run.name): '$secret' from the record reached the report: $all" } }
+  if ($all -notlike '*AgentQueue.Pages.QueuePage.<Apply>d__9.MoveNext*' -or $opened[0].Value -notlike 'https://github.com/Dunky13/agent-job-queue/issues/new?template=problem.yml&*' -or $opened[0].Value.Length -ge 2000) { throw "$($run.name): the report is not the crash's: $all" }
 }
+Invoke-Case 'crash-report-seen' @('--crash-log', $crashLog) $false
+if ((Get-Report 'crash-report-seen').crashSummary) { throw 'a crash already offered was offered again.' }
+# The prompt waits for the setup page and for another question, and the crash stays unseen.
+Remove-Item -ErrorAction SilentlyContinue "$crashLog.seen"
+Invoke-Case 'crash-behind-setup' @('--crash-log', $crashLog, '--setup-fixture', (Join-Path $root 'native/tests/fixtures/setup-next-windows-ask.json'), '--status-fixture', $fixture) $false $false '' $true $false 'setup-issue' $windowsShifted $windowsNow 4 0
+Invoke-Case 'crash-behind-question' @('--crash-log', $crashLog, '--crash-behind-question') $true
+foreach ($name in 'crash-behind-setup', 'crash-behind-question') {
+  if ((Get-Report $name).crashSummary) { throw "${name}: the crash prompt opened over what was there." }
+}
+if (Test-Path "$crashLog.seen") { throw 'a crash that was never asked about was marked as seen.' }
+# A start that shows no window asks nothing.
+$hidden = Join-Path $Output 'crash-background.json'
+$process = Start-Process -FilePath $exe -ArgumentList @('--background', '--status-fixture', $fixture, '--crash-log', $crashLog, '--smoke-report', $hidden) -PassThru
+try {
+  Wait-Until { Test-Path $hidden } 90 'crash-background: the app wrote no report'
+  $result = Get-Content -Raw $hidden | ConvertFrom-Json
+  if ($result.crashSummary -or (Test-Path "$crashLog.seen")) { throw 'a background start asked about the crash.' }
+} finally {
+  if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
+}
+# Report a Problem on About and updates opens the form with this build's version.
+Invoke-Case 'report-problem' @('--page', 'About and updates', '--press-report-problem') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+$opened = @((Get-Report 'report-problem').desktopRequests | Where-Object { $_.Kind -eq 'issue' })
+$named = [Uri]::EscapeDataString($version + ' (build')
+if ($opened.Count -ne 1 -or $opened[0].Value -notlike ('*app_version=' + $named + '*')) { throw "report-problem: the button opened $($opened | ConvertTo-Json -Compress), expected the form with version $version." }
 # The prompt on screen, for the captures.
 foreach ($theme in 'light', 'dark') {
   Remove-Item -ErrorAction SilentlyContinue "$crashLog.seen"
@@ -1648,8 +1674,7 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "updates-$theme" @('--theme', $theme, '--page', 'About and updates') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
 }
 
-foreach ($theme in 'light', 'dark') {
-  # The quick panel, and one no monitor has is not.
+# The kept place is put back where a monitor is, and one no monitor has is not.
 foreach ($case in @(@{ name = 'window-place-restored'; place = '24 16 940 620'; restored = $true }, @{ name = 'window-place-off-screen'; place = '-30000 -30000 940 620'; restored = $false })) {
   $state = Join-Path $Output "$($case.name).txt"
   Set-Content -NoNewline -Path $state -Value $case.place

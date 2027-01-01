@@ -12,6 +12,12 @@ internal static class CrashReportDialog
     public const string Explanation = "This summary was redacted on your computer. Report… replaces the clipboard with the full redacted report, to paste into the GitHub issue form that opens. You review the form before posting. Nothing is sent automatically.";
     public const string Report = "Report…", NotNow = "Not Now", SummaryName = "Crash summary";
 
+    public const string CopyFailedTitle = "Could not copy the report";
+    public const string CopyFailedBody = "The clipboard still holds what it held, so do not paste it into the form. The form opens with the summary only.";
+    public const string OpenForm = "Open the Form";
+
+    public static ContentDialog CopyFailed(XamlRoot root) => new() { XamlRoot = root, Title = CopyFailedTitle, Content = Ui.Text(CopyFailedBody), CloseButtonText = OpenForm, DefaultButton = ContentDialogButton.Close };
+
     public static ContentDialog Create(XamlRoot root, string summary)
     {
         var text = Ui.Named(new TextBox
@@ -25,7 +31,7 @@ internal static class CrashReportDialog
         var content = Ui.Column(Ui.Space(3));
         content.Children.Add(Ui.Text(Explanation));
         content.Children.Add(text);
-        return new ContentDialog
+        var dialog = new ContentDialog
         {
             XamlRoot = root,
             Title = Title,
@@ -34,13 +40,16 @@ internal static class CrashReportDialog
             CloseButtonText = NotNow,
             DefaultButton = ContentDialogButton.Primary,
         };
+        // The keyboard starts on Report, not in the text box that happens to come first, so that a screen reader starts at the question.
+        dialog.Opened += (_, _) => _ = (Ui.FindPart(dialog, "PrimaryButton") as Button)?.Focus(FocusState.Programmatic);
+        return dialog;
     }
 
 #if TEST_HOOKS
-    /// <summary>Presses Report through its UI Automation provider, as a screen reader's activate does.</summary>
-    public static void PressReport(ContentDialog dialog) => _ = dialog.DispatcherQueue.TryEnqueue(() =>
+    /// <summary>Presses a dialog's button through its UI Automation provider, as a screen reader's activate does.</summary>
+    public static void Press(ContentDialog dialog, string part) => _ = dialog.DispatcherQueue.TryEnqueue(() =>
     {
-        if (Ui.FindPart(dialog, "PrimaryButton") is Button button) new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button).Invoke();
+        if (Ui.FindPart(dialog, part) is Button button) new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button).Invoke();
     });
 #endif
 }

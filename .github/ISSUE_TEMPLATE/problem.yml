@@ -31,5 +31,5 @@ body:
     id: summary
     attributes:
       label: Crash summary
-      description: Redacted. The full redacted report is on your clipboard after a crash; paste it below if it helps.
+      description: Redacted. When "What happened" says the full report is on your clipboard, paste it there.
       render: text

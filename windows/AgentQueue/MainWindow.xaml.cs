@@ -199,6 +199,7 @@ public sealed partial class MainWindow : Window
         Navigation.Visibility = Visibility.Visible;
         OverflowHint.Visibility = Visibility.Visible;
         StartupBar.Visibility = StartupBar.IsOpen ? Visibility.Visible : Visibility.Collapsed;
+        LookForCrash();
     }
 
     /// <summary>
@@ -272,6 +273,9 @@ public sealed partial class MainWindow : Window
     {
         var report = Ui.Named(new Button { Content = ProblemReport.MenuTitle }, ProblemReport.MenuTitle);
         report.Click += (_, _) => ReportProblem();
+#if TEST_HOOKS
+        if (options.PressReportProblem) report.Loaded += (_, _) => new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(report).Invoke();
+#endif
         return report;
     }
 

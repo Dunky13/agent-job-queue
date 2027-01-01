@@ -145,7 +145,10 @@ public partial class App : Application, IDisposable
         if (options.StartupFixture is { } recorded) ShowRecordedStartup(recorded);
         // A recorded answer of `setup next` for the screenshots and the proof: the real parser and the real page, with no helpers.
         if (options.SetupFixture is { } recordedSetup) ShowRecordedSetup(recordedSetup);
+        if (options.RefuseCopy && backend.Desktop is RecordingDesktop refusing) refusing.RefuseCopy = "The clipboard is in use.";
 #endif
+        // With no helpers there is no setup question to wait for; with them, their first Ready or Failed has its answer (OnSupervisorChanged).
+        if (supervisor is null) window.StartupSettled();
 #if TEST_HOOKS
         if (options.SmokeReport is not null) StartSmokeReport(queue);
 #endif
@@ -287,7 +290,11 @@ public partial class App : Application, IDisposable
         if (Volatile.Read(ref quitting) == 1 && !line.CanStopWaiting) flyouts?.Stop();
         window?.ShowStartup(line, helpers.RetryAsync, helpers.StopWaitingAsync);
         window?.ShowSetup(helpers.Setup, helpers.CheckAgainAsync, helpers.SuperviseProcessId != 0);
-        if (helpers.Startup is Startup.Ready or Startup.Failed) StartMonitor();
+        if (helpers.Startup is Startup.Ready or Startup.Failed)
+        {
+            StartMonitor();
+            window?.StartupSettled();
+        }
         OnQueueChanged();
     }
 

@@ -192,6 +192,12 @@ internal sealed partial class TrayMenuHost
         flyout = menu;
     }
 
+#if TEST_HOOKS
+    /// <summary>Chooses a row of the open menu through its UI Automation provider, as a screen reader's activate does.</summary>
+    internal void Choose(string text) => new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(
+        flyout!.Items.OfType<MenuFlyoutItem>().First(i => i.Text == text)).Invoke();
+#endif
+
     /// <summary>A capture asks for the menu to appear without Windows' fade.</summary>
     internal void AppearWithoutTransitions() => withoutTransitions = true;
 }

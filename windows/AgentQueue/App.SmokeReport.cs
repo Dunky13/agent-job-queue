@@ -115,7 +115,8 @@ public partial class App
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
             var waiting = bounds is null || (options.Confirm is not null && popups == 0) || (options.AssistOpen && popups == 0) || !window.DetailReady || window.SetupFocusPending
-                || (options.CrashLog is not null && !window.CrashSettled);
+                || (options.CrashLog is not null && !window.CrashSettled)
+                || (options.PressReportProblem && (monitor.Backend.Desktop as RecordingDesktop)?.Requests.Count == 0);
             if (waiting && DateTime.UtcNow - started < TimeSpan.FromSeconds(20)) return;
             reported = true;
             if (!options.QuitWhenJobRuns) smokeTimer.Stop();
@@ -126,6 +127,7 @@ public partial class App
                 ["frame"] = window.Frame,
                 ["crashSummary"] = window.CrashSummary,
                 ["crashReported"] = window.CrashReported,
+                ["copyFailureSaid"] = window.CopyFailureSaid,
                 ["desktopRequests"] = (monitor.Backend.Desktop as RecordingDesktop)?.Requests.Select(r => new { r.Kind, r.Value }),
                 ["pages"] = AppDestination.All.Count,
                 ["navigationItems"] = window.NavigationItemCount(),

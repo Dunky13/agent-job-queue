@@ -114,8 +114,19 @@ Measurements are sampled estimates, not enforced CPU or memory quotas. Workers a
 
 ## Report a problem or a crash
 
+### macOS
+
 **Help, Report a Problem…** opens a prefilled GitHub issue form with the app version and build, macOS version and hardware model. You read and edit it before posting; sign in to GitHub to submit.
 
 If Agent Queue quit unexpectedly, the next time its window opens it finds the newest `AgentQueue-*.ips` report it has not offered before in `~/Library/Logs/DiagnosticReports` (only reports from the last 7 days the first time) and asks "Agent Queue quit unexpectedly. Report it?". A launch that stays in the menu bar waits until you open the window. The alert shows the summary that would be shared: exception, termination, the top stack frames and a one-line signature used in the issue title. **Report…** opens the issue form with that summary and replaces the clipboard with the full redacted report, to paste into the issue. **Not Now** does nothing. A crash is offered once, whichever you choose.
 
 The report is rebuilt from a fixed list of fields: app version and build, macOS, hardware model, exception, termination, stack frames of every thread, and the names, versions and build ids of the loaded libraries. Process and library paths, parent and responsible process names, user and session ids and the rest of the file are left out. In the free text that remains (the exception reason and thread names), your home folder becomes `~`, other user folders, volumes and temporary folders are shortened, your host name is replaced and UUIDs are removed. Nothing is sent automatically; the report leaves the Mac only if you post the issue.
+
+### Windows
+
+**Report a Problem…** in the notification-area icon's menu, and on About and updates, opens the prefilled GitHub issue form with the app version and build, Windows version, processor architecture and the computer's maker and model. You read and edit it before posting.
+
+If Agent Queue crashed, the next time its window opens it asks "Agent Queue quit unexpectedly. Report it?". A start that stays in the notification area waits until you open the window, and the question waits for the setup page. **Report…** copies the full report and opens the form with a summary; if the copy fails, the app says so first. **Not Now** does nothing. A crash is offered once, and with no record of an earlier offer only crashes from the last 7 days count.
+
+At the time of a crash the app writes `%LOCALAPPDATA%\AgentQueue\app\crash-report.jsonl`: app version and build, exception types with their result codes, and method names from the app and the platform. The report is built from that file only, so messages, file paths, arguments and job output cannot be in it. `crash.log` beside it keeps the full text and never leaves the computer through the app. A crash that ends the process without a .NET exception is not recorded.
+

@@ -122,6 +122,17 @@ internal sealed partial class TrayFlyouts
         var closed = Menu.ExpectClosed();
         Menu.Hide();
         await ProofKit.Bounded(closed, "the menu to close");
+        var desktop = (RecordingDesktop)monitor.Backend.Desktop;
+        opened = Menu.ExpectOpened();
+        tray.Deliver(NativeMethods.WM_CONTEXTMENU, at.Item1, at.Item2);
+        await ProofKit.Bounded(opened, "the menu to open for Report a Problem");
+        closed = Menu.ExpectClosed();
+        Menu.Choose(ProblemReport.MenuTitle);
+        await ProofKit.Bounded(closed, "the menu to close on its choice");
+        await UntilAsync(() => desktop.Requests.Any(r => r.Kind == "issue"), "the form to be asked for");
+        var form = desktop.Requests.Last(r => r.Kind == "issue").Value;
+        check("Report a Problem in the menu opens this project's form with this build's version", ProblemReport.IsForm(new Uri(form)) && AppBuild.Version != "unknown"
+            && form.Contains("app_version=" + Uri.EscapeDataString($"{AppBuild.Version} (build"), StringComparison.Ordinal));
         var cold = new QueueMonitor(new PendingBackend { Fails = true });
         var coldPanel = new QuickPanel(cold, tray, new PanelActions(() => { }, () => { }, _ => { }, () => { }, () => { }, () => { }, () => { }));
         _ = coldPanel.Select(PanelInput.Mouse);
