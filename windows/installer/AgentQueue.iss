@@ -1121,7 +1121,7 @@ function RemoveOurs: String;
 var
   List: TStringList;
   Index: Integer;
-  ListFile: String;
+  ListFile, Shortcut: String;
 begin
   Result := '';
   ListFile := AddBackslash(ExpandConstant('{app}')) + ManifestName;
@@ -1135,6 +1135,14 @@ begin
         if not RemoveImage(List[Index]) and (Result = '') then
           Result := List[Index];
       end;
+    end;
+    // The Start menu shortcut is this product's too, and Inno deletes it once with no retry: a shell or an indexer that has just looked at a new
+    // shortcut refuses it (error 32, seen in CI) and Inno reports success with the shortcut left. Here it is retried like the files.
+    Shortcut := ExpandConstant('{autoprograms}\Agent Queue.lnk');
+    if FileExists(Shortcut) then begin
+      ClearReadOnly(Shortcut);
+      if not RemoveImage(Shortcut) and (Result = '') then
+        Result := Shortcut;
     end;
     if (Result = '') and FileExists(ListFile) then begin
       ClearReadOnly(ListFile);

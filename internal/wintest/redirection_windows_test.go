@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -183,10 +184,22 @@ func TestInstalledAppJobsFollowAJunctionTheUserMade(t *testing.T) {
 
 	// 5. The install folder turned into a junction after the install (made by this user, so untrusted to a process that enforces the guard):
 	// the uninstaller either works through it or stops with a failure; it must never report success with the product's files left.
+	// A successful uninstall hands over to a copy of itself (_unins.tmp) and the first process ends while the copy still works, so nothing is
+	// read or started before that copy has exited.
 	remove := func(name string) uint32 {
 		t.Helper()
 		code, out := run(filepath.Join(directory, "unins000.exe"), []string{"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=" + filepath.Join(logs, name+".log")}, 240)
 		t.Logf("%s: exit %d %s", name, code, out)
+		query := "@(Get-CimInstance Win32_Process -Filter \"Name = '_unins.tmp'\" | Where-Object { $_.CommandLine -like '*" + strings.ReplaceAll(directory, "'", "''") + "*' }).Count"
+		for deadline := time.Now().Add(120 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+			count, err := exec.Command("powershell.exe", "-NoProfile", "-Command", query).Output()
+			if err == nil && strings.TrimSpace(string(count)) == "0" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: the uninstaller's copy never exited: %v %s", name, err, count)
+			}
+		}
 		return code
 	}
 	moved := directory + "-moved"

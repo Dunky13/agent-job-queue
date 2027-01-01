@@ -77,16 +77,21 @@ function Assert-PreflightClean([string]$Directory) {
 
 function Show-Log([string]$Log) { if (Test-Path $Log) { Write-Host "--- $Log"; Get-Content $Log | Select-Object -Last 40 | ForEach-Object { Write-Host $_ } } }
 
+# A successful uninstall hands over to a copy of itself (`_unins.tmp`, started with this folder's unins000.exe as its /SECONDPHASE): the first
+# process ends when the copy has deleted its data, and the copy goes on (the Start menu, the uninstaller's own file, the folder, the log).
+# The work is done when the copy has exited, and nothing may be read before.
+function Wait-UninstallDone([string]$Directory) {
+  Wait-Until { -not (Test-Path (Join-Path $Directory 'unins000.exe')) } 60 'the uninstaller to remove itself'
+  Wait-Until { -not (Get-CimInstance Win32_Process -Filter "Name = '_unins.tmp'" | Where-Object { $_.CommandLine -like "*$Directory*" }) } 60 'the uninstaller copy to exit'
+}
+
 # -FolderStays: the folder holds files that are not the product's and is kept, the rest is gone.
 function Uninstall([string]$Directory, [string]$Log, [switch]$Silent, [switch]$FolderStays) {
   $remover = Join-Path $Directory 'unins000.exe'
   Assert-That (Test-Path $remover) "There is no uninstaller in $Directory."
   $code = Invoke-Setup $remover @() $Log -Silent:$Silent
   Assert-That ($code -eq 0) "The uninstaller exited with $code."
-  # The uninstaller hands over to a copy of itself (`_unins.tmp`, started with this folder's unins000.exe as its /SECONDPHASE), which
-  # deletes unins000.exe before it removes the folder, so the work is done when that copy has exited and the folder is gone.
-  Wait-Until { -not (Test-Path (Join-Path $Directory 'unins000.exe')) } 60 'the uninstaller to remove itself'
-  Wait-Until { -not (Get-CimInstance Win32_Process -Filter "Name = '_unins.tmp'" | Where-Object { $_.CommandLine -like "*$Directory*" }) } 60 'the uninstaller copy to exit'
+  Wait-UninstallDone $Directory
   if (-not $FolderStays) { Wait-Until { -not (Test-Path $Directory) } 60 "the uninstaller to remove $Directory" }
   Assert-That ((Old-Images $Directory).Count -eq 0) "Uninstall left renamed images: $((Old-Images $Directory).Name -join ', ')"
 }
@@ -871,6 +876,27 @@ try {
 }
 Uninstall $installDir (Join-Path $logs 'late-quit-uninstall-2.log')
 Write-Host 'An app that quit after the request''s time was over was started again.'
+
+# 8n. Something has the Start menu shortcut open when the uninstall comes to it (a shell or an indexer that has just looked at a new shortcut):
+# Inno deletes it once and reported success with the shortcut left, error 32 in CI. The uninstall retries it, and succeeds once the holder lets go.
+Assert-That ((Invoke-Setup $installers[3] @() (Join-Path $logs 'shortcut-1.log')) -eq 0) 'The install of the real app failed.'
+$shortcutHeld = [System.IO.File]::Open($shortcut, 'Open', 'Read', 'Read')
+$shortcutLog = Join-Path $logs 'shortcut-uninstall.log'
+$remover = Start-Process -FilePath (Join-Path $installDir 'unins000.exe') -ArgumentList @('/SILENT', '/NORESTART', "/LOG=$shortcutLog") -PassThru -WindowStyle Hidden -WorkingDirectory $Output
+try {
+  Wait-Until {
+    Assert-That (-not $remover.HasExited) "The uninstaller ended with $($remover.ExitCode) before it met the shortcut's holder."
+    try { (Get-Content -Raw $shortcutLog -ErrorAction Stop) -match 'Agent Queue\.lnk was refused with error (32|5); retrying' } catch { $false }
+  } 120 'the uninstaller to meet the shortcut''s holder'
+} finally {
+  $shortcutHeld.Dispose()
+  if (-not $remover.WaitForExit(240 * 1000)) { Stop-Process -Id $remover.Id -Force }
+}
+Assert-That ($remover.ExitCode -eq 0) "The uninstall failed with $($remover.ExitCode) although the holder of the shortcut let go."
+Wait-UninstallDone $installDir
+Wait-Until { -not (Test-Path $installDir) } 60 'the uninstaller to remove its folder'
+Assert-Installed $false 'After the uninstall that waited for the shortcut'
+Write-Host 'An uninstall waited for the Start menu shortcut to be free, and removed it.'
 
 # --- 9. What the installer starts does not inherit RedirectionGuard. ---------------------------------------------------------
 # Inno Setup 6.6 and later enforces RedirectionGuard in the installer, and a child of a process that enforces it may refuse to follow a
