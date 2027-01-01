@@ -386,9 +386,9 @@ impl Meter {
             ])
             .hexpand(true)
             .halign(gtk::Align::End)
-            // The title, the pressure word and this add up to more than the 360 px window has; this is the one that gives.
+            // The title, the pressure word and this add up to more than the 360 px window has; this is the one that gives, at
+            // its words (its least width is its longest word: broken inside a word it would be squeezed to a letter a line).
             .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .xalign(1.0)
             .justify(gtk::Justification::Right)
             .build();
@@ -522,9 +522,8 @@ fn hog_row(hog: &Hog) -> (gtk::ListBoxRow, String) {
             style::tone_class(Tone::Neutral).as_str(),
         ])
         .valign(gtk::Align::Center)
-        // The name, the kind and these numbers add up to more than a 360 px window has: the numbers are what wrap.
+        // The name, the kind and these numbers add up to more than a 360 px window has: the numbers are what wrap, at their words.
         .wrap(true)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .xalign(1.0)
         .justify(gtk::Justification::Right)
         .build();
@@ -647,9 +646,8 @@ impl System {
         let brake_word = gtk::Label::builder()
             .css_classes(["caption-heading"])
             .valign(gtk::Align::Center)
-            // Beside the row's title and reason in a 360 px window: wraps before it pushes the row past the edge.
+            // Beside the row's title and reason in a 360 px window: wraps, at its words, before it pushes the row past the edge.
             .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .xalign(1.0)
             .justify(gtk::Justification::Right)
             .build();

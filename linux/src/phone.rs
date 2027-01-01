@@ -412,9 +412,8 @@ impl Phone {
         let word = gtk::Label::builder()
             .css_classes(["caption-heading"])
             .valign(gtk::Align::Center)
-            // "Available over HTTPS on your home LAN" beside the title is wider than a 360 px window: it is what wraps.
+            // "Available over HTTPS on your home LAN" beside the title is wider than a 360 px window: it is what wraps, at its words.
             .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .xalign(1.0)
             .justify(gtk::Justification::Right)
             .build();

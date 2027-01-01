@@ -16,7 +16,7 @@ home=/home/$user
 run=/run/user/$uid
 env_file=$run/session.env
 
-as_user() { runuser -u "$user" -- env HOME=$home XDG_RUNTIME_DIR=$run "$@"; }
+as_user() { runuser -u "$user" -- env HOME="$home" XDG_RUNTIME_DIR="$run" "$@"; }
 in_session() { as_user bash -c "set -a; . $env_file; set +a; exec \"\$@\"" _ "$@"; }
 
 # GNOME Shell and the portals want a system bus (accounts, upower, polkit); a container has none until it is started. Nothing on
@@ -44,15 +44,23 @@ start_bus() {
   # The accessibility bus: GTK tells it about every widget once it is there and switched on (what the desktop's setting does).
   in_session gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
     --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>' >/dev/null
+  # Newer at-spi2-core has no such property (a screen reader switches itself on): only older ones take it.
   in_session gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
-    --method org.freedesktop.DBus.Properties.Set org.a11y.Status ScreenReaderEnabled '<true>' >/dev/null
+    --method org.freedesktop.DBus.Properties.Set org.a11y.Status ScreenReaderEnabled '<true>' >/dev/null 2>&1 || true
 }
 
 wait_for() { # WHAT SECONDS CMD...
   local what=$1 end=$((SECONDS + $2))
   shift 2
   until "$@" >/dev/null 2>&1; do
-    ((SECONDS < end)) || { echo "gave up waiting for $what" >&2; return 1; }
+    ((SECONDS < end)) || {
+      echo "gave up waiting for $what" >&2
+      # What the compositor said, so a failure on a machine nobody can log in to says why.
+      for log in /tmp/gnome-shell.log /tmp/kwin.log /tmp/plasmashell.log /tmp/xvfb.log; do
+        [[ ! -s $log ]] || { echo "--- $log" >&2; tail -n 40 "$log" >&2; }
+      done
+      return 1
+    }
     sleep 0.5
   done
 }
@@ -128,6 +136,7 @@ case ${1:-} in
   # second bus would take over from the session, so it gets its own).
   fixture)
     shift
+    # shellcheck disable=SC2016 # the variables are the session's, expanded by the bash it starts
     in_session bash -c 'private=$(mktemp -d); chmod 700 "$private"; export WAYLAND_DISPLAY=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY XDG_RUNTIME_DIR=$private
       exec dbus-run-session -- agent-queue "$@"' _ "$@" ;;
   *) sed -n '2,9p' "$0"; exit 2 ;;
