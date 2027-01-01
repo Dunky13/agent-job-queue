@@ -157,6 +157,17 @@ pub struct Preference {
     pub notified_build: u32,
 }
 
+/// The tray's line for a newer build, in the About page's words; nothing unless the last check found one.
+pub fn available_title(checked: Option<&Report>) -> Option<String> {
+    let latest = checked
+        .filter(|report| report.state == Kind::Available)
+        .and_then(|report| report.latest.as_ref())?;
+    Some(crate::words::fill(
+        copy::AVAILABLE_TITLE,
+        &[display(Some(&latest.version), Some(latest.build), true)],
+    ))
+}
+
 /// Whether a scheduled check is due. A clock set back makes it due, so an attempt time in the future cannot stop checks.
 pub fn due(preference: &Preference, now: u64) -> bool {
     preference.automatic
@@ -196,6 +207,22 @@ pub fn after_scheduled_check(report: &Report, preference: &mut Preference) -> Ou
     }
 }
 
+/// The one update notification's id: a second send replaces it, and a current build takes it back.
+pub const NOTIFICATION_ID: &str = "update-available";
+
+/// The notification for a new build. A click opens About and updates, as the Mac's opens the update.
+pub fn alert(text: NotificationText) -> crate::notify::Alert {
+    crate::notify::Alert {
+        id: NOTIFICATION_ID.into(),
+        notice: crate::notify::Notice {
+            title: text.title,
+            body: text.body,
+        },
+        priority: gtk::gio::NotificationPriority::Normal,
+        opens: crate::notify::Opens::Page(Page::Updates),
+    }
+}
+
 /// A button press that finds the build current takes back a notification still showing, whatever the switch says now. It never
 /// sends one: the person is looking at the answer.
 pub fn after_button_check(report: &Report) -> Option<Outcome> {
@@ -219,8 +246,7 @@ impl Store {
     }
 
     pub fn for_this_user() -> Self {
-        let state = state_home(std::env::var_os("XDG_STATE_HOME"), &gtk::glib::home_dir());
-        Self::at(state.join("agent-queue").join("updates.json"))
+        Self::at(app_state_directory().join("updates.json"))
     }
 
     /// Fail closed: a missing, unreadable, oversize or unrecognised file is the default, which checks nothing.
@@ -247,7 +273,12 @@ impl Store {
 /// The preference file is a few dozen bytes; more than this is not ours.
 const STATE_FILE_LIMIT: u64 = 4096;
 
-fn read_bounded(path: &std::path::Path, limit: u64) -> Option<Vec<u8>> {
+/// The app's own state folder.
+pub fn app_state_directory() -> PathBuf {
+    state_home(std::env::var_os("XDG_STATE_HOME"), &gtk::glib::home_dir()).join("agent-queue")
+}
+
+pub(crate) fn read_bounded(path: &std::path::Path, limit: u64) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
@@ -792,6 +823,16 @@ mod tests {
         assert!(Store::none().save(&saved).is_ok());
         assert_eq!(Store::none().load(), Preference::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_click_on_the_notification_opens_about_and_updates() {
+        let alert = alert(NotificationText {
+            title: "a".into(),
+            body: "b".into(),
+        });
+        assert_eq!(alert.opens, crate::notify::Opens::Page(Page::Updates));
+        assert_eq!(alert.id, NOTIFICATION_ID);
     }
 
     #[test]

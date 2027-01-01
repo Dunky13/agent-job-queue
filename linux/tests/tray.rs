@@ -3,12 +3,19 @@
 //! its tests in (`dbus-run-session`), with no watcher, then puts a fake one on the bus and takes it off again. Each change is
 //! waited for on the service's own channel, so nothing here sleeps. A watcher alone is not a host: the tray is up only while a
 //! tray host is registered with the watcher, and the second case follows that with the watcher staying on the bus.
+//!
+//! The third case runs the real app with a stand-in `agent-heavy` beside that watcher, reads its menu as a host does
+//! (`com.canonical.dbusmenu`), clicks the items and sees what each one does.
 
 use agent_queue::tray::{self, AgentTray};
 use gio::prelude::*;
 use gtk::gio;
 use gtk::glib;
 use std::cell::{Cell, RefCell};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -122,6 +129,7 @@ fn next<T>(channel: &async_channel::Receiver<T>, what: &str) -> T {
 fn the_tray_follows_its_host() {
     the_tray_waits_for_a_watcher_that_comes_late_and_follows_it_away_and_back();
     a_watcher_without_a_host_is_no_tray_until_a_host_registers_and_again_when_it_leaves();
+    the_menu_of_the_real_app_says_and_does_what_it_should();
 }
 
 fn the_tray_waits_for_a_watcher_that_comes_late_and_follows_it_away_and_back() {
@@ -196,4 +204,461 @@ fn a_watcher_without_a_host_is_no_tray_until_a_host_registers_and_again_when_it_
     );
     owner.leave();
     handle.shutdown().wait();
+}
+
+/// One menu entry as a host draws it.
+#[derive(Debug, Clone, PartialEq)]
+enum Entry {
+    /// A line to read: it cannot be chosen.
+    Line(String),
+    Item(String),
+    Separator,
+}
+
+fn line(text: &str) -> Entry {
+    Entry::Line(text.into())
+}
+
+fn item(text: &str) -> Entry {
+    Entry::Item(text.into())
+}
+
+/// The app's menu over D-Bus: every signal of it says to read it again.
+struct Menu {
+    connection: gio::DBusConnection,
+    service: String,
+    changed: async_channel::Receiver<()>,
+    _signals: gio::SignalSubscription,
+}
+
+impl Menu {
+    fn of(connection: gio::DBusConnection, service: String) -> Self {
+        let (tell, changed) = async_channel::unbounded();
+        let signals = connection.subscribe_to_signal(
+            None,
+            Some("com.canonical.dbusmenu"),
+            None,
+            Some("/MenuBar"),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |_| {
+                let _ = tell.send_blocking(());
+            },
+        );
+        Self {
+            connection,
+            service,
+            changed,
+            _signals: signals,
+        }
+    }
+
+    fn call(&self, method: &str, arguments: glib::Variant) -> glib::Variant {
+        glib::MainContext::default()
+            .block_on(self.connection.call_future(
+                Some(&self.service),
+                "/MenuBar",
+                "com.canonical.dbusmenu",
+                method,
+                Some(&arguments),
+                None,
+                gio::DBusCallFlags::NONE,
+                -1,
+            ))
+            .unwrap_or_else(|error| panic!("{method}: {error}"))
+    }
+
+    /// The items in order, with the ID a click names.
+    fn read(&self) -> Vec<(i32, Entry)> {
+        let reply = self.call(
+            "GetLayout",
+            (0_i32, -1_i32, Vec::<String>::new()).to_variant(),
+        );
+        let children = reply.child_value(1).child_value(2);
+        (0..children.n_children())
+            .map(|index| {
+                let node = children.child_value(index).child_value(0);
+                let id = node.child_value(0).get::<i32>().expect("an id");
+                let properties = glib::VariantDict::new(Some(&node.child_value(1)));
+                let text = |name: &str| properties.lookup::<String>(name).expect("a string");
+                let on = |name: &str| {
+                    properties
+                        .lookup::<bool>(name)
+                        .expect("a boolean")
+                        .unwrap_or(true)
+                };
+                assert!(on("visible"), "nothing in the menu is hidden");
+                let label = text("label").unwrap_or_default();
+                let entry = if text("type").as_deref() == Some("separator") {
+                    Entry::Separator
+                } else if on("enabled") {
+                    Entry::Item(label)
+                } else {
+                    Entry::Line(label)
+                };
+                (id, entry)
+            })
+            .collect()
+    }
+
+    /// Waits until the menu is exactly `want`, reading it again at each of its signals.
+    fn shows(&self, what: &str, want: &[Entry]) {
+        loop {
+            let now: Vec<Entry> = self.read().into_iter().map(|(_, entry)| entry).collect();
+            if now == want {
+                return;
+            }
+            next(
+                &self.changed,
+                &format!("{what}; the menu last read {now:#?}"),
+            );
+        }
+    }
+
+    /// A property of the item itself, as a host reads it.
+    fn property(&self, name: &str) -> glib::Variant {
+        glib::MainContext::default()
+            .block_on(self.connection.call_future(
+                Some(&self.service),
+                "/StatusNotifierItem",
+                "org.freedesktop.DBus.Properties",
+                "Get",
+                Some(&("org.kde.StatusNotifierItem", name).to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                -1,
+            ))
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+            .child_value(0)
+            .as_variant()
+            .expect("a property is a variant")
+    }
+
+    fn icon(&self) -> String {
+        self.property("IconName").get().expect("a string")
+    }
+
+    /// The tooltip's title: its third member.
+    fn tooltip(&self) -> String {
+        self.property("ToolTip")
+            .child_value(2)
+            .get()
+            .expect("a string")
+    }
+
+    fn click(&self, label: &str) {
+        let (id, _) = self
+            .read()
+            .into_iter()
+            .find(|(_, entry)| *entry == item(label))
+            .unwrap_or_else(|| panic!("no item {label}"));
+        self.call(
+            "Event",
+            (id, "clicked", 0_i32.to_variant(), 0_u32).to_variant(),
+        );
+    }
+}
+
+/// The app process and its scratch directory.
+struct App {
+    child: Child,
+    dir: PathBuf,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The lines written to `from` (the app's output, or a FIFO opened again after each writer), on a channel.
+fn lines_of(
+    open: impl Fn() -> Option<Box<dyn std::io::Read>> + Send + 'static,
+) -> async_channel::Receiver<String> {
+    let (tell, lines) = async_channel::unbounded();
+    std::thread::spawn(move || {
+        while let Some(from) = open() {
+            for line in BufReader::new(from).lines() {
+                let Ok(line) = line else { return };
+                if tell.send_blocking(line).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    lines
+}
+
+/// `supervise` says what the test writes to `say`, and passes each command it is given on to `heard`. Setup refuses until the
+/// test makes `cleared`.
+fn stand_in(dir: &Path) {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests/fixtures");
+    let script = format!(
+        r#"#!/bin/sh
+d='{dir}'
+case "$1" in
+setup)
+  if [ -e "$d/cleared" ]; then echo '{{"schemaVersion":1,"action":"none"}}'
+  else echo '{{"schemaVersion":1,"action":"ask","reason":"Review it","issues":[{{"id":"queue-holder","title":"Review the running queue process","detail":"Quit that process.","actions":[]}}]}}'; fi ;;
+version) echo 7 ;;
+status) [ -e "$d/down" ] && exit 1; cat "$d/status.json" ;;
+resume) echo "$*" >"$d/heard"; echo '{{"message":"Queue resumed."}}' ;;
+update-check) cat '{fixtures}/update-check-available-linux.json' ;;
+supervise)
+  cat <>"$d/say" &
+  say=$!
+  echo '{{"type":"startup","state":"starting"}}'
+  while read -r command; do
+    echo "$command" >"$d/heard"
+  done
+  kill $say ;;
+*) exit 9 ;;
+esac
+"#,
+        dir = dir.display(),
+        fixtures = fixtures.display(),
+    );
+    let path = dir.join("agent-heavy");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for fifo in ["say", "heard"] {
+        let made = Command::new("mkfifo").arg(dir.join(fifo)).status().unwrap();
+        assert!(made.success());
+    }
+}
+
+fn the_menu_of_the_real_app_says_and_does_what_it_should() {
+    let (registered, items) = async_channel::unbounded();
+    let (named, named_inbox) = async_channel::unbounded();
+    let owner = own_watcher(registered, Rc::new(Cell::new(true)), named);
+    let connection = next(&named_inbox, "the watcher's name");
+
+    let dir = std::env::temp_dir().join(format!("agent-queue-tray-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("state/agent-queue")).unwrap();
+    // Automatic checks are on and none was made, so one is made at once.
+    std::fs::write(
+        dir.join("state/agent-queue/updates.json"),
+        r#"{"automatic":true}"#,
+    )
+    .unwrap();
+    stand_in(&dir);
+    let fixture = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests/fixtures/queue.json"),
+    )
+    .expect("fixture");
+    let fixture: serde_json::Value = serde_json::from_slice(&fixture).expect("fixture parses");
+    // Written beside and renamed, so a poll never reads half a status.
+    let status_path = dir.join("status.json");
+    let status = move |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut next = fixture.clone();
+        change(&mut next);
+        let scratch = status_path.with_extension("new");
+        std::fs::write(&scratch, next.to_string()).unwrap();
+        std::fs::rename(&scratch, &status_path).unwrap();
+    };
+    status(&|_| {});
+    let mut child = Command::new(env!("CARGO_BIN_EXE_agent-queue"))
+        .args(["--background", "--debug-requests"])
+        .env("AGENT_QUEUE_HEAVY", dir.join("agent-heavy"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("XDG_RUNTIME_DIR", &dir)
+        .env("GSK_RENDERER", "cairo")
+        .env("GTK_A11Y", "none")
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the app starts");
+    let stdout = std::sync::Mutex::new(child.stdout.take());
+    let said = lines_of(move || {
+        stdout
+            .lock()
+            .unwrap()
+            .take()
+            .map(|out| Box::new(out) as Box<dyn std::io::Read>)
+    });
+    let mut app = App { child, dir };
+    let heard_path = app.dir.join("heard");
+    let heard = lines_of(move || {
+        std::fs::File::open(&heard_path)
+            .ok()
+            .map(|fifo| Box::new(fifo) as Box<dyn std::io::Read>)
+    });
+    let say_path = app.dir.join("say");
+    // Opened for reading too, so that opening does not wait for `supervise`, and what is said before it starts is kept.
+    let say = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&say_path)
+        .unwrap();
+    let say = |line: &str| writeln!(&say, "{line}").unwrap();
+
+    let menu = Menu::of(connection.clone(), next(&items, "the app's tray item"));
+    // The queue's summary, the window's items and Quit are in every state; `head` is what the helpers add above them and
+    // `queue` what the reading says.
+    let framed = |head: &[Entry], queue: &[Entry]| {
+        let mut all = head.to_vec();
+        all.extend_from_slice(queue);
+        all.extend([
+            Entry::Separator,
+            item("Open window"),
+            line("Agent Queue 0.1.0 · build 7 is available"),
+            item("Settings…"),
+            Entry::Separator,
+            line(agent_queue::QUIT_EXPLANATION),
+            item("Quit"),
+        ]);
+        all
+    };
+    let jobs = [
+        item("Fixture validation · Running"),
+        item("QA session · Leased"),
+        item("1 job waiting"),
+    ];
+    let mut read = vec![
+        line("Running · 1 running · 1 lease · 1 waiting"),
+        item("Over headroom"),
+        item("Swap brake"),
+    ];
+    read.extend_from_slice(&jobs);
+    let whole = |head: &[Entry]| framed(head, &read);
+
+    menu.shows(
+        "a setup requirement",
+        &whole(&[
+            line("Setup needs attention: Review it"),
+            item("Retry"),
+            Entry::Separator,
+        ]),
+    );
+
+    // The requirement clears, Retry asks again, and the helpers start.
+    std::fs::write(app.dir.join("cleared"), "").unwrap();
+    menu.click("Retry");
+    menu.shows("starting", &whole(&[line("Starting…"), Entry::Separator]));
+
+    say(r#"{"type":"startup","state":"failed","message":"Cannot start the queue."}"#);
+    menu.shows(
+        "failed",
+        &whole(&[
+            line("Cannot start the queue."),
+            item("Retry"),
+            Entry::Separator,
+        ]),
+    );
+    menu.click("Retry");
+    assert_eq!(next(&heard, "the retry"), r#"{"command":"retry"}"#);
+
+    say(r#"{"type":"startup","state":"ready"}"#);
+    menu.shows("ready", &whole(&[]));
+
+    // A helper that finishes while the app stays, as when phone access is turned off, is waited for by nobody: Go would
+    // refuse `stop-waiting`, so nothing is offered. The failure after it shows the app has read that line.
+    say(r#"{"type":"helper","helper":"remote","phase":"stopping"}"#);
+    say(r#"{"type":"startup","state":"failed","message":"Later."}"#);
+    menu.shows(
+        "a helper stopping on its own",
+        &whole(&[line("Later."), item("Retry"), Entry::Separator]),
+    );
+    say(r#"{"type":"helper","helper":"remote","phase":"stopped"}"#);
+    say(r#"{"type":"startup","state":"ready"}"#);
+    menu.shows("ready again", &whole(&[]));
+
+    // The request log also says the notifications sent, whenever their checks end: they are kept aside.
+    let notified = RefCell::new(Vec::new());
+    let request = |what: &str| loop {
+        let line = next(&said, what);
+        if !line.starts_with("request: notification ") {
+            break line;
+        }
+        notified.borrow_mut().push(line);
+    };
+
+    // What the login launch itself asked for.
+    assert_eq!(request("the launch"), "request: background");
+    menu.click("Open window");
+    assert_eq!(request("the window"), "request: present");
+    menu.click("Settings…");
+    assert_eq!(request("the settings"), "request: settings General");
+
+    // A running job opens its detail, and a pressure note the System page.
+    menu.click("Fixture validation · Running");
+    assert_eq!(request("the job"), "request: job 1");
+    menu.click("Swap brake");
+    assert_eq!(request("the note"), "request: page System");
+
+    // The icon and the tooltip follow the Mac's rule: attention under pressure, else the queue's own mark.
+    assert_eq!(menu.icon(), "agent-queue-attention-symbolic");
+    assert_eq!(
+        menu.tooltip(),
+        "Agent Queue, 2 running, 1 waiting, over headroom, swap brake"
+    );
+
+    // Paused, with failures and no pressure: Resume is offered and the failures are said.
+    status(&|next| {
+        next["scheduler"]["notes"] = serde_json::json!([]);
+        next["queue"]["mark"] = "paused".into();
+        next["queue"]["statusWord"] = "Paused".into();
+        next["queue"]["pausedText"] = "The queue reopened paused.".into();
+        next["queue"]["recentFailures"] = 2.into();
+        next["queue"]["actions"]["resume"] = serde_json::json!({"enabled": true, "visible": true});
+    });
+    let mut paused = vec![
+        line("Paused · 1 running · 1 lease · 1 waiting"),
+        line("The queue reopened paused."),
+        item("Resume queue"),
+    ];
+    paused.extend_from_slice(&jobs);
+    paused.push(item("2 failed recently"));
+    menu.shows("paused", &framed(&[], &paused));
+    assert_eq!(menu.icon(), "agent-queue-paused-symbolic");
+    assert_eq!(menu.tooltip(), "Agent Queue, paused, 2 running, 1 waiting");
+    menu.click("2 failed recently");
+    assert_eq!(request("the failures"), "request: finished");
+    menu.click("Resume queue");
+    assert_eq!(next(&heard, "the resume"), "resume --json");
+
+    // A queue that cannot be reached: attention, said, and nothing offered that would change it.
+    std::fs::write(app.dir.join("down"), "").unwrap();
+    let mut unreachable = vec![line("Queue unavailable")];
+    unreachable.extend(paused.iter().map(|entry| match entry {
+        Entry::Item(text) if text == "Resume queue" => line(text),
+        other => other.clone(),
+    }));
+    menu.shows("unreachable", &framed(&[], &unreachable));
+    assert_eq!(menu.icon(), "agent-queue-attention-symbolic");
+    assert_eq!(
+        menu.tooltip(),
+        "Agent Queue, 2 running, 1 waiting, queue unavailable"
+    );
+    std::fs::remove_file(app.dir.join("down")).unwrap();
+    status(&|_| {});
+    menu.shows("reachable again", &whole(&[]));
+
+    menu.click("Quit");
+    assert_eq!(next(&heard, "the helpers' stop"), r#"{"command":"stop"}"#);
+    // While everything stops, Go accepts it: offered, and it reaches `supervise`.
+    say(r#"{"type":"helper","helper":"queue","phase":"stopping"}"#);
+    menu.shows(
+        "finishing",
+        &whole(&[item("Stop waiting"), Entry::Separator]),
+    );
+    menu.click("Stop waiting");
+    assert_eq!(
+        next(&heard, "stop waiting"),
+        r#"{"command":"stop-waiting"}"#
+    );
+    say(r#"{"type":"stopped"}"#);
+    // The app's output closes when it ends.
+    while let Ok(line) = glib::MainContext::default().block_on(said.recv()) {
+        notified.borrow_mut().push(line);
+    }
+    // The update notification, once, with About and updates behind its click.
+    assert_eq!(
+        *notified.borrow(),
+        ["request: notification update-available opens page About and updates"]
+    );
+    assert!(app.child.wait().expect("the app ends").success());
+    owner.leave();
 }

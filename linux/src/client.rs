@@ -251,7 +251,16 @@ impl Command {
 
     /// An accepted job change (`next`, `last`, `start`, `cancel`, `pause-job` or `resume-job`) answers with the sentence to show.
     pub fn job_action(action: &str, id: i64) -> Self {
-        Self::new(&[action, &id.to_string(), "--json"], 25)
+        Self::jobs_action(action, &[id])
+    }
+
+    /// `next` and `last` take several IDs, which the queue moves as one block or not at all.
+    pub fn jobs_action(action: &str, ids: &[i64]) -> Self {
+        let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
+        let mut arguments = vec![action];
+        arguments.extend(ids.iter().map(String::as_str));
+        arguments.push("--json");
+        Self::new(&arguments, 25)
     }
 }
 
@@ -475,7 +484,11 @@ impl Client {
 
     /// The sentence to show after an accepted job change.
     pub fn job_action(&self, action: &str, id: i64) -> Result<String, ClientError> {
-        let out = self.run(&Command::job_action(action, id))?;
+        self.jobs_action(action, &[id])
+    }
+
+    pub fn jobs_action(&self, action: &str, ids: &[i64]) -> Result<String, ClientError> {
+        let out = self.run(&Command::jobs_action(action, ids))?;
         serde_json::from_slice::<ActionResult>(&out)
             .map(|result| result.message)
             .map_err(|e| ClientError::Contract(e.to_string()))

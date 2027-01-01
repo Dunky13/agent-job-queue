@@ -329,6 +329,8 @@ pub struct Segment {
     pub tone: Option<Tone>,
     /// The elapsed time: it changes every second, so a screen reader's name for the row leaves it out.
     pub live: bool,
+    /// What the pointer over it is told.
+    pub help: Option<String>,
 }
 
 fn plain(text: impl Into<String>) -> Segment {
@@ -336,6 +338,7 @@ fn plain(text: impl Into<String>) -> Segment {
         text: text.into(),
         tone: None,
         live: false,
+        help: None,
     }
 }
 
@@ -344,6 +347,7 @@ fn toned(text: impl Into<String>, tone: Tone) -> Segment {
         text: text.into(),
         tone: Some(tone),
         live: false,
+        help: None,
     }
 }
 
@@ -398,6 +402,12 @@ pub fn detail_line(job: &Job, clock: &Clock) -> Vec<Segment> {
                     None => plain(duration(elapsed)),
                 };
                 segment.live = true;
+                if let Some(expected) = expected.filter(|_| job.elapsed_tone != Tone::Neutral) {
+                    segment.help = Some(format!(
+                        "Running longer than its ~{} estimate",
+                        duration(expected)
+                    ));
+                }
                 out.push(segment);
             }
             if let Some(observed) = job.resources.as_ref().and_then(|r| r.observed.as_ref()) {
@@ -520,6 +530,27 @@ pub fn name(job: &Job) -> &str {
     } else {
         &job.title
     }
+}
+
+/// A question's body, naming the job as the Mac's panel does: its name, its project and branch, its number and state,
+/// then Go's sentence.
+pub fn question_body(job: &Job, body: &str) -> String {
+    let context = context(job);
+    let context = if context.is_empty() {
+        String::new()
+    } else {
+        format!("{context}\n")
+    };
+    format!(
+        "{}\n{context}{}\n\n{body}",
+        name(job),
+        number_and_state(job)
+    )
+}
+
+/// "Job #12 · Running".
+pub fn number_and_state(job: &Job) -> String {
+    format!("Job #{} · {}", job.id, job.status_word)
 }
 
 /// "project / branch", whichever exist.
