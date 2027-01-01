@@ -41,7 +41,8 @@ function Wait-Until([scriptblock]$Condition, [int]$Seconds, [string]$What) {
   }
 }
 
-function Build-Of([string]$Directory) { (& (Join-Path $Directory 'agent-heavy.exe') version --build).Trim() }
+# The installer is renaming and copying the helpers while this is asked: a helper that is not there yet has no build, and is asked again.
+function Build-Of([string]$Directory) { try { (& (Join-Path $Directory 'agent-heavy.exe') version --build 2>$null).Trim() } catch { '' } }
 
 function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [int]$Seconds = 240) {
   $all = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NoLaunch', "/LOG=$Log") + $Arguments
