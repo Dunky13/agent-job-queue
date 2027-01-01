@@ -127,7 +127,8 @@ public partial class App : Application, IDisposable
         window.HelpersPhoneAccess = on => supervisor is { } helpers ? helpers.SetPhoneAccessAsync(on) : Task.CompletedTask;
         tray = new TrayIcon(OnTrayCommand, () => window.RefreshIcon(), Fault.Report);
         tray.SetUpdate(updates.Lines);
-        updates.Changed += () => tray?.SetUpdate(updates.Lines);
+        // Once the app is quitting no update line is offered: Install Update would start an install beside the quit.
+        updates.Changed += () => tray?.SetUpdate(Volatile.Read(ref quitting) == 1 ? AgentQueue.Core.Updates.TrayUpdateLines.None : updates.Lines);
         // A left click on the icon opens the quick panel and a right click the themed menu; the window and the helpers' Retry are reached through the same commands as the menu's.
         flyouts = new TrayFlyouts(tray, monitor, new PanelActions(
             () => window.Reveal(), () => window.ShowSettings(), id => window.ShowJob(id), () => window.ShowPage("queue"), () => window.ShowPage("system"), () => OnTrayCommand(TrayCommand.Retry), () => OnTrayCommand(TrayCommand.InstallUpdate)), OnTrayCommand);
@@ -193,7 +194,7 @@ public partial class App : Application, IDisposable
                 window?.ShowSettings();
                 break;
             case TrayCommand.InstallUpdate:
-                window?.ShowPage("updates");
+                if (Volatile.Read(ref quitting) == 0) window?.ShowPage("updates");
                 break;
             case TrayCommand.Retry:
                 if (supervisor is { } retrying) Fault.Run(retrying.RetryAsync);
@@ -241,6 +242,7 @@ public partial class App : Application, IDisposable
     private async Task QuitAsync(TimeSpan? grace)
     {
         if (Interlocked.Exchange(ref quitting, 1) == 1) return;
+        tray?.SetUpdate(AgentQueue.Core.Updates.TrayUpdateLines.None); // no Install Update while quitting
         SingleInstance.BeginQuitting(); // a launch from here on is told so, and does not start a second app beside this one
         flyouts?.Stop(); // the panel and the menu close, and the icon opens nothing while the helpers stop
         // A harness that Ask agent started is ended with its whole tree and its private directory removed before anything else is: it is nobody's to keep.

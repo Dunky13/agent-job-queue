@@ -271,7 +271,10 @@ internal sealed partial class QuickPanel
         }
     }
 
-    private void OnUpdatesChanged() => view?.SetUpdate(tray.Updates);
+    private void OnUpdatesChanged()
+    {
+        if (!stopped) view?.SetUpdate(tray.Updates);
+    }
 
     private void Redraw()
     {

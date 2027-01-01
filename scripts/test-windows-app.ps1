@@ -692,8 +692,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
         throw "${Name}: the quick panel proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$($proof.Seen | ConvertTo-Json -Compress)"
       }
-      # Exactly the checks the proof has (a count, so a check that silently does not run fails here): 63.
-      Assert-That ($checks.Count -eq 63) "the quick panel proof ran $($checks.Count) checks, expected 63."
+      # Exactly the checks the proof has (a count, so a check that silently does not run fails here): 65 (the proof walks Install Update in the panel's foot, two checks; #282 changes this count too, so whoever merges second adds both).
+      Assert-That ($checks.Count -eq 65) "the quick panel proof ran $($checks.Count) checks, expected 65."
       $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
       if ($failed.Count -gt 0) { throw "${Name}: the quick panel failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)" }
     }

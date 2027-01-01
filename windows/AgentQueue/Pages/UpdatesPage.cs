@@ -151,7 +151,8 @@ internal sealed partial class UpdatesPage : UserControl
         if (view.CancelShown) cancel.Visibility = Visibility.Visible;
         var checkOn = view.CanCheck;
         var installOn = view.CanInstall;
-        var cancelOn = view.CancelShown && view.CanCancel;
+        // Cancel stays on (and keeps the keyboard) while the gate is let go of: a second press does nothing, and the keyboard then goes to Install when it returns.
+        var cancelOn = view.CancelShown;
         if (checkOn) check.IsEnabled = true;
         if (cancelOn) cancel.IsEnabled = true;
         _ = FocusHandoff.Hand(held, install, installOn, () => cancelOn ? cancel : checkOn ? check : releases);
@@ -181,7 +182,7 @@ internal sealed partial class UpdatesPage : UserControl
         check.IsEnabled = checkOn;
         installLabel.Text = view.InstallLabel ?? "";
         AutomationProperties.SetName(install, view.InstallLabel ?? UpdateWords.InstallName);
-        cancel.IsEnabled = view.CanCancel;
+        cancel.IsEnabled = view.CancelShown;
         if (!installOn) install.Visibility = Visibility.Collapsed;
         if (!view.CancelShown) cancel.Visibility = Visibility.Collapsed;
         updating = true;

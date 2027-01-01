@@ -4,7 +4,7 @@ using static AgentQueue.Tray.NativeMethods;
 namespace AgentQueue.Tray;
 
 /// <summary>What the icon's menu can ask the app to do (the Mac's status item menu).</summary>
-internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3, Retry = 4, InstallUpdate = 5 }
+internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3, Retry = 4, InstallUpdate = 6 } // 5 is Stop waiting (the startup states), which lands beside this
 
 /// <summary>What the person did to the icon, which the quick panel and the themed menu answer.</summary>
 internal enum TrayGesture { Select, KeySelect, ContextMenu, ButtonDown, DoubleClick, Other }

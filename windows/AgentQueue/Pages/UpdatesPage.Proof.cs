@@ -130,6 +130,7 @@ internal sealed partial class UpdatesPage
         await Until(() => session.State == UpdateState.Failed, "the download to fail");
         UpdateLayout();
         var said = Announce.Log.Count;
+        var failure0 = failure.Text;
         Check("a failed download says what happened and that this build keeps running, once, and Install can be pressed again",
             failure.Text == "Could not install the update. The download ended before the size the update feed states. Agent Queue keeps running this build." && install.Visibility == Visibility.Visible && recorded.Quits == 0 && recorded.Setup.Started == 0);
         Render();
@@ -185,7 +186,10 @@ internal sealed partial class UpdatesPage
         Check("the installer is looked at before each ask of the gate (twice: the cancelled wait and this one) and started once, then the app quits once", recorded.Setup.Checked == 2 && recorded.Setup.Started == 1 && recorded.Quits == 1);
         Check("the page says the installer is starting and the app will reopen", line.Text == UpdateWords.Starting && !check.IsEnabled && install.Visibility == Visibility.Collapsed);
         Check("the update was marked as started for the next start to find installed or not", recorded.Settings.Settings.PendingBuild == 7);
-        Check("nothing said out loud moved with a percentage, and the waiting and the start were said once each", Announce.Log.All(l => !l.StartsWith("Downloading", StringComparison.Ordinal)) && Announce.Log.Count(l => l == UpdateWords.WaitingRefused) == 1 && Announce.Log.Count(l => l == UpdateWords.Starting) == 1);
+        // Everything the page said out loud, exactly and in order: each event once (a download's percentages never), and an answer again only when the state it answers was left and entered again
+        // (Available after the failed download, after the cancelled download and after the cancelled wait: three entries, three sentences).
+        const string available = "Agent Queue 0.2.0 · build 7 is available.";
+        Check("the page said exactly these things, once each and in this order", Announce.Log.Skip(said0).SequenceEqual([UpdateWords.UpToDate, available, failure0, available, UpdateWords.WaitingRefused, available, sentence, UpdateWords.Starting]));
 
         // The sentences are readable against the card, 4.5:1 (WCAG 1.4.3).
         var under = Resolve((SolidColorBrush)Ui.Resources["SolidBackgroundFillColorBaseBrush"], new Rgba(0, 0, 0));

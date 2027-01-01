@@ -51,7 +51,8 @@ internal sealed class RecordedUpdates
 
         public async Task<GateResult> RunAsync(string session, Action<UpdateGateLine> onLine, CancellationToken cancellation)
         {
-            onLine(new UpdateGateLine { Phase = "draining" });
+            // No "draining" line here: the page draws the state as it stands, so two lines sent in one breath would be announced once or twice depending on when the window got to draw
+            // (the real gate sends its "draining" line first and "waiting" much later; UpdateSessionTests covers the two states). A recorded run must say the same thing every time.
             if (Waiting) onLine(new UpdateGateLine { Phase = "waiting", Message = UpdateWords.WaitingRefused });
             if (Hold is { } held) await held.Task.WaitAsync(cancellation);
             var result = Results.Count > 1 ? Results.Dequeue() : Results.Peek();
