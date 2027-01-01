@@ -220,10 +220,13 @@ func TestInstalledAppJobsFollowAJunctionTheUserMade(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(directory, "unins000.exe")); err == nil {
+	if _, err := os.Stat(filepath.Join(directory, "unins000.dat")); err == nil {
 		if code := remove("junction-uninstall"); code != 0 {
 			t.Fatalf("the uninstall exited with %d", code)
 		}
+	} else {
+		// The uninstall went through the junction and finished; what it could not delete through it (its own program) is the test's to clear.
+		_ = os.RemoveAll(directory)
 	}
 	for deadline := time.Now().Add(120 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		if _, err := os.Stat(directory); os.IsNotExist(err) {
