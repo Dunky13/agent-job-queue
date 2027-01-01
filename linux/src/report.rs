@@ -182,7 +182,21 @@ impl Store {
 
     /// The crash on offer. It stays until `settle`: the person declined it, or the form was opened.
     pub fn pending(&self) -> Option<Crash> {
+        self.pending_unless(&RECORDED)
+    }
+
+    /// A process that recorded the panic itself has not quit (glib catches one in a task): it offers nothing.
+    fn pending_unless(&self, recorded: &AtomicBool) -> Option<Crash> {
+        if recorded.load(Ordering::SeqCst) {
+            return None;
+        }
         self.pending_at(now())
+    }
+
+    fn has_entry(&self) -> bool {
+        self.directory
+            .as_ref()
+            .is_some_and(|directory| directory.join("crash.json").exists())
     }
 
     /// Ends the offer.
@@ -261,19 +275,21 @@ pub fn record(
     Store::write(directory, "crash.log", text.as_bytes())
 }
 
-/// Only a panic on the main thread is a crash, as the app survives one on another thread; and only the first is kept:
-/// what follows it, such as the panic of a closure that cannot unwind through GTK, says less.
-fn first_crash(thread: Option<&str>, recorded: &AtomicBool) -> bool {
-    thread == Some("main") && !recorded.swap(true, Ordering::SeqCst)
+/// Whether this process has recorded a panic.
+static RECORDED: AtomicBool = AtomicBool::new(false);
+
+/// Only a panic on the main thread is a crash, as the app survives one on another thread; and the first is kept while its
+/// entry exists: what follows it, such as the panic of a closure that cannot unwind through GTK, says less.
+fn first_crash(thread: Option<&str>, recorded: &AtomicBool, store: &Store) -> bool {
+    thread == Some("main") && (!recorded.swap(true, Ordering::SeqCst) || !store.has_entry())
 }
 
 /// Adds the record to the panic hook, after the hook that prints.
 pub fn install(store: Store) {
     let previous = std::panic::take_hook();
-    static RECORDED: AtomicBool = AtomicBool::new(false);
     std::panic::set_hook(Box::new(move |info| {
         previous(info);
-        if !first_crash(std::thread::current().name(), &RECORDED) {
+        if !first_crash(std::thread::current().name(), &RECORDED, &store) {
             return;
         }
         let place = info
@@ -630,9 +646,9 @@ mod tests {
             functions: vec![long.clone(); FRAMES],
         };
         let wide = Computer::of(
-            &format!("PRETTY_NAME={}", "é".repeat(200)),
-            &"é".repeat(200),
-            "",
+            &format!("PRETTY_NAME={}", "漢".repeat(200)),
+            &"漢".repeat(200),
+            &"漢".repeat(200),
         );
         let url = crash.url(&wide, true);
         assert!(url.len() < MAXIMUM_URL, "{}", url.len());
@@ -665,12 +681,22 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_panic_of_the_main_thread_is_a_crash() {
+    fn the_first_panic_of_the_main_thread_is_kept_while_its_entry_is() {
+        let scratch = Scratch::new("first");
+        let store = Store::at(scratch.0.clone());
         let recorded = AtomicBool::new(false);
-        assert!(!first_crash(Some("worker"), &recorded));
-        assert!(!first_crash(None, &recorded));
-        assert!(first_crash(Some("main"), &recorded));
-        assert!(!first_crash(Some("main"), &recorded));
+        assert!(!first_crash(Some("worker"), &recorded, &store));
+        assert!(!first_crash(None, &recorded, &store));
+        assert!(first_crash(Some("main"), &recorded, &store));
+        record(&store, None, "m", "").unwrap();
+        assert!(!first_crash(Some("main"), &recorded, &store));
+
+        // The process that recorded it has not quit, so only a later one offers it.
+        assert_eq!(store.pending_unless(&recorded), None);
+        assert!(store.pending_unless(&AtomicBool::new(false)).is_some());
+
+        store.settle();
+        assert!(first_crash(Some("main"), &recorded, &store));
     }
 
     #[test]

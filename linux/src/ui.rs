@@ -238,6 +238,8 @@ const SNIPPET: &str = "agent-heavy run -- <command>";
 /// What the Copy button next to it says it did (Linux-only words: the Mac's component copies without a word).
 pub const COMMAND_COPIED: &str = "Command copied";
 
+type Then = Box<dyn FnOnce(&Rc<Shell>)>;
+
 /// An open confirmation and what it asks about.
 struct Question {
     dialog: adw::AlertDialog,
@@ -279,6 +281,8 @@ pub struct Shell {
     crash_dialog: RefCell<Option<adw::AlertDialog>>,
     /// A capture waits for the prompt.
     crash_wanted: Cell<bool>,
+    /// What `after_dialog` still has to run.
+    after_dialog: RefCell<Option<Then>>,
     /// Where the window's size is kept.
     window_store: RefCell<window_state::Store>,
     /// The number beside Queue in the sidebar, and what its row is called.
@@ -1140,6 +1144,7 @@ impl Shell {
             form_opener: RefCell::default(),
             crash_offered: Cell::new(false),
             crash_dialog: RefCell::default(),
+            after_dialog: RefCell::default(),
             window_store: RefCell::new(window_store),
             badge,
             badge_name: RefCell::default(),
@@ -1640,22 +1645,34 @@ impl Shell {
         self.split.set_show_content(false);
     }
 
-    /// Brings the Finished list into view, its first row with the keyboard (the Mac's `showFinished`).
-    pub fn reveal_finished(self: &Rc<Self>) {
-        // A dialog that is still closing gives the keyboard back to where it was: the list is shown once it has gone.
-        if self.window.visible_dialog().is_some() {
-            let shell = Rc::downgrade(self);
-            self.window.add_tick_callback(move |window, _| {
-                if window.visible_dialog().is_some() {
-                    return glib::ControlFlow::Continue;
-                }
-                if let Some(shell) = shell.upgrade() {
-                    shell.reveal_finished();
-                }
-                glib::ControlFlow::Break
-            });
+    /// Runs `then` once the dialog over the window has closed, as a closing dialog gives the keyboard back to where it
+    /// was. Only what was asked for last runs.
+    fn after_dialog(self: &Rc<Self>, then: impl FnOnce(&Rc<Self>) + 'static) {
+        let Some(dialog) = self.window.visible_dialog() else {
+            return then(self);
+        };
+        if self.after_dialog.replace(Some(Box::new(then))).is_some() {
             return;
         }
+        let shell = Rc::downgrade(self);
+        dialog.connect_closed(move |_| {
+            let shell = shell.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(shell) = shell.upgrade()
+                    && let Some(then) = shell.after_dialog.take()
+                {
+                    shell.after_dialog(then);
+                }
+            });
+        });
+    }
+
+    /// Brings the Finished list into view, its first row with the keyboard (the Mac's `showFinished`).
+    pub fn reveal_finished(self: &Rc<Self>) {
+        self.after_dialog(Self::show_finished);
+    }
+
+    fn show_finished(self: &Rc<Self>) {
         let Some(group) = self.groups.get(2) else {
             return;
         };
@@ -2572,7 +2589,7 @@ impl Shell {
     }
 
     /// Shows the job's detail in the inspector.
-    pub fn open_detail(&self, id: i64) {
+    pub fn open_detail(self: &Rc<Self>, id: i64) {
         // The app moves focus on purpose below: a restore in progress must not take it back.
         self.cancel_restore();
         self.selected.set(Some(id));
@@ -2589,7 +2606,11 @@ impl Shell {
         // Focus moves into the inspector, to Done, which Return activates; closing it brings focus back to the row.
         self.window
             .set_default_widget(Some(&self.detail.done_button()));
-        self.detail.focus_done();
+        self.after_dialog(|shell| {
+            if shell.selected.get().is_some() {
+                shell.detail.focus_done();
+            }
+        });
     }
 
     /// Done: the inspector closes and focus goes back to the row that opened it.
@@ -4121,12 +4142,30 @@ impl Shell {
             dialog.set_extra_child(Some(&address));
             dialog.add_response("close", report::copy::CLOSE);
             dialog.set_close_response("close");
-            shell.present_on_safe_button(&dialog, "close");
+            shell.present_after_question(dialog);
         };
         match self.form_opener.borrow().as_ref() {
             Some(open) => done(open(&url)),
             None => desktop::open_uri(self.window.upcast_ref(), &url, done),
         }
+    }
+
+    /// Says a failed opening, never over an open question: presenting it would drop the question.
+    fn present_after_question(self: &Rc<Self>, dialog: adw::AlertDialog) {
+        let question = self.question.borrow().as_ref().map(|q| q.dialog.clone());
+        let Some(question) = question else {
+            return self.present_on_safe_button(&dialog, "close");
+        };
+        let shell = Rc::downgrade(self);
+        let waiting = Cell::new(Some(dialog));
+        question.connect_closed(move |_| {
+            let (shell, dialog) = (shell.clone(), waiting.take());
+            glib::idle_add_local_once(move || {
+                if let Some((shell, dialog)) = shell.upgrade().zip(dialog) {
+                    shell.present_after_question(dialog);
+                }
+            });
+        });
     }
 
     /// An `AdwAlertDialog` gives no button the keyboard by itself: it starts on `safe`.
@@ -4382,7 +4421,8 @@ impl Shell {
 
     fn refused(&self, why: &str, from_tray: bool) {
         self.toast(why);
-        if from_tray && !self.window.is_visible() {
+        // Closed, minimized or behind other windows: present() covers all three.
+        if from_tray {
             self.window.present();
         }
     }

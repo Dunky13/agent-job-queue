@@ -3,6 +3,7 @@
 
 use super::{fixture, frames, pump, settle_first_layout, step};
 use adw::prelude::*;
+use agent_queue::client::parse_status;
 use agent_queue::report::{Crash, ISSUES_URL, Store, copy};
 use agent_queue::ui::{Shell, Source};
 use gtk::glib;
@@ -164,6 +165,20 @@ pub fn the_crash_prompt(app: &adw::Application) {
     press(&failed, copy::CLOSE);
     until_none();
 
+    step("report: over a question");
+    // A failed opening waits for an open question, which it would otherwise drop.
+    shell.render(parse_status(&fixture()).expect("a status"));
+    pump();
+    shell.menu_action("cancel", 2);
+    frames(&shell.window, 3);
+    let question = shell.window.visible_dialog().expect("the question");
+    shell.report_problem();
+    pump();
+    assert_eq!(shell.window.visible_dialog().as_ref(), Some(&question));
+    question.close();
+    press(&until_prompt(copy::NOT_OPENED), copy::CLOSE);
+    until_none();
+
     step("report: offered again");
     // Offered again at the next opening; once the form opens it is gone.
     browser.set(true);
@@ -258,6 +273,32 @@ pub fn the_crash_prompt(app: &adw::Application) {
     store.settle();
     early.setup_window().window.set_visible(false);
     early.window.destroy();
+
+    step("report: job chosen under the prompt");
+    // A job chosen in the tray while the prompt is open gets the keyboard once the prompt has gone.
+    let chosen = Shell::new(app, Source::Fixture(fixture(), None, None));
+    chosen.window.present();
+    settle_first_layout(&chosen);
+    chosen.use_crash_store(store.clone());
+    crashed();
+    chosen.offer_crash();
+    let dialog = chosen
+        .window
+        .visible_dialog()
+        .and_downcast::<adw::AlertDialog>()
+        .expect("the prompt");
+    chosen.open_detail(1);
+    press(&dialog, copy::NOT_NOW);
+    let on_done = || {
+        let focus = gtk::prelude::GtkWindowExt::focus(&chosen.window);
+        chosen.window.visible_dialog().is_none()
+            && focus.is_some()
+            && focus == chosen.window.default_widget()
+    };
+    while !on_done() {
+        glib::MainContext::default().iteration(true);
+    }
+    chosen.window.destroy();
 
     std::fs::remove_dir_all(directory).unwrap();
     shell.window.destroy();

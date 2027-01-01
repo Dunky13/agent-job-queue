@@ -10,13 +10,15 @@ The GTK app's side of [the Mac's](crash-report-prompt.md).
   - `crash.json`, the only thing a report is made from: time, version, build, the place under `src/` and this crate's
     function names. No message.
   - `crash.log`, the message and backtrace, for the person. It is never read back.
+  - The first panic's record is kept while it exists, and the process that recorded it offers nothing: glib catches a
+    panic in a task, so the app may not have quit.
 - The next time the window is on screen, never over another dialog, the crash is offered in the Mac's words with
   "computer". It stays on offer until the person declines it or the form has opened. The setup window and the prompt
   never cover each other: a setup window that opens takes the prompt away, and closing it brings it back. A background
   start shows no window, so it asks nothing until one is opened. Entries older than 7 days are dropped. Only a regular
   file of this user's is read, up to 16 KiB, never through a link or from a pipe.
 - **Report…** copies the details in a `text` fence and opens the form. A failed copy is said first. With no browser the
-  app says why and shows the form's address.
+  app says why and shows the form's address, after any open question has been answered.
 - The signature, also the title, is the place under `src/` and the innermost of this crate's functions. It is in
   backticks, so `<...>` in a Rust name shows on GitHub. The link stays under 2,000 characters.
 - The app sends nothing.
@@ -29,7 +31,8 @@ The GTK app's side of [the Mac's](crash-report-prompt.md).
 - `linux/src/report.rs`: planted user name, host name, path and token in the message and backtrace; file modes; age and
   altered entries; link length and angle brackets.
 - `linux/tests/instance.rs`: the real app panics, and its entry is read back.
-- `linux/tests/gtk/report.rs`: the prompt, the failed copy, the setup window and another dialog.
+- `linux/tests/gtk/report.rs`: the prompt, the failed copy, the setup window, another dialog, an open question and a job chosen from
+  the tray under the prompt.
 
 ## Not covered
 

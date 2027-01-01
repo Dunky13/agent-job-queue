@@ -144,6 +144,31 @@ pub fn the_window_says_what_the_macs_does(app: &adw::Application) {
     }
     assert!(!shell.toasts_shown().is_empty());
 
+    // Also a window that is only behind another one. Without a window manager, raising is all `present` does to it, so
+    // the stacking order says it: X lists windows from the bottom up.
+    let search = |name: &str| {
+        let found = std::process::Command::new("xdotool")
+            .args(["search", "--onlyvisible", "--name", name])
+            .output()
+            .expect("xdotool");
+        String::from_utf8(found.stdout).expect("window ids")
+    };
+    let on_top = |title: &str| {
+        let id = search(&format!("^{title}$"));
+        !id.is_empty() && search("^refusal-").ends_with(&id)
+    };
+    shell.window.set_title(Some("refusal-app"));
+    let other = gtk::Window::builder().title("refusal-other").build();
+    other.present();
+    while !on_top("refusal-other") {
+        pump();
+    }
+    shell.queue_action_from_tray(QueueAction::Resume);
+    while !on_top("refusal-app") {
+        pump();
+    }
+    other.destroy();
+
     // The size is read as the window opens and written as it closes.
     let directory = std::env::temp_dir().join(format!("agent-queue-window-{}", std::process::id()));
     let store = Store::at(directory.join("window.json"));
