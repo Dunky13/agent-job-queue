@@ -33,7 +33,8 @@ public partial class App
             // Low priority: after the first layout, so what the script sees is what is drawn.
             _ = queue.TryEnqueue(DispatcherQueuePriority.Low, () => Describe("panel"));
         }
-        else if (options.OpenTrayMenu)
+        // Both together: the panel opens, then the menu, which closes it, as a person's Enter and menu key on the icon do.
+        if (options.OpenTrayMenu)
         {
             var opened = flyouts.Menu.ExpectOpened();
             tray.ShowMenuAtIcon();

@@ -49,15 +49,29 @@ public class QuitStepsTests
     }
 
     [Fact]
-    public async Task AStepThatNeverReturnsIsGivenUpOnAtItsBound()
+    public async Task AStepThatNeverReturnsIsGivenUpOnAtItsBoundAndItsLateFailureIsNoted()
     {
         var notes = new List<string>();
+        var late = new TaskCompletionSource();
         var hung = new TaskCompletionSource();
-        var steps = new QuitSteps(notes.Add, Elapsed);
+        var steps = new QuitSteps(note => { notes.Add(note); if (note.Contains("after it was given up on", StringComparison.Ordinal)) late.SetResult(); }, Elapsed);
         Assert.False(await steps.RunAsync("assist", () => hung.Task, TimeSpan.FromSeconds(15)));
         Assert.Contains("assist did not finish within 15 seconds", Assert.Single(notes), StringComparison.Ordinal);
-        // It may still fail after it was left behind; that raises nothing.
-        hung.SetException(new InvalidOperationException("late"));
+        hung.SetException(new InvalidOperationException("the harness would not end"));
+        await late.Task;
+        Assert.Contains("the harness would not end", notes[^1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ASynchronousStepThatThrowsIsNotedAndTheNextOneRuns()
+    {
+        var notes = new List<string>();
+        var steps = new QuitSteps(notes.Add, Never);
+        steps.Run("the window", () => throw new InvalidOperationException("the window is closing"));
+        var next = false;
+        steps.Run("the icon", () => next = true);
+        Assert.True(next);
+        Assert.Contains("the window failed", Assert.Single(notes), StringComparison.Ordinal);
     }
 
     [Fact]
