@@ -44,7 +44,24 @@ internal sealed partial class PanelView
 
     internal string NoticeText => notice.Visibility == Visibility.Visible ? noticeText.Text : "";
 
-    internal string RefusalText => refusal.IsOpen ? refusal.Message : "";
+    internal string RefusalText => refusal.Visibility == Visibility.Visible ? refusal.Text : "";
+
+    /// <summary>How far the scrolling body can scroll, and how tall its content is: none to scroll while everything fits.</summary>
+    internal double ScrollableHeight => scroller.ScrollableHeight;
+
+    internal double ExtentHeight => scroller.ExtentHeight;
+
+    /// <summary>Whether the refusal's whole sentence lies inside what the body shows.</summary>
+    internal bool RefusalInsideViewport
+    {
+        get
+        {
+            UpdateLayout();
+            if (refusal.Visibility != Visibility.Visible) return false;
+            var top = refusal.TransformToVisual(scroller).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            return top >= -0.5 && top + refusal.ActualHeight <= scroller.ViewportHeight + 0.5;
+        }
+    }
 
     internal Button ResumeButton => resume;
 

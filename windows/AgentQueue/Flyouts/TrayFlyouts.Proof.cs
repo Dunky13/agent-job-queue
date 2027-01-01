@@ -92,6 +92,8 @@ internal sealed partial class TrayFlyouts
         await ProofKit.Bounded(Panel.FocusSettled, "the keyboard wish of the panel (" + Panel.FocusWishState + ")");
         seen["keyboard"] = $"{ProofKit.Describe(view.Focused)}; wish {Panel.FocusWishState}";
         check("the keyboard starts on the first running job", view.Rows.Count > 0 && ReferenceEquals(view.Focused, view.Rows[0]));
+        check("nothing scrolls when everything fits: the window gives the content what it needs, whatever its own border takes", Panel.Placed.Scrolls || view.ExtentHeight >= 400 || view.ScrollableHeight < 0.5);
+        seen["scroll"] = $"body {view.ExtentHeight:0.#} tall, can scroll {view.ScrollableHeight:0.#}, placed {Panel.Placed}";
         // The walk wraps round from the last stop to the first: one lap is the order.
         var lap = ProofKit.TabOrder(view, view.SettingsButton);
         var wrapped = lap.IndexOf(lap[0], 1);
@@ -169,6 +171,8 @@ internal sealed partial class TrayFlyouts
         check("when the helpers are ready it shows nothing of it", view.StartupText.Length == 0);
 
         // ---- Closing, and nothing left running
+        // The keyboard is left on Open Agent Queue, which a window shown again may remember: the next opening still starts on the first job.
+        _ = view.OpenButton.Focus(FocusState.Programmatic);
         Panel.CloseFor(PanelClosed.Escape);
         check("closed, the panel is hidden and listens to nothing again", !Panel.IsOpen && !Panel.Listening && !Panel.ElapsedRunning && !monitor.PanelVisible && !Panel.AppFrame!.IsVisible);
         var drawnAtClose = Panel.Renders;
@@ -177,6 +181,8 @@ internal sealed partial class TrayFlyouts
         await SendAsync(original);
         _ = Panel.Select(PanelInput.Mouse);
         var openedAgain = Panel.IsOpen;
+        await ProofKit.Bounded(Panel.FocusSettled, "the keyboard wish of the second opening");
+        check("a second opening starts on the first job again, whatever the window remembers", view.Rows.Count > 0 && ReferenceEquals(view.Focused, view.Rows[0]));
         _ = Panel.Select(PanelInput.Mouse);
         check("a second click opens it and a third closes it, as a toggle", openedAgain && !Panel.IsOpen);
 

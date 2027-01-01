@@ -692,7 +692,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
         throw "${Name}: the quick panel proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$($proof.Seen | ConvertTo-Json -Compress)"
       }
-      Assert-That ($checks.Count -ge 35) "the quick panel proof ran $($checks.Count) checks, expected at least 35."
+      # Exactly the checks the proof has (a count, so a check that silently does not run fails here): 63.
+      Assert-That ($checks.Count -eq 63) "the quick panel proof ran $($checks.Count) checks, expected 63."
       $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
       if ($failed.Count -gt 0) { throw "${Name}: the quick panel failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)" }
     }
@@ -923,6 +924,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       if ($flyout.kind -eq 'panel') {
         if ($StartupBar) { Assert-That ($flyout.startup -eq $StartupBar) "the quick panel's startup line says '$($flyout.startup)', expected '$StartupBar'." }
         Assert-That ($null -ne $flyout.frame -and $flyout.frame.Width -gt 0 -and $flyout.frame.Height -gt 0) 'the quick panel has no window frame.'
+        # Nothing scrolls while everything fits: the body can scroll only when the window had to be cut to the work area, or the body reached its 400.
+        Assert-That ($flyout.scrolls -or $flyout.extent -ge 400 -or $flyout.scrollable -lt 0.5) "the quick panel can scroll $($flyout.scrollable) of a body $($flyout.extent) tall although everything fits."
         $work = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
         Assert-That ($flyout.frame.X -ge $work.X -and $flyout.frame.Y -ge $work.Y -and ($flyout.frame.X + $flyout.frame.Width) -le ($work.X + $work.Width) -and ($flyout.frame.Y + $flyout.frame.Height) -le ($work.Y + $work.Height)) "the quick panel $($flyout.frame | ConvertTo-Json -Compress) is not inside the work area $work."
       } else {

@@ -102,6 +102,9 @@ internal sealed partial class TrayMenuHost
     /// <summary>Closes the menu, as a click elsewhere or Escape does.</summary>
     public void Hide()
     {
+        // A menu still waiting for its host to load is not opened after this (a menu asked for just before Quit).
+        if (loadedHandler is not null && anchor is not null) anchor.Loaded -= loadedHandler;
+        loadedHandler = null;
         if (flyout?.IsOpen == true) flyout.Hide();
     }
 

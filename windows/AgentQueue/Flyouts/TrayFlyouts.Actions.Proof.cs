@@ -22,6 +22,33 @@ internal sealed partial class TrayFlyouts
     /// icon as Explorer delivers them (a repeat of Enter, the press and the release of a click, a double click), a refusal is a banner, a confirmation goes with its panel, and a
     /// panel that is quitting opens nothing. A real click and a real Enter on each kind of row are proved by the script from outside.
     /// </summary>
+    // Waits for a state that no event announces (an activation handled by the window), yielding to the dispatcher a bounded number of times, never for a length of time.
+    private static async Task UntilAsync(Func<bool> condition, string step)
+    {
+        for (var i = 0; i < 1000 && !condition(); i++) await Task.Yield();
+        if (!condition()) throw new TimeoutException($"the proof gave up waiting for: {step}");
+    }
+
+    // Waits for the layout passes that follow a change of the window's size, until the condition holds (at most ten of them), on the element's own LayoutUpdated.
+    private static async Task<bool> LaidOutAsync(FrameworkElement element, Func<bool> condition)
+    {
+        for (var i = 0; i < 10 && !condition(); i++)
+        {
+            var laid = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Done(object? sender, object args) => laid.TrySetResult();
+            element.LayoutUpdated += Done;
+            try
+            {
+                await ProofKit.Bounded(laid.Task, "a layout after the window changed size");
+            }
+            finally
+            {
+                element.LayoutUpdated -= Done;
+            }
+        }
+        return condition();
+    }
+
     private async Task ActionsAsync(MainWindow main, Action<string, bool> check, Dictionary<string, string> seen, Func<Action<JsonObject>, JsonObject> edit, JsonObject original)
     {
         var fixture = (FixtureBackend)monitor.Backend;
@@ -66,6 +93,14 @@ internal sealed partial class TrayFlyouts
         tray.Deliver(NativeMethods.WM_LBUTTONDOWN);
         tray.Deliver(NativeMethods.NIN_SELECT);
         check("a click on the icon closes the open panel and does not open it again", !Panel.IsOpen);
+        // The press is reported while the panel is open, then the activation goes to another window, then the selection comes: the click closes it and opens nothing.
+        tray.Deliver(NativeMethods.NIN_SELECT);
+        var mainHandle = WinRT.Interop.WindowNative.GetWindowHandle(main);
+        tray.Deliver(NativeMethods.WM_LBUTTONDOWN);
+        _ = NativeMethods.SetForegroundWindow(mainHandle);
+        await UntilAsync(() => !Panel.IsOpen, "the panel to lose the activation");
+        tray.Deliver(NativeMethods.NIN_SELECT);
+        check("a press, the loss of the activation and the selection that ends them leave the panel closed", !Panel.IsOpen);
         main.HideToTray();
         tray.Deliver(NativeMethods.WM_LBUTTONDBLCLK);
         tray.Deliver(NativeMethods.NIN_SELECT);
@@ -106,13 +141,15 @@ internal sealed partial class TrayFlyouts
         const string Refusal = "Go refused: another agent-heavy is resuming the queue right now, so nothing was changed by this one. Try again in a moment.";
         fixture.RefuseNextChange = Refusal;
         var said = Announce.Log.Count;
+        var tallBefore = Panel.Placed.Height;
         var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void Noticed() => answered.TrySetResult();
         view.Noticed += Noticed;
         Invoke(view.ResumeButton, "Resume");
         await ProofKit.Bounded(answered.Task, "the refusal to be shown");
         view.Noticed -= Noticed;
-        check("a refused Resume is a banner with Go's whole sentence, not the foot's check mark, and is said once", view.RefusalText == Refusal && view.NoticeText.Length == 0 && Announce.Log.Skip(said).Count(m => m == Refusal) == 1);
+        check("a refused Resume shows Go's whole sentence, not the foot's check mark, and it is said once", view.RefusalText == Refusal && view.NoticeText.Length == 0 && Announce.Log.Skip(said).Count(m => m == Refusal) == 1);
+        check("the panel grows for the refusal, and the whole sentence is inside what it shows", await LaidOutAsync(view, () => view.RefusalInsideViewport) && Panel.Placed.Height >= tallBefore);
         answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         view.Noticed += Noticed;
         Invoke(view.ResumeButton, "Resume");
@@ -120,18 +157,35 @@ internal sealed partial class TrayFlyouts
         view.Noticed -= Noticed;
         check("a change that goes through takes the refusal away and says Go's sentence in the foot", view.RefusalText.Length == 0 && view.NoticeText.Length > 0);
 
-        // ---- The keyboard when what holds it goes
+        // ---- The keyboard when what holds it goes: each case names the control that must have it afterwards
         _ = view.ResumeButton.Focus(FocusState.Programmatic);
         await SendAsync(original);
-        check("the keyboard moves on when the button that held it goes, and stays in the panel", view.Focused is not null && FocusHandoff.IsInside(view.Focused, view));
-        _ = view.Rows[^1].Focus(FocusState.Programmatic);
-        var last = ((PanelRow)view.Rows[^1]).Job!.Id;
-        await SendAsync(edit(root =>
+        check("Resume, which held the keyboard, went: Open Agent Queue has it", ReferenceEquals(view.Focused, view.OpenButton));
+        JsonObject Running(params int[] ids) => edit(root =>
         {
             var jobs = root["jobs"]!.AsArray();
-            jobs.Remove(jobs.First(j => (int)j!["id"]! == last));
-        }));
-        check("the keyboard stays in the panel when the job that held it ended", view.Focused is not null && FocusHandoff.IsInside(view.Focused, view));
+            var template = jobs.First(j => (string?)j!["list"] == "running")!;
+            foreach (var extra in ids.Where(i => jobs.All(j => (int)j!["id"]! != i)))
+            {
+                var copy = JsonNode.Parse(template.ToJsonString())!.AsObject();
+                copy["id"] = extra;
+                jobs.Add(copy);
+            }
+            foreach (var gone in jobs.Where(j => (string?)j!["list"] == "running" && !ids.Contains((int)j!["id"]!)).ToList()) jobs.Remove(gone);
+        });
+        await SendAsync(Running(1, 4, 900));
+        var held = view.Rows.First(r => r.Job!.Id == 4);
+        _ = held.Focus(FocusState.Programmatic);
+        await SendAsync(Running(1, 4));
+        check("another job ended: the row that held the keyboard still holds it (the same row)", ReferenceEquals(view.Focused, held) && view.Rows.Contains(held));
+        await SendAsync(Running(1, 4, 900));
+        _ = view.Rows.First(r => r.Job!.Id == 1).Focus(FocusState.Programmatic);
+        await SendAsync(Running(4, 900));
+        check("the job that held the keyboard ended: the row that took its place has it", view.Focused is PanelRow { Job.Id: 4 });
+        await SendAsync(original);
+        _ = view.CountsList.Items.Cast<ListViewItem>().First(i => i.Tag is "waiting").Focus(FocusState.Programmatic);
+        await SendAsync(edit(root => root["queue"]!["recentFailures"] = 2));
+        check("the failed count appeared while the waiting count held the keyboard: the waiting count still has it", view.Focused is ListViewItem { Tag: "waiting" } && view.CountTexts.Count == 2);
 
         // ---- A confirmation: one gate for each window, and it goes with the panel
         var confirm = new JsonObject { ["action"] = "Resume", ["body"] = "Waiting jobs start at once.", ["decline"] = "Keep paused", ["title"] = "Resume the queue?" };
@@ -140,6 +194,7 @@ internal sealed partial class TrayFlyouts
         var windowDialog = new ContentDialog { XamlRoot = windowRoot, Title = "A question of the window", CloseButtonText = "Close" };
         var windowAsked = DialogGate.ShowAsync(windowDialog);
         var sent = fixture.Changes.Count;
+        Invoke(view.ResumeButton, "Resume");
         Invoke(view.ResumeButton, "Resume");
         check("the panel's question opens although the window has one open: each root has its own gate", view.Asking && DialogGate.IsOpen(view.XamlRoot) && DialogGate.IsOpen(windowRoot));
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -155,12 +210,13 @@ internal sealed partial class TrayFlyouts
         await SendAsync(original);
 
         // ---- Quitting: the icon opens nothing
+        main.HideToTray();
         Stop();
         var before = (Panel.Opens, Menu.Opens);
         tray.Deliver(NativeMethods.NIN_SELECT);
         tray.Deliver(NativeMethods.NIN_KEYSELECT);
         tray.Deliver(NativeMethods.WM_CONTEXTMENU, at.Item1, at.Item2);
-        check("once the app is quitting the icon's clicks open neither the panel nor the menu, and answer without opening the window", !Panel.IsOpen && !Menu.IsOpen && (Panel.Opens, Menu.Opens) == before);
+        check("once the app is quitting the icon's clicks open neither the panel nor the menu, and answer without opening the window", !Panel.IsOpen && !Menu.IsOpen && !main.IsShown && (Panel.Opens, Menu.Opens) == before);
     }
 }
 #endif

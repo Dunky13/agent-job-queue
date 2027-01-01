@@ -10,7 +10,7 @@ using Windows.System;
 namespace AgentQueue.Flyouts;
 
 /// <summary>
-/// The quick panel (the Mac's menu bar panel): a flyout window at the notification-area icon that a left click, or Enter on the focused icon, opens and a second one closes. It
+/// The quick panel (the Mac's menu bar panel): a flyout window at the notification-area icon that a left click, or Enter on the focused icon, opens (a second click closes it, Escape closes it). It
 /// closes on Escape, when it loses the activation, and when it opens the main window; it is not in the taskbar or Alt+Tab; it is Acrylic on Windows 11 and a solid color on
 /// Windows 10 and in a contrast theme. It reads the monitor the app already has (it listens only while open, has no timer of its own then but the one that ticks a job's
 /// elapsed time, and none while hidden), and every number and word on it is Go's (<see cref="PanelModel"/>).
@@ -32,7 +32,7 @@ internal sealed partial class QuickPanel
     // Where the icon is, read once for each opening (and again when the displays change): the panel keeps its place while it is open, whatever the shell does to the icon's rectangle.
     private ScreenRect icon, monitorArea, workArea;
     private double scale = 1;
-    private bool withoutTransitions, stopped, solid, placed;
+    private bool withoutTransitions, stopped, solid, placed, personMoved;
 
     public QuickPanel(QueueMonitor monitor, TrayIcon tray, PanelActions actions)
     {
@@ -103,6 +103,9 @@ internal sealed partial class QuickPanel
                 Hide(PanelClosed.Icon);
                 return true;
             default:
+                // Enter on the icon with the panel open is the repeat of the press that opened it. If Windows did not give the panel the activation, the keyboard is still on the
+                // icon and Escape could not reach the panel: this asks again.
+                if (by == PanelInput.Keyboard && state.IsOpen) _ = NativeMethods.SetForegroundWindow(handle);
                 return true;
         }
     }
@@ -146,13 +149,20 @@ internal sealed partial class QuickPanel
         Anchor();
         placed = false;
         Place();
+        personMoved = false;
         focusHow = by == PanelInput.Keyboard ? FocusState.Keyboard : FocusState.Programmatic;
         focus.WindowActive = false;
         focus.Wish();
         window!.AppWindow.Show();
         window.Activate();
+        // What the window really gives the content is known once it is on screen: the panel takes its size from that.
+        Place();
         // The frame is given again now the window is on screen: a window may take its corner and border only once it has been shown.
+#if TEST_HOOKS
         FlyoutWindow.Frames[handle] = PanelNative.SystemFlyoutFrame(handle);
+#else
+        PanelNative.SystemFlyoutFrame(handle);
+#endif
         _ = NativeMethods.SetForegroundWindow(handle);
         TryFocus();
         // One announcement of the status, as a screen reader hears the icon's name. Then a read of the queue, which the monitor makes (no second poll), but not before the app's
@@ -182,6 +192,13 @@ internal sealed partial class QuickPanel
             CloseFor(PanelClosed.Escape);
         };
         view.Loaded += (_, _) => TryFocus();
+        view.Resized += () => Replace(reanchor: false);
+        // A person who moves the keyboard (a key, a click) before the panel has given it to the first job keeps it where they put it. What Windows restores in a window shown again
+        // is programmatic, and is not that.
+        view.GotFocus += (_, args) =>
+        {
+            if (focus.Pending && args.OriginalSource is Control { FocusState: FocusState.Keyboard or FocusState.Pointer }) personMoved = true;
+        };
         window.Activated += (_, args) =>
         {
             focus.WindowActive = args.WindowActivationState != WindowActivationState.Deactivated;
@@ -211,15 +228,13 @@ internal sealed partial class QuickPanel
 
     private bool listening;
 
-    // The wish is given once, while the keyboard is still where a new window starts (nowhere, or on the first control); a person who moved it first keeps it where it is.
+    // The wish is given once, while the keyboard has not been moved by the person: whatever a window shown again still has focused (its last row, Open Agent Queue) is not their choice,
+    // so the first job gets the keyboard at every opening.
     private void TryFocus()
     {
         if (!state.IsOpen || view is null) return;
         focus.PageReady = view.IsLoaded && view.XamlRoot is not null;
-        var held = view.Focused;
-        var holder = held is null || ReferenceEquals(held, view.SettingsButton) ? FocusHolder.Default
-            : held is PanelRow || ReferenceEquals(held, view.OpenButton) ? FocusHolder.Page : FocusHolder.Other;
-        focus.Try(holder, () => view.FocusFirst(focusHow));
+        focus.Try(personMoved ? FocusHolder.Other : FocusHolder.Default, () => view.FocusFirst(focusHow));
     }
 
     // A change of the queue changes what the panel says and how tall it is; it does not move the icon, so the panel only takes its size again from where it was anchored.
@@ -227,15 +242,30 @@ internal sealed partial class QuickPanel
     {
         if (!listening || view is null) return;
         Redraw();
-        Place();
+        Replace(reanchor: false);
     }
 
-    private void OnDisplayChanged()
+    private void OnDisplayChanged() => Replace(reanchor: true);
+
+    // Placing the panel asks Windows for the icon, the monitor and the window; when that fails (a monitor that went away at that moment) the panel closes and the failure is logged:
+    // an open flyout never ends the app.
+    private void Replace(bool reanchor)
     {
         if (!listening || view is null) return;
-        Anchor();
-        placed = false;
-        Place();
+        try
+        {
+            if (reanchor)
+            {
+                Anchor();
+                placed = false;
+            }
+            Place();
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException or System.ComponentModel.Win32Exception or ArgumentException)
+        {
+            Fault.Log(error);
+            CloseFor(PanelClosed.Failed);
+        }
     }
 
     private void Redraw()
@@ -257,14 +287,16 @@ internal sealed partial class QuickPanel
     private void Place()
     {
         var width = Ui.Resources["AqPanelWidth"] is double token ? (int)token : PanelPlacement.WidthDip;
-        // The panel's own outline takes a pixel on each side of the view where there is one (Windows 10); Windows 11's border is outside the client area.
-        var frameMargin = PanelNative.IsWindows11 ? 0 : 2;
-        var target = PanelPlacement.Place(icon, monitorArea, workArea, scale, (int)view!.MeasureHeight(width - frameMargin) + frameMargin, width);
+        // What the window takes for itself (its border) is what it does not give the content: measured from the window, not assumed, so the content always fits and nothing scrolls
+        // that does not have to.
+        var appWindow = window!.AppWindow;
+        var takenWide = (appWindow.Size.Width - appWindow.ClientSize.Width) / scale;
+        var takenHigh = (appWindow.Size.Height - appWindow.ClientSize.Height) / scale;
+        var target = PanelPlacement.Place(icon, monitorArea, workArea, scale, (int)Math.Ceiling(view!.MeasureHeight(width - takenWide) + takenHigh), width);
         if (placed && target == Placed) return;
         placed = true;
         Placed = target;
         var bounds = new Windows.Graphics.RectInt32(target.X, target.Y, target.Width, target.Height);
-        var appWindow = window!.AppWindow;
         // Moved first, then sized: a window put on a monitor with another scale is rescaled by Windows as it arrives, and the size in this monitor's pixels is then the last word.
         appWindow.Move(new Windows.Graphics.PointInt32(target.X, target.Y));
         appWindow.MoveAndResize(bounds);

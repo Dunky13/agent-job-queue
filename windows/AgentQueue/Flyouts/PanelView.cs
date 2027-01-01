@@ -40,8 +40,10 @@ internal sealed partial class PanelView : UserControl
     private readonly HyperlinkButton notes = new() { Visibility = Visibility.Collapsed, Padding = new Thickness(Ui.Space(1), 0, Ui.Space(1), 0), MinHeight = 0, HorizontalContentAlignment = HorizontalAlignment.Left };
     private readonly TextBlock notesText = new() { TextWrapping = TextWrapping.Wrap, Style = Ui.ToneStyle(Tone.Caution, strong: true) };
     private readonly HostMetersView meters = new();
-    // What Go refused (Resume, Stop draining) or what could not be done (Copy): a banner that says so and stays until it is closed or a change goes through, as the Queue page's does.
-    private readonly InfoBar refusal = Ui.NameParts(new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = true, IsOpen = false, Visibility = Visibility.Collapsed }, ("CloseButton", NoticeWords.DismissNotice));
+    // What Go refused (Resume, Stop draining) or what could not be done (Copy): its whole sentence in the critical tone, wrapping, at the top of the body until a change goes through.
+    // A plain line, not an InfoBar: an InfoBar tells a screen reader itself when it opens, and the refusal is said once, by the panel.
+    private readonly NoticeLine refusal = new();
+    private readonly ScrollViewer scroller = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, MaxHeight = 400 };
     private readonly InfoBar failure = new() { Severity = InfoBarSeverity.Warning, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
     private readonly InfoBar paused = new() { Severity = InfoBarSeverity.Warning, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
     private readonly InfoBar draining = new() { Severity = InfoBarSeverity.Informational, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
@@ -167,7 +169,7 @@ internal sealed partial class PanelView : UserControl
         foreach (UIElement item in new UIElement[] { refusal, failure, paused, draining, legacy, empty, runningSection }) body.Children.Add(item);
         legacy.Visibility = Visibility.Collapsed;
         // The scrolling part stops at 400 points as the Mac's does (its counts and foot stay in sight); the window's work area can cap it sooner.
-        var scroller = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, MaxHeight = 400 };
+        scroller.Content = body;
 
         // The counts under the scrolling list, so a long list never pushes them out of sight.
         Quiet(counts);
@@ -280,6 +282,9 @@ internal sealed partial class PanelView : UserControl
     /// <summary>The panel's own change in flight (Resume or Stop draining), which refuses a second one.</summary>
     public bool Changing => changing;
 
+    /// <summary>Raised when what the panel shows changed its height without a new status (a refusal, a sentence in the foot), so the window follows.</summary>
+    public event Action? Resized;
+
     /// <summary>The model the panel last drew.</summary>
     public PanelModel? Shown => shown;
 
@@ -309,7 +314,9 @@ internal sealed partial class PanelView : UserControl
     public void Show(PanelModel model, Snapshot? snapshot)
     {
         shown = model;
+        // Where the keyboard goes when what holds it goes, decided before anything changes (afterwards WinUI has already chosen).
         var held = FocusHandoff.Held(XamlRoot);
+        var keep = held is not null && FocusHandoff.IsInside(held, this) ? NextStop(held, model) : null;
         var queue = snapshot?.Queue;
         // The helpers' startup line, as the icon's menu shows it.
         var starting = model.Startup is not null;
@@ -357,7 +364,7 @@ internal sealed partial class PanelView : UserControl
         resume.Visibility = resumeState is { Visible: true } ? Visibility.Visible : Visibility.Collapsed;
         if (resumeState is { Visible: true } r)
         {
-            resume.IsEnabled = actionable && r.Enabled;
+            resume.IsEnabled = actionable && r.Enabled && !changing;
             QueuePage.ReasonFor(resume, r);
         }
         undrainState = queue?.Actions?.Undrain;
@@ -371,7 +378,7 @@ internal sealed partial class PanelView : UserControl
         AutomationProperties.SetName(stopDraining, queue?.DrainError is null ? "Stop draining" : "Remove drain file");
         if (undrainState is { Visible: true } u)
         {
-            stopDraining.IsEnabled = actionable && u.Enabled;
+            stopDraining.IsEnabled = actionable && u.Enabled && !changing;
             QueuePage.ReasonFor(stopDraining, u);
         }
         legacy.Visibility = queue?.LegacyOccupied == true ? Visibility.Visible : Visibility.Collapsed;
@@ -392,50 +399,64 @@ internal sealed partial class PanelView : UserControl
         List<ListViewItem> wanted = [];
         if (snapshot is not null && model.Waiting > 0) wanted.Add(waitingItem);
         if (snapshot is not null && model.RecentFailures > 0) wanted.Add(failedItem);
-        if (!counts.Items.Cast<ListViewItem>().SequenceEqual(wanted))
+        // Only what differs is removed or added, so a count that stays keeps its place (and the keyboard) while the other appears or goes.
+        foreach (var gone in counts.Items.Cast<ListViewItem>().Where(item => !wanted.Contains(item)).ToList()) counts.Items.Remove(gone);
+        for (var i = 0; i < wanted.Count; i++)
         {
-            counts.Items.Clear();
-            foreach (var item in wanted) counts.Items.Add(item);
+            if (i < counts.Items.Count && ReferenceEquals(counts.Items[i], wanted[i])) continue;
+            counts.Items.Insert(i, wanted[i]);
         }
         counts.Visibility = counts.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        KeepTheKeyboard(held);
+        if (keep is not null)
+        {
+            UpdateLayout();
+            if (!keep.Focus(FocusState.Programmatic)) _ = FocusFirst(FocusState.Programmatic);
+        }
 #if TEST_HOOKS
         Renders++;
 #endif
     }
 
-    // Whatever went away from under the keyboard (a row that ended, a count that became none, a button that was hidden) hands it to the same control when it is still there,
-    // else to the first job or Open Agent Queue, so Escape and the arrows keep working in the panel.
-    private void KeepTheKeyboard(object? held)
+    // The control that takes the keyboard when the one that holds it is about to go. A job's row that ends gives it to the row that takes its place (else the one before, else Open
+    // Agent Queue); a count that goes gives it to the other count (else Open Agent Queue); Resume and Stop draining, when they are about to be unusable, give it to Open Agent Queue.
+    // Anything that stays keeps the keyboard where it is.
+    private Control? NextStop(object held, PanelModel model)
     {
-        if (held is null || !FocusHandoff.IsInside(held, this)) return;
-        var now = FocusHandoff.Held(XamlRoot);
-        if (now is not null && FocusHandoff.IsInside(now, this)) return;
-        UpdateLayout();
-        if (held is Control { IsLoaded: true, IsEnabled: true, Visibility: Visibility.Visible } same && same.Focus(FocusState.Programmatic)) return;
-        _ = FocusFirst(FocusState.Programmatic);
+        switch (held)
+        {
+            case PanelRow row:
+                var rows = jobs.Items.Cast<PanelRow>().ToList();
+                var keep = PanelKeyboard.Row([.. rows.Select(r => r.Job!.Id)], row.Job!.Id, [.. model.Running.Select(j => j.Id)]);
+                return keep is { } id ? rows.First(r => r.Job!.Id == id) : open;
+            case ListViewItem count when ReferenceEquals(count, waitingItem) || ReferenceEquals(count, failedItem):
+                return PanelKeyboard.Count(ReferenceEquals(count, waitingItem) ? PanelStop.Waiting : PanelStop.Failed, model.Waiting > 0, model.RecentFailures > 0) switch
+                {
+                    PanelStop.Waiting => waitingItem,
+                    PanelStop.Failed => failedItem,
+                    _ => open,
+                };
+            default:
+                return null;
+        }
     }
 
-    // The rows keep their views while the same jobs are listed; when the list differs the keyboard goes back to the job it was on.
+    // The rows keep their views while their jobs are listed (a job that stays keeps its row, and with it the keyboard); rows of jobs that ended go, rows of new jobs come, in Go's order.
     private void SyncJobs(IReadOnlyList<Job> running)
     {
-        var same = jobs.Items.Count == running.Count && jobs.Items.Cast<PanelRow>().Select(r => r.Job!.Id).SequenceEqual(running.Select(j => j.Id));
-        if (!same)
+        var current = jobs.Items.Cast<PanelRow>().ToList();
+        var next = running.Select(job => current.FirstOrDefault(r => r.Job!.Id == job.Id) ?? new PanelRow()).ToList();
+        foreach (var gone in current.Where(r => !next.Contains(r))) jobs.Items.Remove(gone);
+        for (var i = 0; i < next.Count; i++)
         {
-            var held = Focused is PanelRow { Tag: int id } ? id : (int?)null;
-            jobs.Items.Clear();
-            foreach (var job in running) jobs.Items.Add(new PanelRow());
-            for (var i = 0; i < running.Count; i++) ((PanelRow)jobs.Items[i]).Update(running[i]);
-            if (held is { } keep && jobs.Items.Cast<PanelRow>().FirstOrDefault(r => r.Job!.Id == keep) is { } row) _ = row.Focus(FocusState.Programmatic);
+            if (i < jobs.Items.Count && ReferenceEquals(jobs.Items[i], next[i])) continue;
+            if (jobs.Items.Contains(next[i])) jobs.Items.Remove(next[i]);
+            jobs.Items.Insert(i, next[i]);
         }
-        else
+        for (var i = 0; i < next.Count; i++)
         {
-            for (var i = 0; i < running.Count; i++) ((PanelRow)jobs.Items[i]).Update(running[i]);
-        }
-        for (var i = 0; i < jobs.Items.Count; i++)
-        {
-            AutomationProperties.SetPositionInSet((PanelRow)jobs.Items[i], i + 1);
-            AutomationProperties.SetSizeOfSet((PanelRow)jobs.Items[i], jobs.Items.Count);
+            next[i].Update(running[i]);
+            AutomationProperties.SetPositionInSet(next[i], i + 1);
+            AutomationProperties.SetSizeOfSet(next[i], next.Count);
         }
     }
 
@@ -457,7 +478,7 @@ internal sealed partial class PanelView : UserControl
         attached = false;
         noticeText.Text = "";
         notice.Visibility = Visibility.Collapsed;
-        Open(refusal, false);
+        refusal.Hide();
     }
 
     /// <summary>Closes the confirmation the panel is asking, which goes with the panel.</summary>
@@ -465,10 +486,11 @@ internal sealed partial class PanelView : UserControl
 
     private void SetNotice(string message)
     {
-        Open(refusal, false);
+        refusal.Hide();
         noticeText.Text = message;
         ToolTipService.SetToolTip(noticeText, message);
         notice.Visibility = Visibility.Visible;
+        Resized?.Invoke();
 #if TEST_HOOKS
         Noticed?.Invoke();
 #endif
@@ -495,7 +517,8 @@ internal sealed partial class PanelView : UserControl
     // Resume and Stop draining through the Queue page's own path: Go's confirmation first when it asks for one, then the command, then Go's sentence.
     private async Task ChangeAsync(QueueCommand command, ActionState? state)
     {
-        if (changing || state is null || XamlRoot is null) return;
+        // A second press while the question is open (or the change is running) is not a second question.
+        if (changing || asking is not null || state is null || XamlRoot is null) return;
         if (state.Confirm is { } confirm)
         {
             var dialog = ConfirmDialog.Create(XamlRoot, confirm, destructive: false, job: null);
@@ -515,8 +538,12 @@ internal sealed partial class PanelView : UserControl
             if (!attached) return;
         }
         changing = true;
-        var label = resume.Content;
-        if (ReferenceEquals(state, resumeState)) resume.Content = "Resuming…";
+        // The pressed button says what is happening and is turned off, after the keyboard has been handed on (a disabled button that held it would drop it).
+        var pressed = ReferenceEquals(state, resumeState) ? resume : stopDraining;
+        var label = pressed.Content;
+        _ = FocusHandoff.Hand(FocusHandoff.Held(XamlRoot), pressed, staysUsable: false, () => open);
+        pressed.Content = ReferenceEquals(pressed, resume) ? "Resuming…" : "Stopping…";
+        pressed.IsEnabled = false;
         try
         {
             var message = await monitor.Backend.ChangeAsync(command, CancellationToken.None);
@@ -533,19 +560,20 @@ internal sealed partial class PanelView : UserControl
         finally
         {
             changing = false;
-            resume.Content = label;
+            (pressed.Content, pressed.IsEnabled) = (label, true);
         }
         // The monitor's own read, not a second poll: it is the same one the window waits on.
         await monitor.RefreshAsync();
     }
 
-    // A refusal is a banner, not the foot's check mark: it says what Go refused in as many lines as it takes, is said at once, and stays until it is closed or a change goes through.
+    // A refusal is a line of its own, not the foot's check mark: it says what Go refused in as many lines as it takes, is said once, and stays until a change goes through. The panel
+    // grows to hold it and shows it from its first line.
     private void Fail(string message)
     {
-        refusal.Message = message;
-        Open(refusal, true);
-        Ui.NamePartsNow(refusal, ("CloseButton", NoticeWords.DismissNotice));
-        Announce.Say(refusal, message, refusal: true);
+        refusal.Show(message, Tone.Critical);
+        scroller.ChangeView(null, 0, null, disableAnimation: true);
+        refusal.Say(refusal: true);
+        Resized?.Invoke();
 #if TEST_HOOKS
         Noticed?.Invoke();
 #endif

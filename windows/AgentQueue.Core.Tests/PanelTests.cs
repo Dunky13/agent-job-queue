@@ -237,7 +237,7 @@ public class PanelTests
     [InlineData(PanelClosed.LostActivation, false)]
     [InlineData(PanelClosed.MainWindow, false)]
     [InlineData(PanelClosed.Menu, false)]
-    [InlineData(PanelClosed.Action, false)]
+    [InlineData(PanelClosed.Failed, false)]
     [InlineData(PanelClosed.Quit, false)]
     public void TheKeyboardGoesBackOnlyWhereNothingElseTookIt(PanelClosed reason, bool returns) => Assert.Equal(returns, PanelState.ReturnsFocus(reason));
 
@@ -439,5 +439,34 @@ public class PanelTests
     {
         var swift = File.ReadAllText(Path.Combine(Repository.Root, "native", "Shell", "QueueAppAction.swift"));
         Assert.Contains($"static let quitExplanation = \"{TrayMenuItems.QuitExplanation}\"", swift);
+    }
+
+    // ---- where the keyboard goes when what holds it goes
+
+    [Fact]
+    public void AJobThatEndsGivesTheKeyboardToTheRowThatTakesItsPlaceElseTheOneBefore()
+    {
+        Assert.Equal(4, PanelKeyboard.Row([1, 4, 9], 1, [4, 9]));
+        Assert.Equal(9, PanelKeyboard.Row([1, 4, 9], 4, [1, 9]));
+        Assert.Equal(4, PanelKeyboard.Row([1, 4, 9], 9, [1, 4]));
+        Assert.Null(PanelKeyboard.Row([1], 1, []));
+    }
+
+    [Fact]
+    public void AJobThatStaysKeepsTheKeyboardWhileAnotherEnds()
+    {
+        Assert.Equal(4, PanelKeyboard.Row([1, 4, 9], 4, [1, 4]));
+        Assert.Equal(4, PanelKeyboard.Row([1, 4, 9], 4, [4, 9, 12]));
+    }
+
+    [Fact]
+    public void ACountThatStaysKeepsTheKeyboardAndOneThatGoesGivesItToTheOther()
+    {
+        // The failed count appears while the waiting count has the keyboard: it stays on Waiting.
+        Assert.Equal(PanelStop.Waiting, PanelKeyboard.Count(PanelStop.Waiting, waiting: true, failed: true));
+        Assert.Equal(PanelStop.Failed, PanelKeyboard.Count(PanelStop.Waiting, waiting: false, failed: true));
+        Assert.Equal(PanelStop.Waiting, PanelKeyboard.Count(PanelStop.Failed, waiting: true, failed: false));
+        Assert.Equal(PanelStop.Open, PanelKeyboard.Count(PanelStop.Failed, waiting: false, failed: false));
+        Assert.Equal(PanelStop.Open, PanelKeyboard.Count(PanelStop.Waiting, waiting: false, failed: false));
     }
 }

@@ -47,11 +47,6 @@ internal static class PanelNative
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetCursorPos(out NativeMethods.Point point);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr FindWindowW(string className, string? windowName);
-
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     private static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
@@ -95,18 +90,22 @@ internal static class PanelNative
     /// <summary>Whether the pointer is over the rectangle right now (its position, not a button: this is asked when the panel loses the activation).</summary>
     public static bool PointerIsOver(ScreenRect area) => CursorPosition() is var (x, y) && x >= area.Left && x < area.Right && y >= area.Top && y < area.Bottom;
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(IntPtr window, char[] name, int capacity);
+
+    private static readonly string[] ShellClasses = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland"];
+
     /// <summary>
-    /// Whether the window that has the activation now belongs to the shell's process (the taskbar or its overflow flyout): a press on the icon gives it the activation, which
-    /// nothing else that takes the activation from the panel does (Alt+Tab and a click in another app give it to that app).
+    /// Whether the activation has gone to the taskbar, the notification area's overflow flyout, or (Windows says so while a window is losing the activation) nowhere yet: the
+    /// press on the icon gives it to one of those. A File Explorer window is not one, though it runs in the same process, and neither is the desktop.
     /// </summary>
     public static bool ForegroundIsTheShell()
     {
-        var taskbar = FindWindowW("Shell_TrayWnd", null);
         var foreground = GetForegroundWindow();
-        if (taskbar == IntPtr.Zero || foreground == IntPtr.Zero) return false;
-        _ = GetWindowThreadProcessId(taskbar, out var shell);
-        _ = GetWindowThreadProcessId(foreground, out var owner);
-        return shell == owner;
+        if (foreground == IntPtr.Zero) return true;
+        var name = new char[64];
+        var length = GetClassNameW(foreground, name, name.Length);
+        return length > 0 && ShellClasses.Contains(new string(name, 0, length));
     }
 
     /// <summary>A flyout is a tool window: no taskbar button, no Alt+Tab entry and no flash of either while it appears.</summary>
@@ -138,8 +137,13 @@ internal static class PanelNative
         var border = DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, ref systemBorder, sizeof(int));
         var margins = new Margins { Left = 0, Right = 0, Top = 1, Bottom = 0 };
         var extended = DwmExtendFrameIntoClientArea(window, ref margins);
+#if TEST_HOOKS
         // What Windows answered, for the launch check to report: a frame that did not take is then a number, not a guess.
         return $"corner {corner:X} (reads {readBack}), border {border:X}, frame {extended:X}";
+#else
+        _ = (corner, readBack, border, extended);
+        return "";
+#endif
     }
 
     /// <summary>DWMWA_TRANSITIONS_FORCEDISABLED: the window appears at once, with no fade, so a capture never sees it half drawn (a test-hook run asks for it).</summary>

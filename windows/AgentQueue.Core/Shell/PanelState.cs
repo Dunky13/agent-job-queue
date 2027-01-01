@@ -4,7 +4,7 @@ namespace AgentQueue.Core.Shell;
 public enum PanelInput { Mouse, Keyboard }
 
 /// <summary>Why the panel closed.</summary>
-public enum PanelClosed { Escape, LostActivation, Icon, MainWindow, Menu, Action, Quit }
+public enum PanelClosed { Escape, LostActivation, Icon, MainWindow, Menu, Quit, Failed }
 
 /// <summary>What the shell does for an icon gesture.</summary>
 public enum PanelStep { Open, Close, Ignore, OpenWindow }
@@ -14,9 +14,10 @@ public enum PanelStep { Open, Close, Ignore, OpenWindow }
 /// <c>activate</c>). Nothing here reads the clock or the mouse button; it is decided from the order of the events and from what each says.
 /// <list type="bullet">
 /// <item>A click on the icon first takes the activation from an open panel, which closes it, and then arrives as a press and a selection. A press that began with the panel
-/// open (or that took it away: <see cref="LostActivation"/> says the activation went to the taskbar under the pointer, which nothing but a press on the icon does) must not
-/// open it again with its selection. The note a loss leaves is only for the press that follows it: any other icon event clears it, and the next press decides afresh, so a real
-/// click is never eaten and the icon never stays dead.</item>
+/// open (or that took it away: <see cref="LostActivation"/> says the activation went to the taskbar under the pointer, which a press on the icon does) must not
+/// open it again with its selection. The note a loss leaves is only for the press that follows it: any other icon event clears it, and the next press decides afresh, so the icon
+/// never stays dead, and a click is eaten only in the rare case of a loss that looked like a press on the icon and was not (the pointer resting on the icon while Alt+Tab went
+/// to the taskbar), once.</item>
 /// <item>Enter or Space on the focused icon may be reported twice for the one key press, and the panel that opened takes the keyboard from the icon, so a key selection that
 /// finds the panel open is that repeat and is ignored. The keyboard closes the panel with Escape.</item>
 /// <item>A double click on the icon opens the window, as on the Mac, whatever the first click did.</item>

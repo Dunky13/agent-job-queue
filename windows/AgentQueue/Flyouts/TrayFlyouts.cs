@@ -35,7 +35,7 @@ internal sealed partial class TrayFlyouts
 
     public TrayMenuHost Menu { get; }
 
-    /// <summary>Closes both flyouts and ends their answers to the icon: the app is quitting, or a page that needs the person's whole attention is coming up.</summary>
+    /// <summary>Closes both flyouts and ends their answers to the icon: the app is quitting.</summary>
     public void Stop()
     {
         stopped = true;
