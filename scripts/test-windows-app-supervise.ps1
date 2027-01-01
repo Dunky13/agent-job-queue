@@ -299,7 +299,7 @@ function Invoke-SetupScenario([string]$Name, [string]$Kind) {
     } elseif ($Kind -eq 'unsound') {
       Assert-That ($result.startup -eq 'Failed') "the app started although a program is missing: $($result.startup) '$($result.startupMessage)'."
       Assert-That ($result.startupMessage -like 'Setup needs attention: Agent Queue is missing a file*') "the startup line says '$($result.startupMessage)'."
-      Assert-That (@($result.setup.issues) -like '*agent-remote.exe is missing from the install folder*') "the page says '$(@($result.setup.issues) -join ' / ')', not that agent-remote.exe is missing."
+      Assert-That (@(@($result.setup.issues) -like '*agent-remote.exe is missing from the install folder*').Count -eq 1) "the page says '$(@($result.setup.issues) -join ' / ')', not that agent-remote.exe is missing."
       Assert-That ([bool]$result.setup.pageShown -and $result.setup.kind -eq 'Attention') "the setup page is not up for the requirement: $($result.setup | ConvertTo-Json -Compress)."
       Assert-That ((@($result.setup.buttons) -join '|') -eq 'Download current release|Show affected file|Quit|Check again') "the setup page's buttons are $(@($result.setup.buttons) -join '|')."
       Assert-That ($result.setup.focus -eq 'button Check again') "the keyboard is on '$($result.setup.focus)' when the page arrives ($($result.setup.focusWish))."
@@ -319,7 +319,7 @@ function Invoke-SetupScenario([string]$Name, [string]$Kind) {
       Assert-That ($result.startup -eq 'Failed') "the app started although agent-heavy.exe is missing: $($result.startup) '$($result.startupMessage)'."
       Assert-That ([bool]$result.setup.pageShown -and $result.setup.kind -eq 'Attention') "the setup page is not up for a missing agent-heavy.exe: $($result.setup | ConvertTo-Json -Compress)."
       Assert-That ((@($result.setup.buttons) -join '|') -eq 'Download current release|Show affected file|Quit|Check again') "the setup page's buttons are $(@($result.setup.buttons) -join '|')."
-      Assert-That (@($result.setup.issues) -like '*agent-heavy.exe is missing from the install folder*') "the page says '$(@($result.setup.issues) -join ' / ')', not that agent-heavy.exe is missing."
+      Assert-That (@(@($result.setup.issues) -like '*agent-heavy.exe is missing from the install folder*').Count -eq 1) "the page says '$(@($result.setup.issues) -join ' / ')', not that agent-heavy.exe is missing."
       Assert-That (-not $result.superviseProcessId) 'supervise started although agent-heavy.exe is missing.'
       Copy-Item (Join-Path $published 'agent-heavy.exe') (Join-Path $directory 'agent-heavy.exe')
       Wait-Until { (Get-Process agent-heavy -ErrorAction SilentlyContinue) -and ($null -ne (& $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue)) } 180 'the helpers did not come up by themselves after agent-heavy.exe was put back'
