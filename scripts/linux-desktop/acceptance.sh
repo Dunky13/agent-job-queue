@@ -9,6 +9,7 @@ distro=${1:?fedora or ubuntu}
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 "$here/up.sh" "$distro" || exit 1
 status=0
+"$here/apptests.sh" "$distro" || status=$?
 sessions=(gnome x11)
 [[ $distro == fedora ]] && sessions=(gnome kde x11)
 for session in "${sessions[@]}"; do
