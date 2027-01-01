@@ -27,6 +27,7 @@ use crate::scheduling::{self, Pickers, Scheduling};
 use crate::setup::Packager;
 use crate::setup_page::{self, SetupWindow};
 use crate::style;
+use crate::system::AccessibleName;
 use crate::system::copy::controls as controls_copy;
 use crate::system::{AdviceView, HostMeters, System, announce};
 use crate::updates::{self, Updates};
@@ -453,7 +454,7 @@ impl Shell {
             .primary(true)
             .tooltip_text("Main menu")
             .build();
-        menu_button.update_property(&[gtk::accessible::Property::Label("Main menu")]);
+        menu_button.accessible_name("Main menu");
         sidebar_bar.pack_end(&menu_button);
         let sidebar_view = adw::ToolbarView::new();
         sidebar_view.add_top_bar(&sidebar_bar);
@@ -526,7 +527,7 @@ impl Shell {
             .halign(gtk::Align::Start)
             .visible(false)
             .build();
-        drain_button.update_property(&[gtk::accessible::Property::Label(controls_copy::DRAIN[3])]);
+        drain_button.accessible_name(controls_copy::DRAIN[3]);
         let summary = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(12)
@@ -737,7 +738,7 @@ impl Shell {
                 ])
                 .valign(gtk::Align::Center)
                 .build();
-            count.update_property(&[gtk::accessible::Property::Label(&format!("{title} jobs"))]);
+            count.accessible_name(&format!("{title} jobs"));
             group.set_header_suffix(Some(&count));
             let list = gtk::ListBox::builder()
                 .selection_mode(gtk::SelectionMode::None)
@@ -937,7 +938,7 @@ impl Shell {
             .tooltip_text("Refresh")
             .action_name("win.refresh")
             .build();
-        refresh.update_property(&[gtk::accessible::Property::Label("Refresh")]);
+        refresh.accessible_name("Refresh");
         // The Mac's AssistButton sits in the System page's header, beside Refresh.
         let ask_agent = gtk::Button::builder()
             .label(assist::copy::TITLE)
@@ -1381,7 +1382,7 @@ impl Shell {
             None
         }
         if let Some(button) = find(banner.upcast_ref()) {
-            button.update_property(&[gtk::accessible::Property::Label(name)]);
+            button.accessible_name(name);
             button.set_tooltip_text(Some(help));
         }
         *spoken.borrow_mut() = name.to_string();
@@ -4269,7 +4270,7 @@ fn build_empty(me: &Rc<RefCell<std::rc::Weak<Shell>>>) -> Empty {
         .css_classes(["flat", "circular"])
         .tooltip_text("Copy command")
         .build();
-    copy.update_property(&[gtk::accessible::Property::Label("Copy command")]);
+    copy.accessible_name("Copy command");
     let me = me.clone();
     copy.connect_clicked(move |_| {
         if let Some(shell) = me.borrow().upgrade() {

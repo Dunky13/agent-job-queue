@@ -12,6 +12,7 @@ use crate::client::ClientError;
 use crate::learning::{self, Backend, Catalog, Detail, Filter, PAGE_SIZE, Profile, copy};
 use crate::model::Tone;
 use crate::style;
+use crate::system::AccessibleName;
 use crate::system::{Notice, announce, caption, label};
 use crate::words;
 use adw::prelude::*;
@@ -170,9 +171,7 @@ fn tag_label(text: &str, significant: bool) -> gtk::Label {
         tag.add_css_class("aq-tag-accent");
         tag.add_css_class("aq-tag-significant");
         tag.set_tooltip_text(Some(&format!("{text}\n{}", copy::SIGNIFICANT_TAG_HELP)));
-        tag.update_property(&[gtk::accessible::Property::Label(
-            &copy::SIGNIFICANT_PARAMETER.replace("{}", text),
-        )]);
+        tag.accessible_name(&copy::SIGNIFICANT_PARAMETER.replace("{}", text));
     }
     tag
 }
@@ -200,7 +199,8 @@ fn flow() -> gtk::FlowBox {
         .column_spacing(4)
         .row_spacing(4)
         .max_children_per_line(12)
-        .halign(gtk::Align::Start)
+        // Not `halign` start: a flow box's natural width is its widest child's, so a start-aligned one is given that much and wraps
+        // every chip onto its own line, while its height was measured for one line at the width of the row (see the Queue's tags).
         .focusable(false)
         .build()
 }
@@ -223,7 +223,7 @@ fn clear(container: &impl IsA<gtk::Widget>) {
 }
 
 fn named(widget: &impl IsA<gtk::Accessible>, name: &str) {
-    widget.update_property(&[gtk::accessible::Property::Label(name)]);
+    widget.accessible_name(name);
 }
 
 fn icon_button(icon: &str, name: &str) -> gtk::Button {

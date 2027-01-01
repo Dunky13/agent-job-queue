@@ -9,6 +9,7 @@
 use crate::model::Tone;
 use crate::pages::Page;
 use crate::style;
+use crate::system::AccessibleName;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::RefCell;
@@ -372,9 +373,7 @@ impl Permissions {
             }
             // The row is named by what it is about, and described by its state and its explanation.
             let description = format!("{}. {}", row.word, row.text);
-            widgets
-                .row
-                .update_property(&[gtk::accessible::Property::Label(row.title)]);
+            widgets.row.accessible_name(row.title);
             widgets
                 .row
                 .update_property(&[gtk::accessible::Property::Description(&description)]);

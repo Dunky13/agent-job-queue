@@ -7,6 +7,7 @@ use crate::assist::{self, Backend, Kind, Outcome, Phase, Reply, Session, Suggest
 use crate::harness::{self, Stopper};
 use crate::model::Tone;
 use crate::style;
+use crate::system::AccessibleName;
 use crate::system::{Notice, caption, label};
 use adw::prelude::*;
 use gtk::glib;
@@ -70,7 +71,7 @@ fn block(name: &str, height: i32) -> (gtk::Frame, gtk::TextView) {
         .top_margin(8)
         .bottom_margin(8)
         .build();
-    view.update_property(&[gtk::accessible::Property::Label(name)]);
+    view.accessible_name(name);
     let scroll = gtk::ScrolledWindow::builder()
         .child(&view)
         .min_content_height(height)
@@ -131,7 +132,7 @@ impl Assist {
         let command = label(&["caption", "monospace"]);
         command.set_selectable(true);
         command.set_wrap_mode(gtk::pango::WrapMode::Char);
-        command.update_property(&[gtk::accessible::Property::Label(copy::COMMAND)]);
+        command.accessible_name(copy::COMMAND);
         let custom = Notice::new(Tone::Caution, None);
         let names = adw::SwitchRow::builder().title(copy::INCLUDE_NAMES).build();
         names.set_use_markup(false);
@@ -660,10 +661,7 @@ impl Assist {
                     .valign(gtk::Align::Start)
                     .tooltip_text(text)
                     .build();
-                apply.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "Apply suggestion {}: {text}",
-                    index + 1
-                ))]);
+                apply.accessible_name(&format!("Apply suggestion {}: {text}", index + 1));
                 let weak: Weak<Assist> = Rc::downgrade(self);
                 apply.connect_clicked(move |_| {
                     if let Some(assist) = weak.upgrade() {
@@ -708,7 +706,7 @@ impl Assist {
             .activatable(false)
             .selectable(false)
             .build();
-        row.update_property(&[gtk::accessible::Property::Label(&spoken.join(", "))]);
+        row.accessible_name(&spoken.join(", "));
         (row, Row { apply, outcome })
     }
 }

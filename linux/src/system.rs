@@ -175,6 +175,19 @@ pub fn announce_is_skipped(on: &impl IsA<gtk::Widget>) -> bool {
     context.is_none_or(|context| context.type_().name() == "GtkTestATContext")
 }
 
+/// Names a widget for a screen reader. `GtkButton`, `GtkToggleButton`, `GtkLinkButton`, `GtkDropDown` and the Adwaita rows are
+/// labelled by their own label through a `labelled-by` relation, and that relation outranks the label property in the name a screen
+/// reader gets (seen on GTK 4.14, Ubuntu 24.04): setting only the property left every row's button named "Cancel" where "Cancel
+/// job 7" was meant. So the relation goes first; it is no-op on a widget that has none.
+pub trait AccessibleName: IsA<gtk::Accessible> {
+    fn accessible_name(&self, name: &str) {
+        self.reset_relation(gtk::AccessibleRelation::LabelledBy);
+        self.update_property(&[gtk::accessible::Property::Label(name)]);
+    }
+}
+
+impl<T: IsA<gtk::Accessible>> AccessibleName for T {}
+
 /// The one way this app asks a screen reader to say something. Where GTK has no accessibility backend there is no screen
 /// reader to tell, so the call is left out (see `announce_is_skipped`); the visible text is shown either way.
 pub(crate) fn announce(
@@ -516,7 +529,7 @@ fn hog_row(hog: &Hog) -> (gtk::ListBoxRow, String) {
         .selectable(false)
         .build();
     let spoken = spoken.join(", ");
-    row.update_property(&[gtk::accessible::Property::Label(&spoken)]);
+    row.accessible_name(&spoken);
     (row, spoken)
 }
 
@@ -1280,8 +1293,7 @@ impl HostMeters {
         .filter(|part| !part.is_empty())
         .collect();
         let spoken = spoken.join(". ");
-        self.root
-            .update_property(&[gtk::accessible::Property::Label(&spoken)]);
+        self.root.accessible_name(&spoken);
         *self.spoken.borrow_mut() = spoken;
     }
 

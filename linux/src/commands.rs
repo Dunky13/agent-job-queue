@@ -12,6 +12,7 @@
 
 use crate::instance::{Request, serve};
 use crate::pages::Page;
+use crate::system::AccessibleName;
 use crate::ui::Shell;
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -247,11 +248,7 @@ pub fn shortcuts_window(app: &adw::Application) -> gtk::ShortcutsWindow {
                 .title(command.title)
                 .accelerator(command.accels.join(" "))
                 .build();
-            shortcut.update_property(&[gtk::accessible::Property::Label(&format!(
-                "{}, {}",
-                command.title,
-                spoken(command.accels)
-            ))]);
+            shortcut.accessible_name(&format!("{}, {}", command.title, spoken(command.accels)));
             shown.add_shortcut(&shortcut);
         }
         section.add_group(&shown);

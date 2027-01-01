@@ -15,6 +15,7 @@
 use crate::desktop::Request;
 use crate::setup::{self, Found, Issue, Kind, Outcome, Packager, Reinstall, Report};
 use crate::style;
+use crate::system::AccessibleName;
 use crate::system::announce;
 use adw::prelude::*;
 use gtk::glib;
@@ -585,7 +586,7 @@ impl SetupWindow {
             .subtitle_selectable(true)
             .build();
         // The row is named by the requirement and described by its reason, as the Permissions rows are.
-        reason.update_property(&[gtk::accessible::Property::Label(&issue.title)]);
+        reason.accessible_name(&issue.title);
         reason.update_property(&[gtk::accessible::Property::Description(&issue.detail)]);
         self.reasons.borrow_mut().push(reason.clone());
         group.add(&reason);

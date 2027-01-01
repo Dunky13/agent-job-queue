@@ -54,6 +54,31 @@ fn texts(widget: &impl IsA<gtk::Widget>) -> Vec<String> {
     out
 }
 
+/// A flow box wraps its children at the width it is given, so its height is the height that width asks for. One that measured a
+/// single line at the width of the page and was then given only its natural width, which is its widest child's (`halign` start),
+/// wrapped every chip onto its own line over what follows: seen on GNOME 46 and libadwaita 1.5.
+fn assert_flow_boxes_fit(widget: &gtk::Widget, what: &str) {
+    if !widget.is_visible() {
+        return;
+    }
+    if let Some(flow) = widget.downcast_ref::<gtk::FlowBox>()
+        && flow.width() > 0
+    {
+        let (needs, ..) = flow.measure(gtk::Orientation::Vertical, flow.width());
+        assert!(
+            flow.height() >= needs,
+            "{what}: a flow box is {}x{} and needs {needs} high at that width",
+            flow.width(),
+            flow.height()
+        );
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        assert_flow_boxes_fit(&c, what);
+        child = c.next_sibling();
+    }
+}
+
 fn has(texts: &[String], want: &str) -> bool {
     texts.iter().any(|t| t == want)
 }
@@ -327,6 +352,10 @@ fn recorded(app: &adw::Application) {
         has(first, "big") && has(first, "Go") && has(first, "tests"),
         "{first:?}"
     );
+    // The chips of each group lie on the lines their width gives them, and the row is as high as they are.
+    for (_, row) in &rows {
+        assert_flow_boxes_fit(row.upcast_ref(), "a group row, wide");
+    }
     assert_eq!(controls.page_label.text(), "1–7 of 7");
     assert!(!controls.previous.is_sensitive() && !controls.next.is_sensitive());
 

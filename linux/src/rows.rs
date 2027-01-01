@@ -4,6 +4,7 @@
 
 use crate::model::{Icon, Job, List, Tone};
 use crate::style;
+use crate::system::AccessibleName;
 use crate::words::{self, Clock, Segment};
 use adw::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -150,9 +151,7 @@ impl JobRow {
                 .label(label)
                 .css_classes(["flat"])
                 .build();
-            button.update_property(&[gtk::accessible::Property::Label(
-                &spoken.replace("{}", &job.id.to_string()),
-            )]);
+            button.accessible_name(&spoken.replace("{}", &job.id.to_string()));
             // Cancel is the destructive action: its text takes the critical tone, as the Mac's role does.
             if command == "cancel" {
                 button.add_css_class(&style::tone_class(Tone::Critical));
@@ -169,10 +168,7 @@ impl JobRow {
             .css_classes(["flat"])
             .visible(false)
             .build();
-        open_log.update_property(&[gtk::accessible::Property::Label(&format!(
-            "Open the log of job {}",
-            job.id
-        ))]);
+        open_log.accessible_name(&format!("Open the log of job {}", job.id));
         buttons.append(&open_log);
         // The chevron says the row opens something. It is decoration: no focus, and a screen reader skips it.
         let chevron = gtk::Image::builder()
@@ -248,9 +244,7 @@ impl JobRow {
                 self.position.set_visible(true);
                 self.glyph.set_visible(false);
                 self.position
-                    .update_property(&[gtk::accessible::Property::Label(&format!(
-                        "Position {position}"
-                    ))]);
+                    .accessible_name(&format!("Position {position}"));
             }
             None => {
                 self.position.set_visible(false);
@@ -405,8 +399,7 @@ impl JobRow {
         parts.retain(|part| !part.is_empty());
         let name = parts.join(", ");
         if *self.shown_name.borrow() != name {
-            self.row
-                .update_property(&[gtk::accessible::Property::Label(&name)]);
+            self.row.accessible_name(&name);
             *self.shown_name.borrow_mut() = name;
         }
     }

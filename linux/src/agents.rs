@@ -9,6 +9,7 @@ use crate::client::ClientError;
 use crate::model::Tone;
 use crate::pages::Page;
 use crate::style;
+use crate::system::AccessibleName;
 use crate::system::{Notice, announce, caption};
 use adw::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -251,7 +252,7 @@ impl Agents {
             .valign(gtk::Align::Center)
             .tooltip_text(copy::COPY)
             .build();
-        copy_button.update_property(&[gtk::accessible::Property::Label(copy::COPY)]);
+        copy_button.accessible_name(copy::COPY);
         let weak_instruction = instruction.clone();
         copy_button.connect_clicked(move |_| copy_instructions(weak_instruction.label().into()));
         expander.add_suffix(&copy_button);
@@ -382,8 +383,7 @@ impl Agents {
                 }
                 // The row (role switch) is named by the agent alone, and described by its state, file and reason.
                 let description = describe(runner);
-                row.row
-                    .update_property(&[gtk::accessible::Property::Label(&runner.name)]);
+                row.row.accessible_name(&runner.name);
                 row.row
                     .update_property(&[gtk::accessible::Property::Description(&description)]);
                 *row.spoken.borrow_mut() = (runner.name.clone(), description);

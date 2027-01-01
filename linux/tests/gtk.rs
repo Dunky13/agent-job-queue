@@ -221,9 +221,13 @@ fn main() {
         "row buttons follow Go's visible actions in order"
     );
 
-    // 3. Every page opens and its title follows.
+    // 3. Every page opens and its title follows. A name a screen reader is meant to get is the only one it can get: a widget that
+    // sets the label property and is also labelled by its own label (a button's, a drop-down's, a row's title) is named by the
+    // label, not by the property, so none may have both (`AccessibleName`; seen on GTK 4.14).
+    assert_no_competing_names(shell.window.upcast_ref(), "the Queue page");
     for page in Page::all() {
         shell.show(page);
+        assert_no_competing_names(shell.window.upcast_ref(), page.title());
     }
 
     // 4. Tone colors come from the tokens, light and dark.
@@ -823,6 +827,31 @@ fn lookup(widget: &gtk::Label, name: &str) -> gtk::gdk::RGBA {
         .style_context()
         .lookup_color(name)
         .unwrap_or_else(|| panic!("{name} is not defined"))
+}
+
+/// Fails for a button with its own label, a drop-down, a link button or a toggle that has both a label property and a labelled-by
+/// relation: a screen reader takes the relation, so the name the app set never reaches it. (A button with another widget as its
+/// child is named by the property, and GTK puts the relation back on it when it is shown; that one is not the case.)
+fn assert_no_competing_names(widget: &gtk::Widget, on: &str) {
+    let accessible = widget.upcast_ref::<gtk::Accessible>();
+    let labelled_by_itself = widget.is::<gtk::DropDown>()
+        || widget
+            .downcast_ref::<gtk::Button>()
+            .is_some_and(|b| b.label().is_some());
+    assert!(
+        !(labelled_by_itself
+            && gtk::test_accessible_has_property(accessible, gtk::AccessibleProperty::Label)
+            && gtk::test_accessible_has_relation(accessible, gtk::AccessibleRelation::LabelledBy)),
+        "{on}: a {} ({:?}, {:?}) has a label property and a labelled-by relation, so a screen reader does not get the property",
+        widget.type_().name(),
+        widget.downcast_ref::<gtk::Button>().and_then(|b| b.label()),
+        widget.tooltip_text()
+    );
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        assert_no_competing_names(&c, on);
+        child = c.next_sibling();
+    }
 }
 
 /// The visible row action buttons, in widget order.
