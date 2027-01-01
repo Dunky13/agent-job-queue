@@ -79,6 +79,7 @@ public sealed partial class MainWindow : Window
         Commands.Bind(Root, AppCommands.Settings, () => { ShowSettings(); return true; });
         Commands.Bind(Root, AppCommands.Close, () => { HideToTray(); return true; });
         // Closing the window (Ctrl+W, Alt+F4, the caption's X) never stops the queue or the app; Quit in the notification-area menu does.
+        AppWindow.Changed += (_, _) => TrackPlacement();
         AppWindow.Closing += (_, closing) =>
         {
             if (quitting) return; // the app's own Quit closes it for good: a window that refuses would keep the process alive
@@ -294,6 +295,7 @@ public sealed partial class MainWindow : Window
         monitor.WindowVisible = true;
         if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized } minimized) minimized.Restore();
         AppWindow.Show();
+        PlacementShown();
         Activate();
         _ = Tray.NativeMethods.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
         // A sign-in start shows the window later than the page arrived, when its first try at the keyboard had nothing to land on: try again, if it is not on the page already.

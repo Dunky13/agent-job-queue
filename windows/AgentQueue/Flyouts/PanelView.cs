@@ -529,9 +529,10 @@ internal sealed partial class PanelView : UserControl
         {
             var dialog = ConfirmDialog.Create(XamlRoot, confirm, destructive: false, job: null);
             (Confirming, asking) = (true, dialog);
+            var resuming = ReferenceEquals(state, resumeState);
             try
             {
-                if (await DialogGate.ShowAsync(dialog) != ContentDialogResult.Primary) return;
+                if (!await ConfirmDialog.AskAsync(dialog, monitor, latest => OpenQuestion.About(latest, a => resuming ? a.Resume : a.Undrain))) return;
             }
             finally
             {

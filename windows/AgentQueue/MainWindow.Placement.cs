@@ -30,21 +30,45 @@ public sealed partial class MainWindow
             var area = displays[i].WorkArea;
             work.Add(new ScreenRect(area.X, area.Y, area.X + area.Width, area.Y + area.Height));
         }
-        if (WindowPlacement.Restore(saved, work) is not { } frame) return false;
+        if (WindowPlacement.Restore(saved, work) is not { } place) return false;
+        var frame = place.Frame;
+        (normal, maximized, maximizeWhenShown) = (frame, place.Maximized, place.Maximized);
         // Moved first: on a monitor with another scale Windows resizes the window as it arrives there.
         AppWindow.Move(new Windows.Graphics.PointInt32(frame.Left, frame.Top));
         AppWindow.Resize(new Windows.Graphics.SizeInt32(frame.Width, frame.Height));
         return true;
     }
 
-    // Kept when the window closes and when the app quits. A minimized or maximized window keeps the place it had before.
+    // The size and place while neither maximized nor minimized, whether the window was maximized, and whether it has been shown at all: a start that
+    // showed no window has nothing new to keep.
+    private ScreenRect? normal;
+    private bool maximized, maximizeWhenShown, shownOnce;
+
+    // At every move, size and show. A minimized window keeps what it had.
+    private void TrackPlacement()
+    {
+        if (!AppWindow.IsVisible || AppWindow.Presenter is not OverlappedPresenter presenter || presenter.State == OverlappedPresenterState.Minimized) return;
+        maximized = presenter.State == OverlappedPresenterState.Maximized;
+        if (!maximized) normal = new ScreenRect(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Position.X + AppWindow.Size.Width, AppWindow.Position.Y + AppWindow.Size.Height);
+    }
+
+    // Called when the window is shown: one that was maximized is maximized now, not before, which would show it.
+    private void PlacementShown()
+    {
+        shownOnce = true;
+        if (maximizeWhenShown && AppWindow.Presenter is OverlappedPresenter presenter) presenter.Maximize();
+        maximizeWhenShown = false;
+        TrackPlacement();
+    }
+
+    // Kept when the window closes and when the app quits.
     private void SavePlacement()
     {
-        if (PlacementFile is not { } file || !AppWindow.IsVisible || AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Restored }) return;
+        if (PlacementFile is not { } file || !shownOnce || normal is not { } frame) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file))!);
-            File.WriteAllText(file, Frame);
+            File.WriteAllText(file, WindowPlacement.Write(frame, maximized));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -53,4 +77,8 @@ public sealed partial class MainWindow
     }
 
     internal string Frame => WindowPlacement.Write(new ScreenRect(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Position.X + AppWindow.Size.Width, AppWindow.Position.Y + AppWindow.Size.Height));
+
+#if TEST_HOOKS
+    internal bool IsMaximized => AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized };
+#endif
 }

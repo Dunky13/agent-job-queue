@@ -23,7 +23,7 @@ internal sealed class JobRowView : UserControl, IDetailRow
     private readonly Border card;
     private readonly TextBlock position = new(), glyph = new() { FontFamily = Ui.Symbols, VerticalAlignment = VerticalAlignment.Top };
     private readonly TextBlock title = Ui.Text("", "BodyStrongTextBlockStyle");
-    private readonly FontIcon chevron = new() { Glyph = "\uE76C", FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+    private readonly FontIcon chevron = RowCard.Chevron();
     private bool pointerOver;
     private readonly FlowPanel detail = new() { Spacing = Ui.Space(1) };
     private readonly FlowPanel tags = new() { Spacing = Ui.Space(1) };
@@ -93,8 +93,6 @@ internal sealed class JobRowView : UserControl, IDetailRow
         buttons.Children.Add(openLogButton);
         Grid.SetColumn(buttons, 2);
         grid.Children.Add(buttons);
-        // A row opens: the chevron at its end says so (the Mac's), for the eye only.
-        AutomationProperties.SetAccessibilityView(chevron, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         Grid.SetColumn(chevron, 3);
         grid.Children.Add(chevron);
 
@@ -118,11 +116,7 @@ internal sealed class JobRowView : UserControl, IDetailRow
             CornerRadius = Ui.Radius("M"),
             Style = Ui.Style("AqRowCardStyle"),
         };
-        PointerEntered += (_, _) => PointerOver(true);
-        PointerExited += (_, _) => PointerOver(false);
-        PointerCanceled += (_, _) => PointerOver(false);
-        // A row that moves is taken out and put back, and gets no PointerExited on the way.
-        Unloaded += (_, _) => PointerOver(false);
+        RowCard.Watch(this, PointerOver);
         // A click, or Enter or Space on the row itself, shows the job's detail beside the page; the buttons keep their own.
         IsTabStop = true;
         UseSystemFocusVisuals = true;
@@ -403,13 +397,7 @@ internal sealed class JobRowView : UserControl, IDetailRow
     public bool IsSelected { get; private set; }
 
     // The card is a styled border, so a theme or high-contrast change restyles it; selecting swaps the style.
-    private void ApplyBrushes() => card.Style = Ui.Style((IsSelected, pointerOver) switch
-    {
-        (true, true) => "AqRowCardSelectedPointerStyle",
-        (true, false) => "AqRowCardSelectedStyle",
-        (false, true) => "AqRowCardPointerStyle",
-        _ => "AqRowCardStyle",
-    });
+    private void ApplyBrushes() => card.Style = RowCard.Style(IsSelected, pointerOver);
 
     internal void PointerOver(bool over)
     {
@@ -418,7 +406,7 @@ internal sealed class JobRowView : UserControl, IDetailRow
     }
 
 #if TEST_HOOKS
-    internal Style CardStyle => card.Style;
+    internal Border Card => card;
 
     internal bool ShowsChevron => chevron.Visibility == Visibility.Visible && chevron.ActualWidth > 0;
 #endif

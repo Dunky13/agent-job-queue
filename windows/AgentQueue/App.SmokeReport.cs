@@ -123,6 +123,7 @@ public partial class App
                 ["window"] = window.Title,
                 ["queueBadge"] = window.QueueBadgeShown(),
                 ["frame"] = window.Frame,
+                ["maximized"] = window.IsMaximized,
                 ["pages"] = AppDestination.All.Count,
                 ["navigationItems"] = window.NavigationItemCount(),
                 ["page"] = options.Page ?? "queue",

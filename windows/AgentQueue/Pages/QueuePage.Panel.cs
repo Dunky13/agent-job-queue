@@ -38,6 +38,12 @@ internal sealed partial class QueuePage
             Loaded += once;
             return;
         }
+        // The panel's question about what is on screen goes, as the Mac declines it, and so does a detail that stands where the lists are.
+        asking?.Hide();
+        if (InspectorIsAPage) CloseDetails();
+        // The controls may move into or out of the lists as the page comes back: that happens before the distance is measured.
+        UpdateLayout();
+        PlaceHead();
         UpdateLayout();
         var top = finished.Root.TransformToVisual(body).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
         _ = lists.ChangeView(null, top, null, disableAnimation: true);

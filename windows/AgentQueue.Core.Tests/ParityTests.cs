@@ -40,19 +40,29 @@ public class ParityTests
     }
 
     [Fact]
-    public void AnOpenQuestionFollowsItsJob()
+    public void AnOpenQuestionSaysWhatIsTrueOfItsJobNow()
     {
         var queue = Queue();
         var job = queue.Jobs.First(j => j.Actions.Cancel is { Visible: true, Enabled: true });
-        Assert.Null(OpenQuestion.Unavailable(queue, job.Id, a => a.Cancel));
-        Assert.Equal(OpenQuestion.JobLeft, OpenQuestion.Unavailable(queue, 999_999, a => a.Cancel));
-        var refused = Queue(status =>
+        JsonObject Of(JsonObject status) => status["jobs"]!.AsArray().First(j => (int)j!["id"]! == job.Id)!.AsObject();
+        var now = OpenQuestion.About(queue, job, a => a.Cancel);
+        Assert.Null(now.Unavailable);
+        Assert.Equal(job.Actions.Cancel.Confirm!.Body, now.Words!.Body);
+        // The job moved on and Go words the action anew.
+        var reworded = OpenQuestion.About(Queue(status => Of(status)["actions"]!["cancel"]!["confirm"]!["body"] = "Other words."), job, a => a.Cancel);
+        Assert.Equal(("Other words.", null), (reworded.Words!.Body, reworded.Unavailable));
+        var refused = OpenQuestion.About(Queue(status =>
         {
-            var cancel = status["jobs"]!.AsArray().First(j => (int)j!["id"]! == job.Id)!["actions"]!["cancel"]!.AsObject();
-            cancel["enabled"] = false;
-            cancel["reason"] = "Go's reason.";
-        });
-        Assert.Equal("Go's reason.", OpenQuestion.Unavailable(refused, job.Id, a => a.Cancel));
+            var cancel = Of(status)["actions"]!["cancel"]!.AsObject();
+            (cancel["enabled"], cancel["reason"]) = (false, "Go's reason.");
+            cancel.Remove("confirm");
+        }), job, a => a.Cancel);
+        Assert.Equal(((Confirm?)null, "Go's reason."), (refused.Words, refused.Unavailable));
+        // Another job under the same number is not the one asked about.
+        var replaced = OpenQuestion.About(Queue(status => Of(status)["submittedAt"] = "2030-01-01T00:00:00Z"), job, a => a.Cancel);
+        Assert.Equal(((Confirm?)null, OpenQuestion.JobLeft), (replaced.Words, replaced.Unavailable));
+        var gone = OpenQuestion.About(Queue(status => status["jobs"]!.AsArray().Remove(Of(status))), job, a => a.Cancel);
+        Assert.Equal(OpenQuestion.JobLeft, gone.Unavailable);
     }
 
     private static readonly ScreenRect Desktop = new(0, 0, 1920, 1040), Second = new(1920, 0, 3840, 1040);
@@ -60,28 +70,39 @@ public class ParityTests
     [Theory]
     [InlineData("100 80 900 600", 100, 80, 900, 600)]
     [InlineData("2000 10 900 600", 2000, 10, 900, 600)] // the second monitor
-    [InlineData("-7 0 974 1047", -7, 0, 974, 1040)] // snapped: over the edge by the frame, taller than the work area
-    public void AWindowGoesBackWhereAMonitorStillIs(string saved, int left, int top, int width, int height) =>
-        Assert.Equal(new ScreenRect(left, top, left + width, top + height), WindowPlacement.Restore(saved, [Desktop, Second]));
+    [InlineData("-7 0 974 1047", -7, 0, 974, 1040)] // snapped: over the edge by the border, taller than the work area
+    [InlineData("100 -200 900 600", 100, -8, 900, 600)] // the title bar was above the screen
+    [InlineData("1500 900 1000 500", 1912, 548, 1000, 500)] // over the bottom and across both: wholly onto the one it was most on
+    public void AWindowComesBackWithItsCaptionInReach(string saved, int left, int top, int width, int height) =>
+        Assert.Equal((new ScreenRect(left, top, left + width, top + height), false), WindowPlacement.Restore(saved, [Desktop, Second]));
+
+    [Theory]
+    [InlineData("1500 900 1000 500", 928, 548)] // taken off a larger monitor
+    [InlineData("1870 80 900 600", 1028, 80)]
+    public void AWindowMostlyOffTheScreenIsMovedOntoIt(string saved, int left, int top)
+    {
+        var frame = WindowPlacement.Restore(saved, [Desktop])!.Value.Frame;
+        Assert.Equal((left, top), (frame.Left, frame.Top));
+    }
 
     [Theory]
     [InlineData("2000 10 900 600")] // that monitor is gone
     [InlineData("-30000 -30000 900 600")]
     [InlineData("100 2000 900 600")]
-    [InlineData("100 -200 900 600")] // the title bar is above the screen
-    [InlineData("1870 80 900 600")] // too little of it left to drag
     [InlineData("100 80 0 600")]
     [InlineData("2147483647 0 2147483647 600")]
     [InlineData("100 80 900")]
+    [InlineData("100 80 900 600 minimized")]
     [InlineData("left top wide tall")]
     [InlineData("")]
     [InlineData(null)]
-    public void AWindowNobodyCouldReachIsNotPutBack(string? saved) => Assert.Null(WindowPlacement.Restore(saved, [Desktop]));
+    public void WhatIsNoPlaceOnAMonitorIsNotPutBack(string? saved) => Assert.Null(WindowPlacement.Restore(saved, [Desktop]));
 
     [Fact]
     public void APlaceSurvivesBeingWrittenAndReadBack()
     {
         var frame = new ScreenRect(-1200, 40, -100, 700);
-        Assert.Equal(frame, WindowPlacement.Restore(WindowPlacement.Write(frame), [new ScreenRect(-1920, 0, 0, 1040)]));
+        Assert.Equal((frame, false), WindowPlacement.Restore(WindowPlacement.Write(frame), [new ScreenRect(-1920, 0, 0, 1040)]));
+        Assert.Equal((frame, true), WindowPlacement.Restore(WindowPlacement.Write(frame, maximized: true), [new ScreenRect(-1920, 0, 0, 1040)]));
     }
 }

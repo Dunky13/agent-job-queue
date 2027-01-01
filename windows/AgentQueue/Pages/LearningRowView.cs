@@ -23,7 +23,9 @@ internal sealed class LearningRowView : UserControl, IDetailRow
     private readonly Border card;
     private readonly TextBlock title = Ui.Text("", "BodyStrongTextBlockStyle"), confidence = new(), line = Ui.Secondary("");
     private readonly FlowPanel tags = new() { Spacing = Ui.Space(1) };
+    private readonly FontIcon chevron = RowCard.Chevron();
     private string key = "";
+    private bool pointerOver;
 
     public LearningRowView(LearningRowCommands commands)
     {
@@ -54,6 +56,10 @@ internal sealed class LearningRowView : UserControl, IDetailRow
         pick.Click += (_, _) => commands.Toggle(Profile);
         Grid.SetColumn(pick, 1);
         grid.Children.Add(pick);
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(chevron, 2);
+        grid.Children.Add(chevron);
+        RowCard.Watch(this, PointerOver);
         Content = card = new Border { Child = grid, Padding = new Thickness(Ui.Space(3)), CornerRadius = Ui.Radius("M"), Style = Ui.Style("AqRowCardStyle") };
         // The Mac's context menu (a right click, Shift+F10 or the Menu key): show the group, add it to the selection, merge the selection into it.
         var menu = new MenuFlyout();
@@ -127,7 +133,7 @@ internal sealed class LearningRowView : UserControl, IDetailRow
     {
         var changed = IsSelected != selected;
         IsSelected = selected;
-        card.Style = Ui.Style(selected ? "AqRowCardSelectedStyle" : "AqRowCardStyle");
+        card.Style = RowCard.Style(selected, pointerOver);
         AutomationProperties.SetFullDescription(this, selected ? "Showing details" : "");
         if (changed) FrameworkElementAutomationPeer.FromElement(this)?.RaisePropertyChangedEvent(SelectionItemPatternIdentifiers.IsSelectedProperty, !selected, selected);
     }
@@ -136,6 +142,18 @@ internal sealed class LearningRowView : UserControl, IDetailRow
     public void Activate(bool moveFocus = true) => commands.Open(Profile.Id, moveFocus);
 
     public Button PickButton => pick;
+
+    internal void PointerOver(bool over)
+    {
+        pointerOver = over;
+        card.Style = RowCard.Style(IsSelected, over);
+    }
+
+#if TEST_HOOKS
+    internal Border Card => card;
+
+    internal bool ShowsChevron => chevron.Visibility == Visibility.Visible && chevron.ActualWidth > 0;
+#endif
 
     /// <summary>Whether the group is in the merge selection: the button says what it will do, and what it is for.</summary>
     public bool IsPicked { get; private set; }

@@ -184,9 +184,11 @@ internal sealed class LearningDetailView : UserControl
     public IReadOnlyList<string> ParameterNames => parameterRows.Children.OfType<FrameworkElement>().Select(PeerName).ToList();
 
     /// <summary>What UI Automation reads as the name of each workload, which is what a screen reader says (not the property that was set).</summary>
-    internal IReadOnlyList<FrameworkElement> MemberItems => memberRows.Children.OfType<FrameworkElement>().ToList();
-
     public IReadOnlyList<string> MemberNames => memberRows.Children.OfType<FrameworkElement>().Select(PeerName).ToList();
+
+#if TEST_HOOKS
+    internal IReadOnlyList<FrameworkElement> MemberItems => memberRows.Children.OfType<FrameworkElement>().ToList();
+#endif
 
     /// <summary>The name UI Automation gives an element, or "nothing" when it has no peer to give one.</summary>
     internal static string PeerName(UIElement element) => FrameworkElementAutomationPeer.CreatePeerForElement(element)?.GetName() ?? "nothing";
@@ -695,8 +697,8 @@ internal sealed class LearningDetailView : UserControl
     private AccessibleItem MemberRow(LearningDetail detail, LearningMember member, HashSet<string> significant)
     {
         var text = Ui.Column(Ui.Space(1));
+        // Not selectable, as on the Mac: selectable text takes the row's Ctrl+click and right click for itself.
         var name = Ui.Text(member.Label, "BodyTextBlockStyle");
-        name.IsTextSelectionEnabled = true;
         text.Children.Add(name);
         var where = LearningWords.MemberWhere(member);
         if (where.Length > 0) text.Children.Add(Ui.Secondary(where));
@@ -727,8 +729,19 @@ internal sealed class LearningDetailView : UserControl
         // The Mac's context menu on a workload (a right click, Shift+F10 or the Menu key on its buttons), and its Command-click, which is Ctrl+click here.
         var menu = new MenuFlyout();
         var pickItem = new MenuFlyoutItem { Text = picked ? LearningWords.RemoveItem : LearningWords.AddItem };
-        pickItem.Click += (_, _) => session.ToggleWorkload(member.Family);
+        var picks = false;
+        pickItem.Click += (_, _) =>
+        {
+            picks = true;
+            session.ToggleWorkload(member.Family);
+        };
         menu.Items.Add(pickItem);
+        // The pick rebuilds the rows, so the menu has no button to give the keyboard back to: it goes to the new row's.
+        menu.Closed += (_, _) =>
+        {
+            if (picks && actions.TryGetValue($"add:{member.Family}", out var button)) _ = button.Focus(FocusState.Programmatic);
+            picks = false;
+        };
         if (detail.Profile.MemberCount > 1)
         {
             var splitItem = new MenuFlyoutItem { Text = LearningWords.SplitItem };
