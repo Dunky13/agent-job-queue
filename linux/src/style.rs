@@ -29,7 +29,8 @@ const CHROME: &str = "
 .aq-meter progressbar.aq-meter-queue > trough, .aq-meter progressbar.aq-meter-mark > trough { background: none; box-shadow: none; }
 .aq-meter progressbar.aq-meter-queue > trough > progress { background-color: @accent_bg_color; border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .aq-meter progressbar.aq-meter-mark > trough > progress { background-color: transparent; border-radius: 0; border-right: 2px solid @window_fg_color; }
-.aq-bar progressbar > trough > progress { background-color: currentColor; }
+/* Under a tone the fill is that tone's token (below); in high contrast the window drops its light and dark classes, so the fill is the window's foreground. It was currentColor, which on a progress node is the accent's foreground: white on a white track, a Memory bar with nothing in it. */
+.aq-bar progressbar > trough > progress { background-color: @window_fg_color; }
 .aq-bar-accent progressbar > trough > progress { background-color: @accent_bg_color; }
 .aq-dot { min-width: 7px; min-height: 7px; border-radius: 999px; background-color: currentColor; }
 ";
@@ -135,6 +136,21 @@ pub fn tone_class(tone: Tone) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In high contrast the window has neither `aq-light` nor `aq-dark`, so the bars' default fill is all there is, and it must be
+    /// a color the window has: `currentColor` on a progress node is the accent's foreground (white), which left the Queue page's
+    /// Memory bar empty on libadwaita 1.5 and 1.10 (seen in a real GNOME session with the contrast setting on).
+    #[test]
+    fn a_tone_bar_has_a_visible_fill_when_the_tones_are_off() {
+        let default_fill = CHROME
+            .lines()
+            .find(|line| line.starts_with(".aq-bar progressbar > trough > progress {"))
+            .expect("the bars' default rule");
+        assert!(
+            default_fill.contains("@window_fg_color") && !default_fill.contains("currentColor"),
+            "{default_fill}"
+        );
+    }
 
     #[test]
     fn tokens_define_no_accent_and_no_hex_in_rules() {

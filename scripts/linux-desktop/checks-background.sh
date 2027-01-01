@@ -25,8 +25,11 @@ pgrep -f 'agent-queue$' >/dev/null || fail "the app ended with its window"
 pgrep -f 'agent-heavy supervise' >/dev/null || fail "the helpers ended with the window"
 echo "== a job fails with no window: one notification, from Agent Queue, with the job's title and Go's words"
 $session as bash -c 'agent-heavy run --label "nightly build" -- sh -c "exit 7"' >/dev/null 2>&1 || true
-until_true "the notification" 60 bash -c "$session as gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.gnome.Shell.Eval \"Main.messageTray.getSources().map(s=>s.title+': '+s.notifications.map(n=>n.title+' | '+n.body))\" | grep -q 'nightly build | Failed (exit 7)'"
-shell "Main.messageTray.getSources().map(s=>s.title+': '+s.notifications.map(n=>n.title+' | '+n.body))"
+notices() { shell "Main.messageTray.getSources().map(s=>s.title+': '+s.notifications.map(n=>n.title+' | '+n.body))"; }
+# The output is read into a string first: a grep that stops at its first match makes the writer's exit status a race under pipefail.
+notified() { [[ $(notices) == *'nightly build | Failed (exit 7)'* ]]; }
+until_true "the notification" 60 notified
+notices
 $session shot /shots/background-notification.png
 echo "== clicking it opens the app on that job, and the window has focus"
 # The banner is at the top, in the middle; a click needs a nudge first (mutter-input.py).

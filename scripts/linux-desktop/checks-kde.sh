@@ -8,7 +8,10 @@ session=/opt/aq/session.sh
 fixtures=${FIXTURES:-/code/native/tests/fixtures}
 fail() { echo "FAILED: $*" >&2; exit 1; }
 until_true() { local what=$1 end=$((SECONDS + $2)); shift 2; until "$@" >/dev/null 2>&1; do ((SECONDS < end)) || fail "gave up after $2 s waiting for $what"; sleep 0.5; done; }
-shown() { $session as python3 -W ignore /opt/aq/atspi.py tree 2>/dev/null | grep -q "frame name='Agent Queue'"; }
+# The tree lists showing nodes only, and it is read into a string before it is matched (a grep that stops early races its writer).
+tree() { $session as python3 -W ignore /opt/aq/atspi.py tree 2>/dev/null; }
+shown() { [[ $(tree) == *"frame name='Agent Queue'"* ]]; }
+gone() { [[ $(tree) != *"frame name='Agent Queue'"* ]]; }
 
 echo "== the host: plasmashell registered as the StatusNotifierHost"
 $session as gdbus call --session --dest org.kde.StatusNotifierWatcher --object-path /StatusNotifierWatcher \
@@ -22,7 +25,7 @@ $session as python3 /opt/aq/tray_check.py
 $session shot /shots/kde-01-session.png
 echo "== closing the window leaves the app running (a tray host is there)"
 $session as python3 -W ignore /opt/aq/atspi.py "do" Close >/dev/null
-until_true "the window to go" 20 bash -c "! $session as python3 -W ignore /opt/aq/atspi.py tree 2>/dev/null | grep -q \"frame name='Agent Queue'.*showing\" || true"
+until_true "the window to go" 20 gone
 pgrep -f 'agent-queue --fixture' >/dev/null || fail "the app ended with its window"
 echo "== a primary click on the icon (Activate, as Plasma sends it) opens the window"
 item=$($session as python3 - <<'PY'
