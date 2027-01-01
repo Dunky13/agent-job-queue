@@ -62,7 +62,7 @@ None of this was done here, and none of it is done by the code.
 
 ## Landing order
 
-#272 merges cleanly with this branch (the payload's `THIRD-PARTY-NOTICES.md` is listed by its file list). #275 draws the tray menu from one list in Core: `feat/windows-updates-on-275` is this branch with #275 merged and `TrayMenuItems.For(startupLine, canRetry, updates)` taking the update lines (two new kinds, `InstallUpdate` and `UpdateWaiting`, and a Core test); when #275 is on main, merge main into this branch and take that resolution.
+#272 and #275 are on main and merged into this branch. The tray's update lines went into #275's one list: `TrayMenuItems.For(startupLine, canRetry, updates)` takes the `TrayUpdateLines` (two new kinds, `InstallUpdate` and `UpdateWaiting`), the themed menu and the native one both draw them, and `TrayMenuUpdateTests` pins their place above the startup line.
 
 ## Found by the first Windows run
 
@@ -74,4 +74,4 @@ A cancelled download deleted its temporary file while the download still held it
 - Authenticode against a real signed installer (the check is run on a signed and an unsigned program only).
 - An update on Windows 10 or on a machine with a real notification setting; a real toast (the notification code compiles and a recorded run proves when it is sent, not Windows showing it).
 - "Stop waiting" of the supervisor's startup states.
-- The panel's menu: the tray lines are data (`TrayUpdateLines`) for it to take over.
+- The themed menu with update lines in a real Windows session (the lines are in the list both menus draw; the launch check's menu captures do not show one).
