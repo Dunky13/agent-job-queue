@@ -349,9 +349,9 @@ fn recorded(app: &adw::Application) {
     // Once answers show, Return must not ask again.
     assert!(!assist.send.has_css_class("suggested-action"));
 
-    // In a narrow window (400 px, the least the window allows less the X11 shadow's 10 px) the dialog's words wrap inside it: seen on GNOME 46 at 500 px, where "Nothing changes until you apply a
+    // In a narrow window (440 px: libadwaita 1.7 wants 391 px of content and X11 takes 10 px for a shadow) the dialog's words wrap inside it: seen on GNOME 46 at 500 px, where "Nothing changes until you apply a
     // suggestion." and the first suggestion ran past the right edge.
-    shell.window.set_default_size(400, 700);
+    shell.window.set_default_size(440, 700);
     super::frames(&shell.window, 40);
     let mut cut = Vec::new();
     let content = assist.dialog.child().expect("the dialog's content");
