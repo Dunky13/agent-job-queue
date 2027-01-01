@@ -13,8 +13,9 @@ The Mac's change is [queue-bulk-move.md](queue-bulk-move.md). Go decides what ma
 ## Stop waiting
 
 - Go accepts `stop-waiting` only while `supervise` shuts down, which on Windows is the app's Quit. So it shows only while the app quits and a helper reports `stopping`, in the window's startup bar, the quick panel and the icon menu. The line is "Waiting for the helpers to finish…".
-- The icon therefore answers during Quit, for that time only, and nothing else acts: the panel's links, Open, Settings, Retry, Resume and a double click do nothing. The window is not brought forward.
-- This builds on the quit path of #280.
+- The icon therefore answers during Quit, for that time only, and nothing else acts: the panel's Open and gear are disabled, and its links, Retry, Resume and a double click do nothing. The window is not brought forward.
+- This builds on the quit path of #280. A panel opened during the wait is closed for good like any other; Alt+F4 on it still only hides it.
+- Quit cases `menu-quit-stopwait` and `menu-quit-waited`: a slow `supervise` (`--slow-helpers`, test builds only), the panel opened from the icon during the wait, Stop waiting pressed or not.
 - While only the phone service stops (phone access turned off), it is not offered: Go would refuse it. The Linux app does offer it then.
 - Captures: `startup-stopping-*`, `panel-stopping-*`, `tray-menu-stopping-*`.
 

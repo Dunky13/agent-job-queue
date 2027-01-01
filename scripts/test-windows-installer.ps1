@@ -86,8 +86,8 @@ function Wait-UninstallDone([string]$Directory) {
 }
 
 # Inno Setup leaves the temporary folder of a finished uninstall (%TEMP%\is-*-uninstall.tmp, with the copy of the uninstaller `_unins.tmp` that could not delete itself and the signal
-# `_unins-done.tmp`) by design: Setup.MainFunc.pas' DeleteResidualTempUninstallDirs removes those older than five minutes at the start of the next Setup or Uninstall run. What
-# this product must not do is add to them (a handle held by the quit command's child or by RemoveOurs would), so what a run leaves is compared with Inno's own two files.
+# `_unins-done.tmp`) by design: in the current Inno Setup source it is the next uninstall of any program made with it (DeleteResidualTempUninstallDirs, Setup.Uninstall.pas) that removes
+# such folders older than five minutes; Setup's own start does not. What this checks is only that a run leaves nothing in that folder besides Inno's two files.
 function Get-UninstallTemp { @(Get-ChildItem ([System.IO.Path]::GetTempPath()) -Directory -Filter 'is-*-uninstall.tmp' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }
 
 # -FolderStays: the folder holds files that are not the product's and is kept, the rest is gone.

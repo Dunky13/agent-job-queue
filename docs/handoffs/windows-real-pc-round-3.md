@@ -4,27 +4,33 @@ Windows 11, 150% scale, dark theme, Dutch region. Spec: [cross-platform-desktop.
 
 ## 1. A half quit: the process outlived its lock
 
-**Seen once, not reproduced in four tries.** Quit from the icon's menu by keyboard (Win+B, menu key, Down, Down, Enter), shortly after a `--setup` launch: the helpers stopped and the icon went, but `AgentQueue.exe` stayed alive with its window, and a later launch ran a second `AgentQueue.exe` beside it.
+**Seen once on the PC.** Quit from the icon's menu by keyboard (Win+B, menu key, Down, Down, Enter): the helpers stopped and the icon went, but `AgentQueue.exe` stayed alive with its window, closing the window did nothing, and a later launch became a full second app.
 
-**Cause: not established.** The evidence fixes where it happened, not why. `QuitAsync` reached `Dispose()` (the icon went, so did the lock: `SingleInstance.Release()` was inside it) and then `Exit()`, and the process did not end. What the code allowed, each a way to end half way:
+**What the PC showed.** There was no `crash.log` (its folder was writable, and `Fault.Report` appends the log before it does anything else), so that run did not go through `Fault.Report`. The process answered (`Responding`), used no CPU, had no helpers and no icon. Before the quit: a `--setup` launch and its page, much use of Learning, then Win+B, Enter (which opens the quick panel), the menu key, Down, Down, Enter.
 
-- `Exit()` was the only thing that ended the process. The main window's `AppWindow.Closing` handler vetoes every close (Close hides to the tray), and nothing closed the hidden panel and menu host windows. A veto of a close that `Application.Exit` relies on is the strongest candidate, and a race with the menu's own window closing would explain why it is rare. This is a hypothesis: no Windows machine was available to reproduce it.
-- The lock was given up before the process ended (`Dispose` released it), so anything that kept the process alive after it also allowed a second app.
-- With no helper session (a `--setup` launch asked first), `StopAsync` finishes synchronously, so `Dispose` and `Exit()` ran inside the menu's own `Closed` event, while the host window and the popup were closing.
-- Every step could throw or wait for ever: `QuitAssistAsync`, `StopAsync` (`SendAsync`, and `await finished` have no bound), the flyouts.
+**Cause: reproduced on main's code in CI, and the mechanism narrowed down, not observed.** A scratch run of the new launch check against main's quit path (a branch of main with only the check and the hook that opens the panel and then the menu; not merged) gave:
 
-**What changed (the end is certain whatever the cause was):**
+| Variant | Main's quit |
+|---|---|
+| menu only (window behind, setup page up, Ask agent dialog open) | process ends |
+| the quick panel opened, then the menu (the PC's order), Quit by keyboard | **still running 90 seconds after Quit, its window answering** |
 
-- `QuitSteps` (Core): each step is bounded, its failure or timeout is written to `crash.log` as `(handled) Quit: ...`, and the next step runs. Steps: the flyouts, Ask agent (20 s), the helpers (their own grace plus 10 s), the icon, the flyout windows, the main window.
-- The quit leaves the handler that asked (`await Task.Yield()`) before it closes anything, so a menu command no longer runs inside its host window's close.
-- Every window the app owns is closed for good (the main window's veto stands aside once the app is quitting), then `Exit()`.
-- **The lock is given up last**: `Dispose` only removes the icon. `Program.Main` releases the lock after `Application.Start` returns and then calls `Environment.Exit(0)`.
-- Two last-resort watchdogs on a background thread (`QuitSteps.EndsProcess`): two minutes from the start of the quit (above every bound together, so the helpers were stopped, or their Job Object closes with the process) and ten seconds after `Exit()`. Either releases the lock and calls `Environment.Exit(0)`.
-- A second Quit during the first is still one quit (`quitting` flag); the installer's `--quit` is answered as before.
+The only window that differs between the two is the quick panel's. It is created when the panel first opens, stays hidden for good, and vetoes every close (`AppWindow.Closing`, `closing.Cancel = true`); main's `QuitAsync` never closed it and relied on `Exit()`. The main window has the same veto and the menu-only runs end, so the panel's hidden window is what keeps the app alive; that its veto is the mechanism (and not, say, that a live hidden window with a view does) is not shown by this run, and neither is what `Exit()` does with a window that refuses. Because `Dispose()` (the icon, and on main the lock) ran before `Exit()`, the PC's picture follows: icon and lock gone, process alive, a second launch becomes a second app.
 
-**Test:** `QuitStepsTests` (a step that throws, that fails later and that never returns does not stop the steps after it; the last resort runs). The launch check has `menu-quit-plain|setup|dialog|twice` (`scripts/test-windows-app.ps1`): the hosted menu opened, Down until Quit holds the keyboard, Enter; the process must end with exit code 0, no `AgentQueue.exe` of that folder may remain, and the next launch must be the only one. `setup` has the setup page up, `dialog` the Ask agent dialog open, `twice` runs the installer's `--quit` while the first quit is under way.
+**A possible cause that this run excludes, not in general:** `Fault.Report` on main also called `Dispose()` (lock released) before its message box. A launch during that box became a second app. That is the same picture, and is fixed below, but the PC has no `crash.log`, so it was not what happened there.
 
-**How sure:** the end is certain by construction (the watchdog does not depend on the UI thread or on a window). That the cause is removed is not known: not reproduced here, and the new checks have only been compiled on a Mac, not run.
+**What changed:**
+
+- **The panel's window is closed for good on quit** (`QuickPanel.CloseWindow`, and its close veto stands aside once the app is quitting), as is the menu's host window and the main window (`CloseForQuit`).
+- **The lock goes with the process**: nothing releases it early, and `Fault.Report` now tells later launches the app is quitting (they say so, or start properly once the process has ended) and shows its box; if a quit is already under way it only logs, so no box holds the quit.
+- **The helpers are asked to stop first**, off the UI thread, at the start of the quit; the watchdog waits for their own grace before it ends anything, so by force only after that.
+- **`QuitSteps`** (Core): an asynchronous step that fails or does not finish within its bound is noted in `crash.log` (`Quit: ...`) and the quit goes on; a synchronous step (closing a window) is noted if it fails. Nothing bounds a synchronous step that blocks: the watchdog does.
+- **Two watchdogs** on a background thread, armed when the quit starts (two minutes, after the helpers' grace) and again after the steps (ten seconds after `Exit()`): they end the process with `TerminateProcess` (`Environment.Exit` can wait for a stuck thread) and write `Quit: ...` to `crash.log`. `Program.Main` ends with `Environment.Exit(0)` as before; if that hangs, the watchdog ends it.
+- The quit leaves the handler that asked (`await Task.Yield()`) before it closes anything; a second Quit during the first is still one quit.
+
+**Tests.** `QuitStepsTests` (Core). The launch check (`menu-quit-plain|setup|dialog|panelmenu|panel`): Quit by keyboard from the hosted menu with nothing else open, the setup page up, the Ask agent dialog open, and after the quick panel (the PC's order); and the installer's `--quit` with the panel open. Each needs the process to end by itself with exit code 0, no `Quit:` line in `crash.log` (a run that only the watchdog ended fails), no `AgentQueue.exe` of that folder left, and the next launch to be the only one. The supervisor acceptance has `menu-quit` over the real helpers: `--setup`, the panel, the menu, Quit by keyboard with supervise suspended (the stop lasts its whole grace) while the installer's `--quit` arrives as a second quit; the helpers must be gone and the next launch the only app.
+
+**How sure.** The reproduction is of the launch check's panel-then-menu order on main's code (it fails there) and the check passes with this change (see the PR's checks). That the PC's run had the same cause follows from the order it was made in, and was not observed.
 
 ## 2. The setup page for a missing program
 
@@ -34,7 +40,7 @@ Windows 11, 150% scale, dark theme, Dutch region. Spec: [cross-platform-desktop.
 
 ## 3. `%TEMP%\is-*-uninstall.tmp` after an uninstall
 
-**By design, and not ours.** Inno Setup's uninstaller copies itself to `%TEMP%\is-XXXXXXXXXX-uninstall.tmp\_unins.tmp` and runs that copy (the second phase), which cannot delete itself. It creates `_unins-done.tmp` (held open until the process ends) to tell `DeleteResidualTempUninstallDirs` that the folder may go. That procedure (Setup.MainFunc.pas in jrsoftware/issrc) runs at the start of the **next Setup or Uninstall** run of any Inno program and removes such folders older than five minutes. So the folder stays until then, and nothing in our `[Code]` holds it: `RunQuitRequest` closes its child's handles and the child has ended; `RemoveOurs` works inside `{app}`. Nothing to fix. `Uninstall` in `scripts/test-windows-installer.ps1` now fails if an uninstall leaves anything in such a folder besides Inno's two files, so a leak of ours would show.
+**By design, and not ours.** Inno Setup's uninstaller copies itself to `%TEMP%\is-XXXXXXXXXX-uninstall.tmp\_unins.tmp` and runs that copy (the second phase), which cannot delete itself. It creates `_unins-done.tmp` (held open until the process ends) to tell `DeleteResidualTempUninstallDirs` that the folder may go. In the current Inno Setup source (jrsoftware/issrc, `Setup.Uninstall.pas` and `Setup.MainFunc.pas`) only the **uninstaller** calls that procedure, at its start: the next uninstall of any program made with a recent Inno Setup removes such folders older than five minutes. Setup's own start does not (the call there is commented out, "not really necessary"). The version on the CI runner was not checked. Nothing in our `[Code]` adds to the folder: `RunQuitRequest` closes its child's handles and the child has ended, and `RemoveOurs` works inside `{app}`. Nothing to fix. `Uninstall` in `scripts/test-windows-installer.ps1` fails if an uninstall leaves anything in such a folder besides Inno's two files; it cannot see a handle held open.
 
 ## 4. Learning: "Unknown confidence" after a change
 
@@ -44,7 +50,12 @@ Fix: `learningController` falls back to the machine of the controller's last hea
 
 ## 5. "Resource controller is unavailable; adaptive scheduling runs as fixed"
 
-**Go's shared behaviour; not changed, as asked.** The sentence is `schedulingViewBoot`'s answer when `resource-status.json` is missing, older than ten seconds, or carries another generation or boot. The window in 4 is a true case: after any correction the generation is new until the controller's next pass, so the Learning page's controller line says it (it is the page's `ControllerText`, Go's words) even though `agent-heavy system --json` a moment later says the scheduler is available. The same happens on the Mac and Linux. The sentence is right about the heartbeat and poor about the cause: it could say "waiting for the controller's next pass" for a generation change. That wording is Go's and the owner's to decide.
+**Go's shared behaviour; not changed, and nothing filed, as asked.**
+
+- **Where Go decides it.** `schedulingViewBoot` (`internal/backend/scheduler.go`) answers it, with `host` empty, whenever `resource-status.json` is missing, its heartbeat is older than ten seconds, or its generation or boot differs from the settings'. `learningController` (`internal/backend/learning.go`) puts that reason into `controllerStatus`, `internal/policy` words it as `controllerText`, and every shell shows `controllerText` on the Learning page.
+- **When it is true.** Every correction or merge rotates the scheduling generation (`invalidateLearningAdmissions`), so until the controller's next pass, a few seconds, the heartbeat carries the old generation and the sentence is true. It is poor about the cause: the controller is there and only behind.
+- **Why it stays until Refresh.** No shell re-reads on its own: the Windows page (`LearningSession`) reads at events (open, refresh, after a change), and neither the Mac (`AgentLearning.swift`) nor Linux (`learning_page.rs`) has a timer in its Learning code. The sentence read right after a change therefore stays long after the controller has caught up.
+- **Proposal, for the owner to decide.** In Go: when the heartbeat is fresh in time and boot but has another generation, say "Waiting for the controller's next pass" (keep "unavailable" for a missing or stale heartbeat), and add a boolean to the catalog and detail (for example `controllerPending`) that is true for the wait. In the three apps: while it is true, read the list or the open group again every few seconds (the page's existing refresh, not a new query) until it turns false, and stop when the page is left. The words and the flag are Go's; each app only repeats the read.
 
 ## 6. The menu under the overflow flyout
 
@@ -56,4 +67,4 @@ Search on Enter, "Failed (exit 130)" for a cancelled job, a click on "waiting" o
 
 ## Checked
 
-On a Mac: the Core tests (`AgentQueue.Core.Tests`), the app's C# compiled with the repo's analyzers as errors with and without `TEST_HOOKS` (a throwaway project with stubs for the XAML-generated members), `GOOS=windows go vet ./internal/backend`, the Go learning tests. Not run here: the launch check, the supervise scenarios and the installer test; they run on the Windows jobs of the PR.
+On a Mac: the Core tests (`AgentQueue.Core.Tests`; only the two `PhoneTests` that fail on macOS on main fail), the app's C# compiled with the repo's analyzers as errors with and without `TEST_HOOKS` (a throwaway project with stubs for the XAML-generated members), `GOOS=windows go vet ./internal/backend`, and the new Go learning test (it fails without the fix). The launch check, the supervise scenarios and the installer test run on the Windows jobs of the PR; the launch check's panel-then-menu quit failed on main's code in a scratch run, as described above.

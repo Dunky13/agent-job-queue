@@ -211,7 +211,8 @@ internal sealed partial class LearningPage
         Check("Refresh shows it is working while it reads, and stays on", ring.IsActive && ring.Opacity > 0 && refresh.IsEnabled && refresh.ActualWidth == width);
         slowRead.SetResult();
         await IdleAsync();
-        for (var pass = 0; pass < 50 && ring.IsActive; pass++) await Bounded(NextLayoutAsync(), "the ring to stop");
+        // A still ring changes no layout, so there is no layout event to wait on.
+        for (var pass = 0; pass < 1000 && ring.IsActive; pass++) await Task.Yield();
         Check("and stops when the read has ended, at the width it had", !ring.IsActive && ring.Opacity == 0 && refresh.ActualWidth == width);
         Press(inspector.ReloadButton);
         await IdleAsync();
@@ -267,6 +268,7 @@ internal sealed partial class LearningPage
         List<MenuFlyoutItem> MemberMenu() => MemberItem().ContextFlyout is MenuFlyout flyout ? flyout.Items.OfType<MenuFlyoutItem>().ToList() : [];
         Check("a workload has the context menu with the Mac's items", MemberMenu().Select(i => i.Text).SequenceEqual(((string[])["Add to Merge Selection", "Split into Its Own Group…"]).Take(session.Detail.Profile.MemberCount > 1 ? 2 : 1)));
         new MenuFlyoutItemAutomationPeer(MemberMenu()[0]).Invoke();
+        for (var pass = 0; pass < 1000 && session.Merge.IsEmpty; pass++) await Task.Yield();
         UpdateLayout();
         Check("the menu picks the workload, and then offers to take it out", selectionText.Text == "To merge: 1 workload" && MemberMenu()[0].Text == "Remove from Merge Selection");
         inspector.MemberTapped(member.Family, MemberItem(), MemberItem(), control: true);

@@ -272,14 +272,8 @@ internal sealed partial class TrayFlyouts
             return counted.View!;
         }
         var view = await QuittingPanelAsync();
-        Invoke(view.OpenButton, "Open Agent Queue");
-        await UntilAsync(() => !counted.IsOpen, "the panel to close on Open Agent Queue");
-        view = await QuittingPanelAsync();
-        Invoke(view.SettingsButton, "the gear");
-        await UntilAsync(() => !counted.IsOpen, "the panel to close on the gear");
         _ = counted.OnGesture(TrayGesture.DoubleClick);
-        check("during the quit Open, Settings and a double click do nothing", acted == 0 && !main.IsShown);
-        view = await QuittingPanelAsync();
+        check("during the quit Open and the gear are disabled, and a double click does nothing", !view.OpenButton.IsEnabled && !view.SettingsButton.IsEnabled && acted == 0 && !main.IsShown);
         check("the panel's startup button is Stop waiting", view.StartupAction == PanelStartup.StopWaiting);
         Invoke(view.StartupButton, "Stop waiting");
         await ProofKit.Bounded(pressed.Task, "the panel's Stop waiting");

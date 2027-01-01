@@ -1282,3 +1282,34 @@ func TestWindowsInstallerJobRetainsTheUnsignedRealAppInstaller(t *testing.T) {
 		t.Errorf("windows-installer must stage the real-app installer %s and its SHA-256 after the acceptance step, then upload them in an artifact named unsigned (14 days, error if empty), both unconditional so only success() reaches them", real[0][1])
 	}
 }
+
+// The installer's .sha256 is checked with `shasum -c` and `sha256sum -c` on macOS and Linux, which read a CRLF line as a
+// file name ending in a carriage return. PowerShell's Set-Content and Out-File end a line with CRLF.
+func TestWindowsHashFilesAreWrittenWithLFAndNoByteOrderMark(t *testing.T) {
+	for _, name := range []string{"ci.yml", "distribution.yml"} {
+		var flow struct {
+			Jobs map[string]struct {
+				Steps []struct{ Name, Run string }
+			}
+		}
+		readWorkflow(t, name, &flow)
+		writers := 0
+		for job, j := range flow.Jobs {
+			for _, step := range j.Steps {
+				if !strings.Contains(step.Run, ".sha256") || !strings.Contains(step.Run, "Get-FileHash") {
+					continue
+				}
+				writers++
+				if strings.Contains(step.Run, "Set-Content") || strings.Contains(step.Run, "Out-File") {
+					t.Errorf("%s: %s step %q writes the hash file with a cmdlet that ends the line with CRLF", name, job, step.Name)
+				}
+				if !strings.Contains(step.Run, "WriteAllText(") || !strings.Contains(step.Run, "UTF8Encoding]::new($false)") || !strings.Contains(step.Run, "`n\"") {
+					t.Errorf("%s: %s step %q must write the hash file with [IO.File]::WriteAllText, a line ended by `n and a UTF8Encoding without a byte-order mark", name, job, step.Name)
+				}
+			}
+		}
+		if writers == 0 {
+			t.Errorf("%s no longer has a step that writes a .sha256 file; update this test", name)
+		}
+	}
+}

@@ -36,7 +36,10 @@ public interface ISuperviseLauncher
 
 public enum Startup { NotStarted, Starting, Ready, Failed }
 
-/// <summary>How a stop ended: with nothing to stop, after <c>supervise</c> finished its helpers, or by force at the grace.</summary>
+/// <summary>
+/// How a stop ended: with nothing running when it began (<see cref="NotRunning"/>, which is also what a stop says when it ended a process that was still being started,
+/// or gave up waiting for a start that did not return), after <c>supervise</c> finished its helpers, or by force at the grace.
+/// </summary>
 public enum StopOutcome { NotRunning, Graceful, Forced }
 
 /// <summary>A helper as <c>supervise</c> last reported it: its phase, its pid while running, and why when it failed.</summary>
@@ -105,6 +108,8 @@ public sealed class HelperSupervisor : IAsyncDisposable
     private DateTimeOffset? lastStart;
     private bool wanted, stopping, attempting;
     private Task<StopOutcome>? stop;
+    // Completes when the attempt that is starting supervise has put the process in `session` or ended it; null when none is starting.
+    private Task? launching;
 
     public HelperSupervisor(string installDirectory, int ownBuild, ISuperviseLauncher launcher, IProcessRunner runner,
         Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, TimeSpan? exitDrain = null,
@@ -204,6 +209,7 @@ public sealed class HelperSupervisor : IAsyncDisposable
     {
         CancellationTokenSource? cancel = null;
         var running = false;
+        TaskCompletionSource? launched = null; // completed by the last finally, when this attempt is no longer `attempting`
         lock (gate)
         {
             if (!wanted || stopping) return;
@@ -306,29 +312,52 @@ public sealed class HelperSupervisor : IAsyncDisposable
                     holding = true;
                     break;
             }
+            // The process is started outside the supervisor's lock, which the window's thread takes for the properties, Retry and Quit: a slow start (a scanner holding the
+            // image) must not freeze the window. Never two at once: this attempt is still `attempting`, and holds the launch gate, until the process is in `session`.
+            // Nothing is left running after a stop began: a stop that comes while the process starts finds no session, so it waits for `launched`, and this attempt ends the process
+            // it started as it finds the stop.
+            launched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            ISuperviseSession started;
+            var orphan = false;
             try
             {
                 lock (gate)
                 {
                     lastStart = now();
                     if (!wanted || stopping) return;
-                    try
+                    Diagnostic = notRestored ?? ""; // a helper that could not be put back is still said, though supervise runs
+                    launching = launched.Task;
+                }
+                try
+                {
+                    started = launcher.Launch(Executable);
+                }
+                catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+                {
+                    // Launching can fail for lack of the job (a failed AssignProcessToJobObject is fatal here: without it only the
+                    // lifeline would guard supervise) and is tried again at the throttle's pace.
+                    RefuseLaunch(byPerson, error.Message);
+                    return;
+                }
+                lock (gate)
+                {
+                    if (!wanted || stopping)
                     {
-                        Diagnostic = notRestored ?? ""; // a helper that could not be put back is still said, though supervise runs
-                        var started = launcher.Launch(Executable);
+                        orphan = true;
+                    }
+                    else
+                    {
                         session = started;
                         reading = Task.Run(() => ReadAsync(started), CancellationToken.None);
+                        // Started: setup's all-clear is published now, and a request that came in meanwhile is answered with it.
+                        stalled = null;
+                        if (setup is not null) PublishSetup(SetupState.Ready, ConsumePersonAsked() || byPerson);
                     }
-                    catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
-                    {
-                        // Launching can fail for lack of the job (a failed AssignProcessToJobObject is fatal here: without it only the
-                        // lifeline would guard supervise) and is tried again at the throttle's pace.
-                        RefuseLaunch(byPerson, error.Message);
-                        return;
-                    }
-                    // Started: setup's all-clear is published now, and a request that came in meanwhile is answered with it.
-                    stalled = null;
-                    if (setup is not null) PublishSetup(SetupState.Ready, ConsumePersonAsked() || byPerson);
+                }
+                if (orphan)
+                {
+                    started.Kill();
+                    await started.DisposeAsync().ConfigureAwait(false);
                 }
             }
             finally
@@ -352,9 +381,11 @@ public sealed class HelperSupervisor : IAsyncDisposable
             lock (gate)
             {
                 attempting = false;
+                if (launched is not null && ReferenceEquals(launching, launched.Task)) launching = null;
                 if (ReferenceEquals(attemptCancel, cancel)) attemptCancel = null;
                 again = personAsked && wanted && !stopping; // a press that came after this attempt had answered: nobody has read it, so it is asked again
             }
+            launched?.TrySetResult(); // a stop that waited for the start is over only now, so a start that follows it is not dropped as "already attempting"
             cancel.Dispose();
             if (again) _ = Task.Run(() => CheckAgainAsync(), CancellationToken.None);
         }
@@ -625,6 +656,7 @@ public sealed class HelperSupervisor : IAsyncDisposable
     {
         ISuperviseSession? current;
         Task finished;
+        Task? launch;
         lock (gate)
         {
             wanted = false;
@@ -635,8 +667,24 @@ public sealed class HelperSupervisor : IAsyncDisposable
             attemptCancel?.Cancel(); // an attempt that is asking, waiting between questions or waiting for another launch to finish launches nothing
             current = session;
             finished = reading;
+            launch = launching;
         }
-        if (current is null) return StopOutcome.NotRunning;
+        if (current is null)
+        {
+            // A process that is being started as the stop begins is ended by the attempt starting it; the stop is over when that has happened.
+            if (launch is not null)
+            {
+                try
+                {
+                    await launch.WaitAsync(grace ?? GracefulStop).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    // The start does not return; Quit goes on, and the app's kill-on-close job and lifeline end whatever it starts.
+                }
+            }
+            return StopOutcome.NotRunning;
+        }
         var outcome = StopOutcome.Graceful;
         try
         {

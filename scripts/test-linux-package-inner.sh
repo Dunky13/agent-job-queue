@@ -11,6 +11,8 @@ user=tester
 headless=xvfb
 licenses=/usr/share/licenses/agent-queue
 home=/home/$user
+# The longest any one package-manager command may take; the package managers keep their own retries and timeouts.
+pm_limit=600
 step() { printf '\n== %s\n' "$*"; }
 fail() { printf 'FAILED: %s\n' "$*" >&2; diagnostics; exit 1; }
 diagnostics() {
@@ -18,6 +20,8 @@ diagnostics() {
   tail -n 40 /tmp/app.log >&2 2>/dev/null || true
   tail -n 20 /tmp/weston.log >&2 2>/dev/null || true
 }
+# shellcheck source=scripts/package-manager-bound.sh
+source /src/scripts/package-manager-bound.sh
 as_user() { runuser -u "$user" -- env HOME="$home" "$@"; }
 # Polls a condition until the deadline: a slow machine waits longer, a broken one fails with what was seen.
 until_true() {
@@ -33,8 +37,8 @@ step "Runtime packages for ${kind}"
 case $kind in
   deb)
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y -qq --no-install-recommends xvfb xauth dbus procps util-linux ca-certificates >/dev/null ;;
+    pm 'apt-get update' "$pm_limit" apt-get update -qq
+    pm 'installing the runtime packages' "$pm_limit" apt-get install -y -qq --no-install-recommends xvfb xauth dbus procps util-linux ca-certificates ;;
   rpm)
     # EL10 dropped the Xorg server: no Xvfb in BaseOS, AppStream, CRB or EPEL 10. EPEL 10 ships weston, whose
     # headless backend is the virtual display there, with the app on the Wayland backend.
@@ -42,13 +46,13 @@ case $kind in
     . /etc/os-release
     if [[ ${PLATFORM_ID:-} == platform:el10 ]]; then
       headless=weston
-      dnf install -y -q epel-release >/dev/null
-      dnf install -y -q weston dbus-daemon procps-ng util-linux shadow-utils >/dev/null
+      pm 'installing epel-release' "$pm_limit" dnf install -y -q epel-release
+      pm 'installing the runtime packages' "$pm_limit" dnf install -y -q weston dbus-daemon procps-ng util-linux shadow-utils
     else
-      dnf install -y -q xorg-x11-server-Xvfb xauth dbus-daemon procps-ng util-linux shadow-utils >/dev/null
+      pm 'installing the runtime packages' "$pm_limit" dnf install -y -q xorg-x11-server-Xvfb xauth dbus-daemon procps-ng util-linux shadow-utils
     fi ;;
   arch)
-    pacman -Syu --noconfirm --needed base-devel namcap xorg-server-xvfb xorg-xauth dbus procps-ng util-linux shadow >/dev/null ;;
+    pm 'installing the runtime packages' "$pm_limit" pacman -Syu --noconfirm --needed base-devel namcap xorg-server-xvfb xorg-xauth dbus procps-ng util-linux shadow ;;
 esac
 licensefile=$licenses/LICENSE
 [[ $kind != arch ]] || { licenses=/usr/share/licenses/agent-queue-bin; licensefile=$licenses/LICENSE; }
@@ -65,9 +69,9 @@ package() { # install or upgrade to build $1; the next build is in packages-next
   local dir=/dist/packages
   [[ $1 == "$build" ]] || dir=/dist/packages-next
   case $kind in
-    deb) apt-get install -y -qq --no-install-recommends "$(only "$dir"/agent-queue_*.deb)" >/dev/null ;;
-    rpm) dnf install -y -q "$(only "$dir"/agent-queue-*.rpm)" >/dev/null ;;
-    arch) pacman -U --noconfirm "/build/$1/agent-queue-bin-${version}-$1-x86_64.pkg.tar.zst" >/dev/null ;;
+    deb) pm "installing build $1 (deb)" "$pm_limit" apt-get install -y -qq --no-install-recommends "$(only "$dir"/agent-queue_*.deb)" ;;
+    rpm) pm "installing build $1 (rpm)" "$pm_limit" dnf install -y -q "$(only "$dir"/agent-queue-*.rpm)" ;;
+    arch) pm "installing build $1 (pacman)" "$pm_limit" pacman -U --noconfirm "/build/$1/agent-queue-bin-${version}-$1-x86_64.pkg.tar.zst" ;;
   esac
 }
 
@@ -172,9 +176,9 @@ until_true 'the relaunched app and every helper to end' 60 none_left
 
 step 'Remove'
 case $kind in
-  deb) apt-get remove -y -qq agent-queue >/dev/null ;;
-  rpm) dnf remove -y -q agent-queue >/dev/null ;;
-  arch) pacman -R --noconfirm agent-queue-bin >/dev/null ;;
+  deb) pm 'removing the deb' "$pm_limit" apt-get remove -y -qq agent-queue ;;
+  rpm) pm 'removing the rpm' "$pm_limit" dnf remove -y -q agent-queue ;;
+  arch) pm 'removing the package' "$pm_limit" pacman -R --noconfirm agent-queue-bin ;;
 esac
 for file in /usr/bin/agent-queue /usr/bin/agent-heavy /usr/bin/agent-remote \
   /usr/share/applications/io.went.AgentQueue.desktop /usr/share/metainfo/io.went.AgentQueue.metainfo.xml \
