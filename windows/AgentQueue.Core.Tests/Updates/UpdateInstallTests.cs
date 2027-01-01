@@ -170,7 +170,7 @@ public sealed class UpdateInstallTests
     private static void AnAuthenticodeSignatureOnWindows()
     {
         var authenticode = new WindowsAuthenticode();
-        Assert.Equal("Microsoft Corporation", authenticode.Verify(Environment.ProcessPath!));
+        Assert.Contains("CN=Microsoft Corporation", authenticode.Verify(Environment.ProcessPath!), StringComparison.Ordinal);
         var unsigned = Path.Combine(Path.GetTempPath(), "agent-queue-unsigned-" + Guid.NewGuid().ToString("N") + ".exe");
         try
         {

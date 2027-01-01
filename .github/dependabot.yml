@@ -27,3 +27,8 @@ updates:
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
     patterns: ["*"]
     multi-ecosystem-group: dependencies
+  # The Windows app's packages, NetSparkleUpdater (the update engine, ADR 0015) among them; restore runs in locked mode, so a pull request carries the new lock files.
+  - package-ecosystem: nuget
+    directory: /windows
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies

@@ -7,7 +7,7 @@
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
   </PropertyGroup>
   <ItemGroup>
-    <!-- The updater (ADR 0015): NetSparkle's core in strict mode, with our own page. MIT, and its one dependency, Chaos.NaCl, is public domain. -->
+    <!-- The updater (ADR 0015): NetSparkle's core in strict mode, with our own page. MIT, and its one dependency, Chaos.NaCl, is MIT too. -->
     <PackageReference Include="NetSparkleUpdater.SparkleUpdater" />
   </ItemGroup>
   <ItemGroup>

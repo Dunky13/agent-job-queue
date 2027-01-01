@@ -31,6 +31,7 @@ public sealed class UpdateSessionTests
         public int Checks { get; private set; }
         public int Forgotten { get; private set; }
         public Action? DuringCheck { get; set; }
+        public Exception? CheckThrows { get; set; }
 
         public void Forget() => Forgotten++;
 
@@ -39,6 +40,7 @@ public sealed class UpdateSessionTests
             Checks++;
             log.Steps.Add("check");
             DuringCheck?.Invoke();
+            if (CheckThrows is { } throws) throw throws;
             return Task.FromResult(Result);
         }
 
@@ -81,6 +83,8 @@ public sealed class UpdateSessionTests
         public Action? BeforeReady { get; set; }
         public TaskCompletionSource? CancelHeld { get; set; }
         public bool CancelStarted { get; private set; }
+        public bool CancelFails { get; set; }
+        public List<string> Steps => log.Steps;
 
         public async Task<GateResult> RunAsync(string session, Action<UpdateGateLine> onLine, CancellationToken cancellation)
         {
@@ -99,6 +103,7 @@ public sealed class UpdateSessionTests
         {
             CancelStarted = true;
             if (CancelHeld is { } held) await held.Task;
+            if (CancelFails) throw new ClientException("no daemon");
             Cancelled.Add(session);
             log.Steps.Add("gate cancel");
         }
@@ -678,5 +683,67 @@ public sealed class UpdateSessionTests
         Assert.True(install.IsCompleted);
         Assert.Equal((UpdateState.Available, 0, 0), (session.State, rig.Gate.Cancelled.Count, rig.Quits));
         Assert.DoesNotContain("gate", rig.Log.Steps);
+    }
+
+    [Fact]
+    public async Task WhateverStopsTheUpdateLeavesTheUpdaterUsableAndGivesTheGateBack()
+    {
+        foreach (Exception error in new Exception[] { new InvalidOperationException("odd"), new TimeoutException("slow"), new UriFormatException("bad"), new UpdateRefusal("The download was interrupted.") })
+        {
+            var rig = new Rig();
+            rig.Gate.Held = null;
+            rig.Installer.OnStart = () => throw error;
+            var session = rig.Session();
+            await session.CheckAsync(manual: true, CancellationToken.None);
+            await session.InstallAsync();
+            // Never busy afterwards: Failed, with a sentence, Install offered again, and the gate it started given back.
+            Assert.Equal((UpdateState.Failed, true, true, true), (session.State, session.CanInstall, session.CanCheck, session.Failure is { Length: > 0 }));
+            Assert.Equal([rig.Gate.Session!], rig.Gate.Cancelled);
+            Assert.DoesNotContain(error.GetType() == typeof(UpdateRefusal) ? "odd" : error.Message, session.Failure!, StringComparison.Ordinal);
+        }
+        // A download that throws something nobody expected, before the gate, is the same.
+        var plain = new Rig();
+        plain.Source.DownloadFails = new UriFormatException("//");
+        var second = plain.Session();
+        await second.CheckAsync(manual: true, CancellationToken.None);
+        await second.InstallAsync();
+        Assert.Equal((UpdateState.Failed, true), (second.State, second.CanCheck));
+        Assert.Empty(plain.Gate.Cancelled);
+        // And a check that throws is a failed check, not one that stays busy.
+        var broken = new Rig();
+        broken.Source.CheckThrows = new InvalidOperationException("odd");
+        var third = broken.Session();
+        await third.CheckAsync(manual: true, CancellationToken.None);
+        Assert.Equal((UpdateState.Failed, true), (third.State, third.CanCheck));
+    }
+
+    [Fact]
+    public async Task ADrainThatCouldNotBeGivenBackIsSaidAndAnEarlierOneIsLiftedBeforeTheNextInstall()
+    {
+        var rig = new Rig();
+        rig.Installer.StartFails = new UpdateRefusal("The installer could not be opened.");
+        rig.Gate.CancelFails = true;
+        var session = rig.Session();
+        await session.CheckAsync(manual: true, CancellationToken.None);
+        await session.InstallAsync();
+        Assert.EndsWith(UpdateWords.DrainStays, session.Failure, StringComparison.Ordinal);
+        // The next install begins by lifting what the failed cancel left: Go keeps the first session's marker, so a second session could not.
+        rig.Gate.CancelFails = false;
+        rig.Installer.StartFails = null;
+        var before = rig.Gate.Released;
+        await session.InstallAsync();
+        Assert.True(rig.Gate.Released > before);
+        Assert.Equal(1, rig.Quits);
+        // The same sentence after a cancel that could not reach Go, which is otherwise silent.
+        var cancelled = new Rig();
+        cancelled.Gate.Held = new TaskCompletionSource();
+        cancelled.Gate.CancelFails = true;
+        var other = cancelled.Session();
+        await other.CheckAsync(manual: true, CancellationToken.None);
+        var install = other.InstallAsync();
+        await Until(() => other.State == UpdateState.Waiting);
+        other.Cancel();
+        await install;
+        Assert.Equal((UpdateState.Available, UpdateWords.DrainStays), (other.State, other.Failure));
     }
 }

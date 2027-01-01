@@ -3,7 +3,10 @@ package pages
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,7 +47,7 @@ func TestWindowsFeedIsSignedAndVerifiedWithTheAppsKey(t *testing.T) {
 	public, private := windowsTestKeys(t)
 	installer := []byte("installer bytes of build 2")
 	release := windowsTestRelease()
-	delivery := &windowsDelivery{installer: filepath.Join(t.TempDir(), release.Installer), public: public, private: private}
+	delivery := &windowsDelivery{installer: filepath.Join(t.TempDir(), release.Installer), sha256: sumHex(installer), public: public, private: private}
 	if err := os.WriteFile(delivery.installer, installer, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -125,15 +128,14 @@ func TestWindowsDeliveryRefusesAnInstallerThatIsNotTheReleases(t *testing.T) {
 		if err := os.WriteFile(path, []byte("installer"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return &windowsDelivery{installer: path, public: public, private: private}
+		return &windowsDelivery{installer: path, sha256: sumHex([]byte("installer")), public: public, private: private}
 	}
 	always := func(string) int { return 1 }
-	for _, name := range []string{"Agent-Queue-Setup-0.1.0-x64.exe", "Agent-Queue-Setup-0.1.0-x64-unsigned.exe"} {
-		if _, _, _, err := write(name).files(fixtureManifest(2), always); err != nil {
-			t.Errorf("refused %s: %v", name, err)
-		}
+	if _, _, _, err := write("Agent-Queue-Setup-0.1.0-x64.exe").files(fixtureManifest(2), always); err != nil {
+		t.Errorf("refused the release's installer: %v", err)
 	}
-	for _, name := range []string{"Agent-Queue-Setup-0.2.0-x64.exe", "Setup.exe", "Agent-Queue-Setup-0.1.0-x64.exe.exe", "Agent-Queue-Setup-0.1.0-arm64.exe"} {
+	// An installer built without a certificate is named so and is not published to the feed (installerNameFor says where that is decided).
+	for _, name := range []string{"Agent-Queue-Setup-0.1.0-x64-unsigned.exe", "Agent-Queue-Setup-0.2.0-x64.exe", "Setup.exe", "Agent-Queue-Setup-0.1.0-x64.exe.exe", "Agent-Queue-Setup-0.1.0-arm64.exe"} {
 		if _, _, _, err := write(name).files(fixtureManifest(2), always); err == nil {
 			t.Errorf("accepted the name %s", name)
 		}
@@ -166,7 +168,7 @@ func TestTheWindowsKeyComesFromTheEnvironmentAndNothingIsWrittenWithoutIt(t *tes
 	seed := base64.StdEncoding.EncodeToString(private.Seed())
 	load := func(secret, installer string) (*windowsDelivery, error, bool) {
 		unset := false
-		got, err := loadWindowsDelivery(installer, keyFile, func(name string) string {
+		got, err := loadWindowsDelivery(installer, sumHex([]byte("installer")), keyFile, func(name string) string {
 			if name != windowsKeyVariable {
 				t.Fatalf("read the variable %s", name)
 			}
@@ -216,20 +218,20 @@ func windowsFixture(t *testing.T, signed bool) (*fixture, ed25519.PublicKey) {
 	public, private := windowsTestKeys(t)
 	name := "Agent-Queue-Setup-0.1.0-x64.exe"
 	if !signed {
-		name = "Agent-Queue-Setup-0.1.0-x64-unsigned.exe"
+		name = "Agent-Queue-Setup-0.1.0-x64-unsigned.exe" // refused by the feed; the fixture exists to show it
 	}
 	path := filepath.Join(t.TempDir(), name)
 	if err := os.WriteFile(path, []byte("installer of build 2"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	x.d.windows = &windowsDelivery{installer: path, public: public, private: private}
+	x.d.windows = &windowsDelivery{installer: path, sha256: sumHex([]byte("installer of build 2")), public: public, private: private}
 	tag := fixtureManifest(2).Tag
 	x.source[tag]["assets"] = append(x.source[tag]["assets"].([]any), map[string]any{"name": name})
 	return x, public
 }
 
 func TestPrepareAddsTheWindowsFeedOnlyWhenAnInstallerIsGiven(t *testing.T) {
-	for _, signed := range []bool{true, false} {
+	for _, signed := range []bool{true} {
 		x, public := windowsFixture(t, signed)
 		if err := x.prepareLatest(); err != nil {
 			t.Fatal(err)
@@ -257,7 +259,7 @@ func TestPrepareAddsTheWindowsFeedOnlyWhenAnInstallerIsGiven(t *testing.T) {
 			t.Fatalf("%s was written without an installer", name)
 		}
 	}
-	if !strings.Contains(x.output.String(), "Windows feed: not published") {
+	if !strings.Contains(x.output.String(), "Windows feed: not written by this run") {
 		t.Fatal(x.output.String())
 	}
 	// An installer the release does not carry stops the delivery.
@@ -327,4 +329,107 @@ func TestVerifyLiveReadsTheWindowsFeedBackToo(t *testing.T) {
 		t.Error("verified a Windows feed with no key or installer")
 	}
 	x.d.windows = &windowsDelivery{installer: "x", public: public}
+}
+
+func sumHex(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+func TestAnInstallerThatIsNotTheOneTheWindowsJobBuiltIsNeverSigned(t *testing.T) {
+	// A hash that is not the installer's, or none, stops the delivery before anything is signed or written.
+	for name, hash := range map[string]string{"another build's bytes": sumHex([]byte("another installer")), "no hash": "", "a hash in capitals": strings.ToUpper(sumHex([]byte("installer of build 2")))} {
+		x, _ := windowsFixture(t, true)
+		x.d.windows.sha256 = hash
+		if err := x.prepareLatest(); err == nil || !strings.Contains(err.Error(), "windows job") || x.deployed() == "deploy=true" {
+			t.Errorf("signed %s: %v", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(x.outDir, windowsAppcastName)); err == nil {
+			t.Errorf("wrote a Windows feed for %s", name)
+		}
+	}
+	// The same hash is required again for the published asset when the live site is read back.
+	x, _ := windowsFixture(t, true)
+	if err := x.prepareLatest(); err != nil {
+		t.Fatal(err)
+	}
+	site := fixtureSite(t, 2)
+	for _, name := range []string{windowsAppcastName, windowsSignatureName} {
+		body, _ := os.ReadFile(filepath.Join(x.outDir, name))
+		site[name] = body
+	}
+	x.site = site
+	x.d.windows.sha256 = sumHex([]byte("another installer"))
+	if err := x.d.verifyLive(x.outDir, x.artifact(2)); err == nil || !strings.Contains(err.Error(), "windows job") {
+		t.Fatal("read back a feed whose installer is not the job's", err)
+	}
+	// And the tool refuses to start a signing run with no hash at all.
+	if _, err := loadWindowsDelivery("x", "", "y", func(string) string { return "" }, func(string) {}); err == nil {
+		t.Fatal("loaded a delivery without the windows job's hash")
+	}
+}
+
+func TestAMacOnlyRunCarriesTheLiveWindowsFeedAndNeverHoldsTheMacUp(t *testing.T) {
+	x, public := windowsFixture(t, true)
+	if err := x.prepareLatest(); err != nil {
+		t.Fatal(err)
+	}
+	live := map[string][]byte{}
+	for _, name := range []string{windowsAppcastName, windowsSignatureName} {
+		live[name], _ = os.ReadFile(filepath.Join(x.outDir, name))
+	}
+	// A Mac-only run: no installer, no secret, the public key and --windows-keep-live.
+	mac := func(site map[string][]byte) *fixture {
+		y := newFixture(t)
+		y.d.windows = &windowsDelivery{public: public, carry: true}
+		y.site = map[string][]byte{}
+		for name, body := range site {
+			y.site[name] = body
+		}
+		return y
+	}
+	y := mac(live)
+	if err := y.prepareLatest(); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range live {
+		got, err := os.ReadFile(filepath.Join(y.outDir, name))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("%s was not carried unchanged: %v", name, err)
+		}
+	}
+	if !strings.Contains(y.output.String(), "carried over unchanged") {
+		t.Fatal(y.output.String())
+	}
+	// What the deployed site then reads back is the same bytes, checked with the public key and with no installer.
+	y.site = fixtureSite(t, 2)
+	for name, body := range live {
+		y.site[name] = body
+	}
+	if err := y.d.verifyLive(y.outDir, y.artifact(2)); err != nil {
+		t.Fatal(err)
+	}
+	// None live, or one that does not verify (a damaged file, another key), is left out with a sentence, and the Mac's delivery still succeeds.
+	other, _ := windowsTestKeys(t)
+	for name, site := range map[string]map[string][]byte{
+		"none live":           {},
+		"a damaged signature": {windowsAppcastName: live[windowsAppcastName], windowsSignatureName: []byte(strings.Repeat("A", 86) + "==")},
+		"a signature missing": {windowsAppcastName: live[windowsAppcastName]},
+		"another public key":  live,
+	} {
+		z := mac(site)
+		if name == "another public key" {
+			z.d.windows.public = other
+		}
+		if err := z.prepareLatest(); err != nil || z.deployed() != "deploy=true" {
+			t.Fatalf("%s held up the Mac: %v %s", name, err, z.deployed())
+		}
+		if _, err := os.Stat(filepath.Join(z.outDir, windowsAppcastName)); err == nil {
+			t.Errorf("carried %s", name)
+		}
+	}
+	// A Windows-signing run and a carrying run are not the same run.
+	if err := Run([]string{"prepare", "--windows-keep-live", "--windows-installer", "x"}, io.Discard); err == nil || !strings.Contains(err.Error(), "exclude each other") {
+		t.Fatal("accepted both, or refused for another reason", err)
+	}
 }

@@ -240,6 +240,14 @@ jobs:
     # The certificate secrets live in this environment, so a branch cannot reach them, and its required reviewers can
     # gate a signing run (docs/windows-signing.md).
     environment: windows-signing
+    # What publish and the Windows feed job hold this job to: the hash of the installer it built, and (only when the feed is on) the public key its app was built to trust.
+    outputs:
+      artifact_name: Agent-Queue-Windows-${{ needs.source.outputs.version }}${{ steps.sign.outputs.signed != 'true' && '-unsigned' || '' }}
+      installer_name: ${{ steps.hash.outputs.name }}
+      installer_sha256: ${{ steps.hash.outputs.sha256 }}
+      signed: ${{ steps.sign.outputs.signed }}
+      feed: ${{ steps.feed.outputs.enabled }}
+      update_public_key: ${{ steps.feed.outputs.key }}
     env:
       BUILD_VERSION: ${{ needs.source.outputs.version }}
     steps:
@@ -260,6 +268,28 @@ jobs:
       - name: Check the installer toolchain
         shell: pwsh
         run: ./scripts/check-windows-toolchain.ps1 -SkipWinget -ExpectedDotnet 10.0.405
+      # The Windows update feed (ADR 0015) is on only when the owner set the repository variable WINDOWS_UPDATE_FEED to true: a secret or a committed key alone change nothing.
+      # When it is on, the app is built to trust the committed public key and to demand the certificate's subject, and the installer must be signed; a build that cannot be is a failed
+      # build here, and the macOS release goes on without it.
+      - name: Look at the Windows update feed switch
+        id: feed
+        shell: pwsh
+        env:
+          WINDOWS_UPDATE_FEED: ${{ vars.WINDOWS_UPDATE_FEED }}
+          HAS_SIGNING_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_THUMBPRINT != '' }}
+          WINDOWS_SIGNING_SIGNER: ${{ vars.WINDOWS_SIGNING_SIGNER }}
+        run: |
+          if ($env:WINDOWS_UPDATE_FEED -ne 'true') {
+            'enabled=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host '::notice::The Windows update feed is switched off (repository variable WINDOWS_UPDATE_FEED is not true). See docs/windows-signing.md.'
+            exit 0
+          }
+          $keyFile = 'packaging/windows/update-public-key.txt'
+          if (-not (Test-Path $keyFile)) { throw "The Windows update feed is on but $keyFile is not committed. See docs/windows-signing.md." }
+          if ($env:HAS_SIGNING_THUMBPRINT -ne 'true') { throw 'The Windows update feed is on but the installer would not be signed: set WINDOWS_SIGNING_THUMBPRINT. See docs/windows-signing.md.' }
+          if (-not $env:WINDOWS_SIGNING_SIGNER) { throw 'The Windows update feed is on with a certificate but WINDOWS_SIGNING_SIGNER (the certificate subject the app must demand) is not set. See docs/windows-signing.md.' }
+          "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "key=$((Get-Content -Raw $keyFile).Trim())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       # Repository code runs in every step below (the build scripts, ISCC). Only the sign and installer steps get the signing
       # configuration in their environment, and what they run with it is scripts/sign-windows.ps1 and signtool; a certificate authority's client, once added (docs/windows-signing.md),
       # registers the certificate for the whole machine, so the environment's required reviewers are the gate.
@@ -272,11 +302,16 @@ jobs:
         env:
           BUILD_NUMBER: ${{ needs.source.outputs.run_number }}
           SOURCE_COMMIT: ${{ needs.source.outputs.sha }}
+          FEED_ENABLED: ${{ steps.feed.outputs.enabled }}
+          UPDATE_PUBLIC_KEY: ${{ steps.feed.outputs.key }}
+          UPDATE_SIGNER: ${{ vars.WINDOWS_SIGNING_SIGNER }}
         run: |
           $build = [int](go run -p 2 ./cmd/queue-build-info --version $env:BUILD_VERSION --field build)
           if ($build -lt 1) { throw "A release needs a tracked build number, got $build." }
           "build=$build" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          ./scripts/build-windows-payload.ps1 -Output "$env:RUNNER_TEMP/payload" -Build $build -Version $env:BUILD_VERSION -Published
+          $options = @{ Output = "$env:RUNNER_TEMP/payload"; Build = $build; Version = $env:BUILD_VERSION; Published = $true }
+          if ($env:FEED_ENABLED -eq 'true') { $options.UpdatePublicKey = $env:UPDATE_PUBLIC_KEY; $options.UpdateSigner = $env:UPDATE_SIGNER }
+          ./scripts/build-windows-payload.ps1 @options
       - name: Sign every unsigned program of the payload
         id: sign
         shell: pwsh
@@ -305,12 +340,20 @@ jobs:
           SIGNED: ${{ steps.sign.outputs.signed }}
         run: ./scripts/test-windows-installer-smoke.ps1 -Installer $env:INSTALLER -Build ([int]$env:BUILD) -ExpectSigned:($env:SIGNED -eq 'true')
       - name: Record the installer's hash
+        id: hash
         shell: pwsh
         env:
           INSTALLER: ${{ steps.installer.outputs.path }}
+          FEED_ENABLED: ${{ steps.feed.outputs.enabled }}
+          SIGNED: ${{ steps.sign.outputs.signed }}
         run: |
+          # With the feed on, only a signed installer goes on: the feed is for builds a certificate signed (windows_feed.go says where that is decided).
+          if ($env:FEED_ENABLED -eq 'true' -and $env:SIGNED -ne 'true') { throw 'The Windows update feed is on but this installer is not signed, so it is not published.' }
+          $name = Split-Path -Leaf $env:INSTALLER
           $hash = (Get-FileHash -Algorithm SHA256 $env:INSTALLER).Hash.ToLowerInvariant()
-          "$hash  $(Split-Path -Leaf $env:INSTALLER)" | Set-Content -Path "$env:INSTALLER.sha256" -Encoding ascii
+          "$hash  $name" | Set-Content -Path "$env:INSTALLER.sha256" -Encoding ascii
+          "name=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Retain the installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -321,13 +364,17 @@ jobs:
 
   publish:
     name: Publish main installer
-    needs: [source, notarize, notarized-tests]
+    # The Windows installer goes into the draft release with the macOS assets, because a published release is immutable. The Windows job is waited for but never required: a failed,
+    # skipped or switched-off Windows build publishes the macOS release exactly as before, and only a build the feed is on for carries its installer.
+    needs: [source, notarize, notarized-tests, windows]
+    if: ${{ !cancelled() && needs.source.result == 'success' && needs.notarize.result == 'success' && needs.notarized-tests.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     outputs:
       published: ${{ steps.publish.outputs.published }}
+      windows: ${{ steps.publish.outputs.windows }}
     env:
       BUILD_RUN_ID: ${{ needs.source.outputs.run_id }}
       BUILD_RUN_NUMBER: ${{ needs.source.outputs.run_number }}
@@ -347,11 +394,33 @@ jobs:
         with:
           name: ${{ needs.notarize.outputs.artifact_name }}
           path: dist
+      - name: Download the Windows installer the windows job built
+        if: ${{ vars.WINDOWS_UPDATE_FEED == 'true' && needs.windows.result == 'success' && needs.windows.outputs.feed == 'true' && needs.windows.outputs.signed == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.windows.outputs.artifact_name }}
+          path: windows-download
+      - name: Stage only that installer
+        id: windows
+        if: ${{ vars.WINDOWS_UPDATE_FEED == 'true' && needs.windows.result == 'success' && needs.windows.outputs.feed == 'true' && needs.windows.outputs.signed == 'true' }}
+        env:
+          INSTALLER_NAME: ${{ needs.windows.outputs.installer_name }}
+        run: |
+          mkdir windows-installer
+          cp -- "windows-download/$INSTALLER_NAME" "windows-installer/$INSTALLER_NAME"
       - name: Publish immutable main build
         id: publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/distribution-publish.sh dist
+          # The hash the windows job recorded: the script refuses an installer with any other.
+          WINDOWS_INSTALLER_SHA256: ${{ steps.windows.outcome == 'success' && needs.windows.outputs.installer_sha256 || '' }}
+          STAGED: ${{ steps.windows.outcome }}
+        run: |
+          if [[ "$STAGED" == success ]]; then
+            scripts/distribution-publish.sh dist windows-installer
+          else
+            scripts/distribution-publish.sh dist
+          fi
 
   delivery:
     name: Publish Sparkle feed and homepage
@@ -379,10 +448,11 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.source.outputs.automation_sha }}
+      # No module cache: this job builds the tool that reads the private keys, and a restored cache is input it did not build.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.notarize.outputs.artifact_name }}
@@ -402,46 +472,22 @@ jobs:
         run: |
           dir=$(packaging/sparkle/fetch.sh "$RUNNER_TEMP/sparkle")
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
-      # The Windows feed (ADR 0015) is switched off until the owner has made its key (docs/windows-signing.md): without the secret and the committed public key nothing
-      # Windows is fetched, signed or published, and the Windows key never reaches the environment.
-      - name: Look for the Windows update feed configuration
-        id: windows-feed
-        env:
-          HAS_WINDOWS_UPDATE_KEY: ${{ secrets.WINDOWS_UPDATE_ED_PRIVATE_KEY != '' }}
-        run: |
-          if [[ "$HAS_WINDOWS_UPDATE_KEY" == true && -f packaging/windows/update-public-key.txt ]]; then
-            echo 'enabled=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'enabled=false' >> "$GITHUB_OUTPUT"
-            echo '::notice::The Windows update feed is switched off: it needs the WINDOWS_UPDATE_ED_PRIVATE_KEY secret and packaging/windows/update-public-key.txt. See docs/windows-signing.md.'
-          fi
-      - name: Fetch the Windows installer of the release
-        id: windows-installer
-        if: steps.windows-feed.outputs.enabled == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/windows"
-          gh release download "$BUILD_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'Agent-Queue-Setup-*-x64*.exe' --dir "$RUNNER_TEMP/windows"
-          installers=("$RUNNER_TEMP"/windows/Agent-Queue-Setup-*-x64*.exe)
-          if [[ ${#installers[@]} -ne 1 || ! -f "${installers[0]}" ]]; then
-            echo '::error::The release must carry exactly one Windows installer before its Windows feed is published. See docs/windows-signing.md.'
-            exit 1
-          fi
-          echo "path=${installers[0]}" >> "$GITHUB_OUTPUT"
       - name: Verify the release, sign the feed and assemble the site
         id: prepare
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
-          WINDOWS_UPDATE_ED_PRIVATE_KEY: ${{ steps.windows-feed.outputs.enabled == 'true' && secrets.WINDOWS_UPDATE_ED_PRIVATE_KEY || '' }}
-          WINDOWS_INSTALLER: ${{ steps.windows-installer.outputs.path }}
           SPARKLE_DIR: ${{ steps.sparkle.outputs.dir }}
+          # Switched on only by the repository variable. This job signs nothing Windows and never sees the Windows key: GitHub Pages replaces the whole site, so with the feed on the
+          # live Windows feed is carried over unchanged (checked with the committed public key), and the Mac's delivery never removes it or waits for the Windows build.
+          KEEP_WINDOWS_FEED: ${{ vars.WINDOWS_UPDATE_FEED == 'true' }}
         run: |
+          windows=()
+          if [[ "$KEEP_WINDOWS_FEED" == true ]]; then windows=(--windows-keep-live); fi
           "$RUNNER_TEMP/queue-pages" prepare --expected-tag "$BUILD_TAG" --expected-commit "$BUILD_SHA" \
             --artifact-dir dist --site-dir site --output-dir "$RUNNER_TEMP/site" --result-file "$GITHUB_OUTPUT" \
-            --sign-update "$SPARKLE_DIR/bin/sign_update" ${WINDOWS_INSTALLER:+--windows-installer "$WINDOWS_INSTALLER"} >"$RUNNER_TEMP/prepare-summary.md"
+            --sign-update "$SPARKLE_DIR/bin/sign_update" ${windows[@]+"${windows[@]}"} >"$RUNNER_TEMP/prepare-summary.md"
       - name: Summarize the delivery decision
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: tee -a "$GITHUB_STEP_SUMMARY" <"$RUNNER_TEMP/prepare-summary.md"
@@ -458,6 +504,113 @@ jobs:
         if: steps.prepare.outputs.deploy == 'true'
         shell: bash
         env:
-          WINDOWS_INSTALLER: ${{ steps.windows-installer.outputs.path }}
+          KEEP_WINDOWS_FEED: ${{ vars.WINDOWS_UPDATE_FEED == 'true' }}
         run: |
-          "$RUNNER_TEMP/queue-pages" verify-live --artifact-dir dist --output-dir "$RUNNER_TEMP/site" ${WINDOWS_INSTALLER:+--windows-installer "$WINDOWS_INSTALLER"} | tee -a "$GITHUB_STEP_SUMMARY"
+          windows=()
+          if [[ "$KEEP_WINDOWS_FEED" == true ]]; then windows=(--windows-keep-live); fi
+          "$RUNNER_TEMP/queue-pages" verify-live --artifact-dir dist --output-dir "$RUNNER_TEMP/site" ${windows[@]+"${windows[@]}"} | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The Windows update feed (ADR 0015, docs/windows-signing.md), after the Mac's delivery and on its own: a missing or failed Windows build never reaches the macOS feed or the homepage,
+  # and nothing here runs unless the owner set the repository variable WINDOWS_UPDATE_FEED to true. It assembles the same site again (the Mac's files come out byte for byte the same,
+  # Ed25519 being deterministic, and a newer build already live ends the run with nothing deployed), adds the Windows feed signed with the Windows key, and deploys it. The installer it
+  # signs is the published release asset, held to the SHA-256 the windows job of this run recorded for what it built.
+  windows-delivery:
+    name: Publish the Windows update feed
+    needs: [source, notarize, publish, delivery, windows]
+    if: ${{ !cancelled() && vars.WINDOWS_UPDATE_FEED == 'true' && needs.delivery.result == 'success' && needs.publish.outputs.windows == 'true' && needs.windows.result == 'success' && needs.windows.outputs.feed == 'true' && needs.windows.outputs.signed == 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      BUILD_SHA: ${{ needs.source.outputs.sha }}
+      BUILD_TAG: ${{ needs.source.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.source.outputs.automation_sha }}
+      # No module cache: this job builds the tool that reads both private keys, and a restored cache is input it did not build.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.notarize.outputs.artifact_name }}
+          path: dist
+      - name: Require the signing configuration
+        env:
+          HAS_SPARKLE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
+          HAS_WINDOWS_UPDATE_KEY: ${{ secrets.WINDOWS_UPDATE_ED_PRIVATE_KEY != '' }}
+        run: |
+          if [[ "$HAS_SPARKLE_KEY" != true || "$HAS_WINDOWS_UPDATE_KEY" != true ]]; then
+            echo '::error::The Windows update feed is on, so SPARKLE_ED_PRIVATE_KEY and WINDOWS_UPDATE_ED_PRIVATE_KEY must both be secrets of the github-pages environment. See docs/windows-signing.md.'
+            exit 1
+          fi
+      - name: Build the delivery tool before any secret is in the environment
+        run: go build -p 2 -trimpath -o "$RUNNER_TEMP/queue-pages" ./cmd/queue-pages
+      - name: Fetch the pinned Sparkle signing tool
+        id: sparkle
+        run: |
+          dir=$(packaging/sparkle/fetch.sh "$RUNNER_TEMP/sparkle")
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+      # The public key is the one the windows job built the app to trust, so the feed is checked with the key the shipped app holds, and the installer is the release's own asset.
+      - name: Fetch the installer of the release and the key its app trusts
+        id: installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INSTALLER_NAME: ${{ needs.windows.outputs.installer_name }}
+          UPDATE_PUBLIC_KEY: ${{ needs.windows.outputs.update_public_key }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/windows"
+          gh release download "$BUILD_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$INSTALLER_NAME" --dir "$RUNNER_TEMP/windows"
+          printf '%s\n' "$UPDATE_PUBLIC_KEY" > "$RUNNER_TEMP/windows/update-public-key.txt"
+          echo "path=$RUNNER_TEMP/windows/$INSTALLER_NAME" >> "$GITHUB_OUTPUT"
+          echo "key=$RUNNER_TEMP/windows/update-public-key.txt" >> "$GITHUB_OUTPUT"
+      - name: Verify the release, sign both feeds and assemble the site
+        id: prepare
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          WINDOWS_UPDATE_ED_PRIVATE_KEY: ${{ secrets.WINDOWS_UPDATE_ED_PRIVATE_KEY }}
+          SPARKLE_DIR: ${{ steps.sparkle.outputs.dir }}
+          WINDOWS_INSTALLER: ${{ steps.installer.outputs.path }}
+          WINDOWS_PUBLIC_KEY: ${{ steps.installer.outputs.key }}
+          WINDOWS_INSTALLER_SHA256: ${{ needs.windows.outputs.installer_sha256 }}
+        run: |
+          "$RUNNER_TEMP/queue-pages" prepare --expected-tag "$BUILD_TAG" --expected-commit "$BUILD_SHA" \
+            --artifact-dir dist --site-dir site --output-dir "$RUNNER_TEMP/site" --result-file "$GITHUB_OUTPUT" \
+            --sign-update "$SPARKLE_DIR/bin/sign_update" --windows-installer "$WINDOWS_INSTALLER" --windows-sha256 "$WINDOWS_INSTALLER_SHA256" \
+            --windows-public-key "$WINDOWS_PUBLIC_KEY" >"$RUNNER_TEMP/prepare-summary.md"
+      - name: Summarize the delivery decision
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: tee -a "$GITHUB_STEP_SUMMARY" <"$RUNNER_TEMP/prepare-summary.md"
+      - name: Upload the site
+        if: steps.prepare.outputs.deploy == 'true'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        if: steps.prepare.outputs.deploy == 'true'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Read the live site back
+        if: steps.prepare.outputs.deploy == 'true'
+        shell: bash
+        env:
+          WINDOWS_INSTALLER: ${{ steps.installer.outputs.path }}
+          WINDOWS_PUBLIC_KEY: ${{ steps.installer.outputs.key }}
+          WINDOWS_INSTALLER_SHA256: ${{ needs.windows.outputs.installer_sha256 }}
+        run: |
+          "$RUNNER_TEMP/queue-pages" verify-live --artifact-dir dist --output-dir "$RUNNER_TEMP/site" --windows-installer "$WINDOWS_INSTALLER" \
+            --windows-sha256 "$WINDOWS_INSTALLER_SHA256" --windows-public-key "$WINDOWS_PUBLIC_KEY" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -3,7 +3,9 @@ package pages
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -52,9 +54,11 @@ func (r windowsRelease) downloadURL() string {
 	return r.releases() + "/download/" + r.Tag + "/" + r.Installer
 }
 
-// installerNameFor is the only installer a release of this version may publish, signed or, without a certificate, named so.
+// installerNameFor is the only installer a release of this version may publish to the feed. An installer built without a certificate is named
+// "-unsigned" and is refused here: the feed is for builds a certificate signed. To let an unsigned one through, which the owner decides,
+// widen this pattern to `-x64(-unsigned)?` (ADR 0015 and docs/windows-signing.md say where); the app then also has to be built without -UpdateSigner.
 func installerNameFor(version string) *regexp.Regexp {
-	return regexp.MustCompile("^Agent-Queue-Setup-" + regexp.QuoteMeta(version) + `-x64(-unsigned)?\.exe$`)
+	return regexp.MustCompile("^Agent-Queue-Setup-" + regexp.QuoteMeta(version) + `-x64\.exe$`)
 }
 
 // renderWindowsAppcast renders the one-item feed for the installer, with the enclosure's signature already made.
@@ -134,6 +138,15 @@ func parseWindowsFeed(feed []byte) (windowsFeedItem, error) {
 	return parsed.Items[0], nil
 }
 
+// verifyWindowsDetached proves the detached signature covers these exact feed bytes and that the feed is well formed, and returns its one item.
+func verifyWindowsDetached(key ed25519.PublicKey, feed []byte, detached string) (windowsFeedItem, error) {
+	signature, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSuffix(detached, "\n"))
+	if err != nil || !windowsSignaturePattern.MatchString(strings.TrimSuffix(detached, "\n")) || !ed25519.Verify(key, feed, signature) {
+		return windowsFeedItem{}, errors.New("The Windows feed signature does not verify against the Windows public key; " + windowsKeyVariable + " may not match it. " + docsPointer)
+	}
+	return parseWindowsFeed(feed)
+}
+
 // verifyWindowsFeed proves the app, which trusts only the Windows public key, accepts this feed and installer: the detached
 // signature covers the exact feed bytes, the enclosure signature covers the exact installer, the length is the installer's,
 // and the item says what the release is.
@@ -141,11 +154,7 @@ func verifyWindowsFeed(key ed25519.PublicKey, feed []byte, detached string, inst
 	if len(key) != ed25519.PublicKeySize {
 		return errors.New("The Windows public key is not loaded")
 	}
-	signature, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSuffix(detached, "\n"))
-	if err != nil || !windowsSignaturePattern.MatchString(strings.TrimSuffix(detached, "\n")) || !ed25519.Verify(key, feed, signature) {
-		return errors.New("The Windows feed signature does not verify against the Windows public key; " + windowsKeyVariable + " may not match it. " + docsPointer)
-	}
-	item, err := parseWindowsFeed(feed)
+	item, err := verifyWindowsDetached(key, feed, detached)
 	if err != nil {
 		return err
 	}
@@ -165,8 +174,21 @@ func verifyWindowsFeed(key ed25519.PublicKey, feed []byte, detached string, inst
 // windowsDelivery is the optional Windows half of a delivery. Without it nothing Windows is written or signed.
 type windowsDelivery struct {
 	installer string // the installer to publish, a file of this run
+	sha256    string // the hash the windows job recorded for the installer it built, which is the only one that may be signed
 	public    ed25519.PublicKey
 	private   ed25519.PrivateKey
+	// carry keeps the Windows feed that is live (checked with the public key) in a site this run assembles for the Mac, so a Mac delivery never removes it.
+	// It signs nothing, reads no secret and needs no installer.
+	carry bool
+}
+
+// matches requires these bytes to be the installer the windows job of this run built, by the hash that job passed on.
+func (w *windowsDelivery) matches(installer []byte) error {
+	sum := sha256.Sum256(installer)
+	if w.sha256 == "" || hex.EncodeToString(sum[:]) != w.sha256 {
+		return errors.New("The Windows installer is not the one this run's windows job built (its SHA-256 differs from the job's); nothing is signed. " + docsPointer)
+	}
+	return nil
 }
 
 // windowsFiles reads and checks the installer, signs it and the feed, verifies both with the public key the app ships, and
@@ -184,6 +206,9 @@ func (w *windowsDelivery) files(data manifest, assets func(string) int) (map[str
 	if err != nil || len(installer) == 0 {
 		return nil, windowsRelease{}, nil, errors.New("The Windows installer is missing, empty or over its size limit")
 	}
+	if err := w.matches(installer); err != nil {
+		return nil, windowsRelease{}, nil, err
+	}
 	release := windowsRelease{Version: data.Version, Build: data.Build, Tag: data.Tag, Installer: name}
 	feed := []byte(renderWindowsAppcast(release, int64(len(installer)), signWindows(w.private, installer)))
 	detached := signWindows(w.private, feed)
@@ -196,7 +221,7 @@ func (w *windowsDelivery) files(data manifest, assets func(string) int) (map[str
 // loadWindowsDelivery reads the secret from the environment (and removes it, so no child inherits it) and the public key file.
 // With no installer there is nothing to publish: an installer without the secret is an error, because someone asked for a
 // feed that cannot be signed.
-func loadWindowsDelivery(installer, publicKeyPath string, getenv func(string) string, unset func(string)) (*windowsDelivery, error) {
+func loadWindowsDelivery(installer, installerSHA256, publicKeyPath string, getenv func(string) string, unset func(string)) (*windowsDelivery, error) {
 	secret := strings.TrimSpace(getenv(windowsKeyVariable))
 	unset(windowsKeyVariable)
 	if installer == "" {
@@ -204,6 +229,9 @@ func loadWindowsDelivery(installer, publicKeyPath string, getenv func(string) st
 	}
 	if secret == "" {
 		return nil, errors.New(windowsKeyVariable + " is required to deliver the Windows feed. " + docsPointer)
+	}
+	if !sha256Pattern.MatchString(installerSHA256) {
+		return nil, errors.New("--windows-sha256 must be the lower-case SHA-256 the windows job recorded for the installer; without it nothing is signed. " + docsPointer)
 	}
 	private, err := parseWindowsPrivateKey(secret)
 	if err != nil {
@@ -224,13 +252,17 @@ func loadWindowsDelivery(installer, publicKeyPath string, getenv func(string) st
 	if _, err := os.Stat(installer); err != nil {
 		return nil, errors.New("The Windows installer " + installer + " does not exist")
 	}
-	return &windowsDelivery{installer: installer, public: ed25519.PublicKey(public), private: private}, nil
+	return &windowsDelivery{installer: installer, sha256: installerSHA256, public: ed25519.PublicKey(public), private: private}, nil
 }
 
-// windowsFiles is the Windows half of prepare: nothing when no installer was given, else the two files to deploy.
+// windowsFiles is the Windows half of prepare: nothing when no installer was given, else the two files to deploy. A carrying delivery (a Mac-only run that
+// must not remove the Windows feed) returns the live two, checked, or nothing.
 func (d *delivery) windowsFiles(data manifest) (map[string][]byte, error) {
 	if d.windows == nil {
 		return nil, nil
+	}
+	if d.windows.carry {
+		return d.carriedWindows(), nil
 	}
 	public, err := d.releaseByTag(data.Tag)
 	if err != nil {
@@ -238,6 +270,29 @@ func (d *delivery) windowsFiles(data manifest) (map[string][]byte, error) {
 	}
 	files, _, _, err := d.windows.files(data, public.count)
 	return files, err
+}
+
+// carriedWindows reads the live Windows feed and its signature and keeps them when the app's key accepts them. Whatever is wrong with them, the Mac's delivery goes on
+// without them and says so: a Windows feed that cannot be read never holds up the Mac, and the Windows delivery writes it again.
+func (d *delivery) carriedWindows() map[string][]byte {
+	feed, err := d.fetch(siteURL + "/" + windowsAppcastName)
+	if errors.Is(err, errNotFound) {
+		fmt.Fprintln(d.output, "Windows feed: none is live, so none is carried.")
+		return nil
+	}
+	var signature []byte
+	if err == nil {
+		signature, err = d.fetch(siteURL + "/" + windowsSignatureName)
+	}
+	if err == nil {
+		_, err = verifyWindowsDetached(d.windows.public, feed, string(signature))
+	}
+	if err != nil {
+		fmt.Fprintf(d.output, "Windows feed: the live one is not carried (%v); the next Windows delivery writes it again.\n", err)
+		return nil
+	}
+	fmt.Fprintln(d.output, "Windows feed: the live one is carried over unchanged.")
+	return map[string][]byte{windowsAppcastName: feed, windowsSignatureName: signature}
 }
 
 // windowsRead is what verify-live checks on the deployed site: the two files this run assembled, and the installer they sign.
@@ -263,8 +318,18 @@ func (d *delivery) windowsDeployed(outDir string, expected latest) (*windowsRead
 	if err != nil {
 		return nil, err
 	}
+	if d.windows.carry {
+		// A carried feed is the live one, checked for its signature; the installer it names belongs to an earlier build and is not here.
+		if _, err := verifyWindowsDetached(d.windows.public, feed, string(signature)); err != nil {
+			return nil, err
+		}
+		return &windowsRead{feed: feed, signature: signature}, nil
+	}
 	installer, err := boundedFile(d.windows.installer, windowsInstallerLimit)
 	if err != nil {
+		return nil, err
+	}
+	if err := d.windows.matches(installer); err != nil {
 		return nil, err
 	}
 	release := windowsRelease{Version: expected.Version, Build: expected.Build, Tag: expected.Tag, Installer: filepath.Base(d.windows.installer)}
@@ -290,17 +355,24 @@ func (d *delivery) checkLiveWindows(want *windowsRead) error {
 	if !bytes.Equal(feed, want.feed) || !bytes.Equal(signature, want.signature) {
 		return errors.New("The live Windows feed differs from the deployed one")
 	}
+	if d.windows.carry {
+		_, err := verifyWindowsDetached(d.windows.public, feed, string(signature))
+		return err
+	}
 	return verifyWindowsFeed(d.windows.public, feed, string(signature), want.installer, want.release)
 }
 
-// loadWindowsVerifier is the public half of loadWindowsDelivery, for the read-back: no secret is read.
-func loadWindowsVerifier(installer, publicKeyPath string) (*windowsDelivery, error) {
-	if installer == "" {
+// loadWindowsVerifier is the public half of loadWindowsDelivery, for the read-back: no secret is read. With carry it is the verifier of a Mac-only run.
+func loadWindowsVerifier(installer, installerSHA256, publicKeyPath string, carry bool) (*windowsDelivery, error) {
+	if installer == "" && !carry {
 		return nil, nil
+	}
+	if !carry && !sha256Pattern.MatchString(installerSHA256) {
+		return nil, errors.New("--windows-sha256 must be the lower-case SHA-256 the windows job recorded for the installer. " + docsPointer)
 	}
 	key, err := loadPublicKey(publicKeyPath)
 	if err != nil {
 		return nil, errors.New(strings.ReplaceAll(err.Error(), "Sparkle", "Windows update"))
 	}
-	return &windowsDelivery{installer: installer, public: key}, nil
+	return &windowsDelivery{installer: installer, sha256: installerSHA256, public: key, carry: carry}, nil
 }

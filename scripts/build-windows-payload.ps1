@@ -15,10 +15,10 @@ param(
   [switch]$StubApp,
   # A release build: the app is built as a published build, which is what lets it check for updates (ADR 0015). Without it the app is untracked and never contacts a feed.
   [switch]$Published,
-  # The base64 Ed25519 key the app trusts for updates. Defaults to packaging/windows/update-public-key.txt, which the owner commits with the key (docs/windows-signing.md);
-  # a published build without a key says so on its page and never contacts the feed.
+  # The base64 Ed25519 key the app trusts for updates. The distribution workflow passes the committed packaging/windows/update-public-key.txt only when the owner switched the
+  # feed on (repository variable WINDOWS_UPDATE_FEED, docs/windows-signing.md); a published build without a key says so on its page and never contacts the feed.
   [string]$UpdatePublicKey = '',
-  # Optional: another feed (an acceptance run against a local server), and the Authenticode subject the installer must be signed by.
+  # Optional: another feed (an acceptance run against a local server), and the full Authenticode subject (distinguished name) the installer must be signed by.
   [string]$UpdateFeedUrl = '',
   [string]$UpdateSigner = ''
 )
@@ -45,13 +45,11 @@ try {
     # The repository's global.json pins the SDK (scripts/check-windows-toolchain.ps1 checks it).
     $publish = @('publish', 'windows/AgentQueue/AgentQueue.csproj', '--configuration', 'Release', '--runtime', 'win-x64', '--self-contained', 'true', '-p:RestoreLockedMode=true', "-p:AgentQueueBuild=$Build", "-p:AgentQueueVersion=$Version")
     if ($Published) {
-      $publicKeyFile = Join-Path $root 'packaging/windows/update-public-key.txt'
-      if (-not $UpdatePublicKey -and (Test-Path $publicKeyFile)) { $UpdatePublicKey = (Get-Content -Raw $publicKeyFile).Trim() }
-      if (-not $UpdatePublicKey) { Write-Host '::notice::This published build has no update key (packaging/windows/update-public-key.txt is not committed), so its About and updates page says it cannot update and it never contacts the feed.' }
+      if (-not $UpdatePublicKey) { Write-Host '::notice::This published build has no update key (the Windows update feed is switched off), so its About and updates page says it cannot update and it never contacts the feed.' }
       $publish += '-p:AgentQueuePublished=true'
       if ($UpdatePublicKey) { $publish += "-p:UpdatePublicKey=$UpdatePublicKey" }
       if ($UpdateFeedUrl) { $publish += "-p:UpdateFeedUrl=$UpdateFeedUrl" }
-      if ($UpdateSigner) { $publish += "-p:UpdateSigner=$UpdateSigner" }
+      if ($UpdateSigner) { $publish += "-p:UpdateSigner=$($UpdateSigner.Replace(';', '%3B'))" }
     }
     Invoke-Native dotnet ($publish + @('--output', $Output))
   }

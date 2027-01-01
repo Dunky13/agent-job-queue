@@ -54,6 +54,13 @@ function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [int]$S
 # The files of the queue's closed intake, which an update's gate writes and only its release removes.
 function Drain-Files { @(Get-ChildItem -Path $state -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -in 'drain.json', 'update-drain.json' }) }
 
+# A new job is accepted: while the queue is closed to new work `agent-heavy run` waits, so one that finishes proves the drain is really lifted, not only that its file is gone.
+function Assert-Accepts([string]$What) {
+  $probe = Start-Process -FilePath $heavy -ArgumentList @('run', '--on-drain', 'fail', '--', 'cmd.exe', '/c', 'exit', '0') -PassThru -WindowStyle Hidden
+  if (-not $probe.WaitForExit(120 * 1000)) { Stop-Process -Id $probe.Id -Force; throw "A new job was not accepted $What." }
+  Assert-That ($probe.ExitCode -eq 0) "A new job was refused $What (exit $($probe.ExitCode))."
+}
+
 function Installed-Processes { @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -like "$installDir*" }) }
 
 # --- The tools, the keys and the two builds. -----------------------------------------------------------------------------
@@ -130,6 +137,7 @@ try {
   Wait-Until { (Test-Path $updatesFile) -and ((Get-Content -Raw $updatesFile | ConvertFrom-Json).pendingBuild -eq 0) } 240 'the new app to finish the update (it reads the marker once its helpers are up)'
   # The drain the gate began is given back by the new build's start, and the queue takes new jobs again: the marker above is written before that, so it proves nothing about it.
   Wait-Until { (Drain-Files).Count -eq 0 } 120 'the new build to release the drain the update began'
+  Assert-Accepts 'after the update released its drain'
   Write-Host 'The new build runs, finished the update and released the drain.'
   Assert-That (-not $client.HasExited) 'The agent-heavy run of the job died with the update.'
   Assert-That (@($ping | Where-Object { -not $_.HasExited }).Count -ge 1) 'The queue job command died with the update.'
@@ -150,6 +158,7 @@ try {
   Assert-That ((Drain-Files).Count -ge 1) 'Quitting the app released a drain that was not its own.'
   $app = Start-Process -FilePath (Join-Path $installDir 'AgentQueue.exe') -ArgumentList @('--background') -PassThru
   Wait-Until { (Drain-Files).Count -eq 0 } 180 'the start to release the drain an earlier update left'
+  Assert-Accepts 'after a start released the drain of a killed gate'
   Write-Host 'A start released the drain of a gate that had been killed.'
   Write-Host "Job survived: $(@($ping | Where-Object { -not $_.HasExited }).Count) ping process(es) alive, build $(Build-Of $installDir) installed."
 } finally {

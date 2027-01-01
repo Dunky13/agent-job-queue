@@ -927,7 +927,7 @@ $mutex = [System.Threading.Mutex]::new($true, 'Local\AgentQueue.Installer', [ref
 try {
   Assert-That $held 'The test could not take the installer''s mutex.'
   Assert-That ((Installed-App).Count -eq 0) 'The app is running before the failed update.'
-  $failed = Invoke-Setup $installers[3] @("/WaitForPid=$($gone.Id)") (Join-Path $logs 'failed-update.log')
+  $failed = Invoke-Setup $installers[3] @("/WaitForPid=$($gone.Id)") (Join-Path $logs 'failed-update.log') -Launch
   Assert-That ($failed -ne 0) 'An update that another installer blocked reported success.'
 } finally {
   $mutex.ReleaseMutex()
@@ -938,6 +938,19 @@ Assert-That ((Get-Content -Raw (Join-Path $logs 'failed-update.log')) -match 'is
 Write-Host 'An update that failed after the app quit started the app again.'
 foreach ($process in Installed-Processes) { Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue }
 Wait-Until { (Installed-Processes).Count -eq 0 } 60 'the app and its helpers to end'
+# A scripted update that asked for no launch gets none, failed or not.
+$held = $false
+$mutex = [System.Threading.Mutex]::new($true, 'Local\AgentQueue.Installer', [ref]$held)
+try {
+  Assert-That $held 'The test could not take the installer''s mutex again.'
+  $quiet = Invoke-Setup $installers[3] @("/WaitForPid=$($gone.Id)") (Join-Path $logs 'failed-update-nolaunch.log') # Invoke-Setup passes /NoLaunch unless -Launch is given
+  Assert-That ($quiet -ne 0) 'An update that another installer blocked reported success.'
+} finally {
+  $mutex.ReleaseMutex()
+  $mutex.Dispose()
+}
+Assert-That ((Installed-App).Count -eq 0) 'An update that asked for no launch started the app after it failed.'
+Write-Host 'A failed update that asked for no launch did not start the app.'
 # What the app's notifications register for an unpackaged app: a class that starts this folder's program, and an AppUserModelId that names it. A look-alike of another program stays.
 $classes = 'HKCU:\Software\Classes\CLSID'
 $ids = 'HKCU:\Software\Classes\AppUserModelId'

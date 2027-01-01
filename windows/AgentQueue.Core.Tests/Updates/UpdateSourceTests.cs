@@ -162,32 +162,35 @@ public sealed class UpdateSourceTests
     public async Task TheFeedIsReadStrictly()
     {
         using var s = new Scenario();
-        var cases = new Dictionary<string, string>
+        const string notWindows = "not for Windows", oneItem = "exactly one item", version = "names a version this app does not understand", address = "installer address this build does not trust";
+        var cases = new (string What, string Feed, string Reason)[]
         {
-            ["an item for the Mac"] = s.Feed(os: "macos"),
-            ["no system named"] = s.Feed().Replace(" sparkle:os=\"windows\"", "", StringComparison.Ordinal),
-            ["a second item"] = s.Feed(extraItem: "<item><title>x</title></item>"),
-            ["a document type"] = s.Feed(doctype: "<!DOCTYPE rss>"),
-            ["a build with a leading zero"] = s.Feed(versionText: "07"),
-            ["a build that is text"] = s.Feed(versionText: "seven"),
-            ["a build of zero"] = s.Feed(versionText: "0"),
-            ["a release page of another build"] = s.Feed(release: "https://github.com/Dunky13/agent-job-queue/releases/tag/build-9-aaaaaaa"),
-            ["a release page of another repository"] = s.Feed(release: "https://github.com/someone/else/releases/tag/build-7-aaaaaaa"),
-            ["an installer over HTTP"] = s.Feed(download: Scenario.Download.Replace("https://", "http://", StringComparison.Ordinal)),
-            ["an installer on another host"] = s.Feed(download: "https://evil.example/Agent-Queue-Setup-0.2.0-x64.exe"),
-            ["an installer address with a query"] = s.Feed(download: Scenario.Download + "?x=1"),
-            ["an installer address with a name and password"] = s.Feed(download: "https://user:pw@github.com/Dunky13/agent-job-queue/releases/download/build-7-aaaaaaa/Agent-Queue-Setup-0.2.0-x64.exe"),
-            ["an installer that is not a program"] = s.Feed(download: Scenario.Download.Replace(".exe", ".zip", StringComparison.Ordinal)),
-            ["a signature of the wrong shape"] = s.Feed(signature: "AAAA"),
-            ["a size of zero"] = s.Feed(length: 0),
-            ["a size beyond the limit"] = s.Feed(length: UpdateHttp.InstallerLimit + 1),
-            ["a version that is not one"] = s.Feed(version: "0.2.0 <script>"),
+            ("an item for the Mac", s.Feed(os: "macos"), notWindows),
+            ("no system named", s.Feed().Replace(" sparkle:os=\"windows\"", "", StringComparison.Ordinal), notWindows),
+            ("a second item", s.Feed(extraItem: "<item><title>x</title></item>"), oneItem),
+            ("a document type", s.Feed(doctype: "<!DOCTYPE rss>"), "document type"),
+            ("a build with a leading zero", s.Feed(versionText: "07"), version),
+            ("a build that is text", s.Feed(versionText: "seven"), version),
+            ("a build of zero", s.Feed(versionText: "0"), version),
+            ("a release page of another build", s.Feed(release: "https://github.com/Dunky13/agent-job-queue/releases/tag/build-9-aaaaaaa"), "release page is not the release's own"),
+            ("a release page of another repository", s.Feed(release: "https://github.com/someone/else/releases/tag/build-7-aaaaaaa"), "release page is not the release's own"),
+            ("a release page in capitals of another build", s.Feed(release: "HTTPS://GITHUB.COM/Dunky13/agent-job-queue/releases/tag/build-9-aaaaaaa"), "release page is not the release's own"),
+            ("an installer over HTTP", s.Feed(download: Scenario.Download.Replace("https://", "http://", StringComparison.Ordinal)), address),
+            ("an installer on another host", s.Feed(download: "https://evil.example/Agent-Queue-Setup-0.2.0-x64.exe"), address),
+            ("an installer address with a query", s.Feed(download: Scenario.Download + "?x=1"), address),
+            ("an installer address with a name and password", s.Feed(download: "https://user:pw@github.com/Dunky13/agent-job-queue/releases/download/build-7-aaaaaaa/Agent-Queue-Setup-0.2.0-x64.exe"), address),
+            ("an installer that is not a program", s.Feed(download: Scenario.Download.Replace(".exe", ".zip", StringComparison.Ordinal)), address),
+            ("a signature of the wrong shape", s.Feed(signature: "AAAA"), "signature is not in the expected form"),
+            ("a size of zero", s.Feed(length: 0), "installer size this build does not accept"),
+            ("a size beyond the limit", s.Feed(length: UpdateHttp.InstallerLimit + 1), "installer size this build does not accept"),
+            ("a version that is not one", s.Feed(version: "0.2.0 <script>"), "not well-formed"),
         };
-        foreach (var (what, feed) in cases)
+        foreach (var (what, feed, reason) in cases)
         {
             s.PublishFeed(feed);
             var check = await Check(s);
             Assert.True(check.Kind == UpdateCheckKind.Failed, $"{what} was not refused: {check.Kind}");
+            Assert.True(check.Reason!.Contains(reason, StringComparison.Ordinal), $"{what} was refused for the wrong reason: {check.Reason}");
         }
         // A well-formed feed whose item is the one the build runs is current, and the same feed with a newer build is offered: the cases above fail for their own field.
         s.PublishFeed();
@@ -368,5 +371,23 @@ public sealed class UpdateSourceTests
         s.Source.Forget();
         Assert.Equal([keep], Directory.GetFiles(s.Folder));
         UpdateFolder.RemoveAll(Path.Combine(s.Folder, "missing"));
+    }
+
+    [Theory]
+    [InlineData("//")]
+    [InlineData("//:99999")]
+    [InlineData("//a b")]
+    [InlineData("https://")]
+    public async Task AMalformedRedirectIsRefusedAndNeverLeavesTheDownloadHanging(string location)
+    {
+        using var s = new Scenario();
+        var offer = (await Check(s)).Offer!;
+        s.Server.Routes[Scenario.Download] = () => new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri(location, UriKind.RelativeOrAbsolute) } };
+        var refusal = await Assert.ThrowsAsync<UpdateRefusal>(() => s.Source.DownloadAsync(offer, new Progress<UpdateProgress>(), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(60)));
+        Assert.NotEmpty(refusal.Message);
+        Assert.Empty(Directory.GetFiles(s.Folder));
+        // And the source still works afterwards: nothing is left busy.
+        s.Server.Serve(Scenario.Download, s.Installer);
+        Assert.Equal(s.Installed(7), await s.Source.DownloadAsync(offer, new Progress<UpdateProgress>(), CancellationToken.None));
     }
 }

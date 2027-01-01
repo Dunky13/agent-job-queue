@@ -946,10 +946,10 @@ end;
 
 // StartAfterFailedUpdate: an update the app started quit the app itself, and this run then refused or failed before the files were in place (another installer held the lock,
 // a rename or the copy failed). Nothing was closed by this run, so AppWasQuit is not set; the installed app is still there and working, and is started again, in the
-// background, unless it is running. /SUPPRESSMSGBOXES hides the refusal, so this is how the person finds the app back.
+// background, unless it is running or /NoLaunch was given. /SUPPRESSMSGBOXES hides the refusal, so this is how the person finds the app back.
 procedure StartAfterFailedUpdate;
 begin
-  if UpdateRun and not Committed and not AppRestarted and not AppRunning and FileExists(ExpandConstant('{localappdata}\Programs\Agent Queue\AgentQueue.exe')) then
+  if UpdateRun and not Committed and not AppRestarted and not AppRunning and LaunchAfterInstall and FileExists(ExpandConstant('{localappdata}\Programs\Agent Queue\AgentQueue.exe')) then
     StartAppAgain;
 end;
 

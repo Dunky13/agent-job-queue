@@ -34,6 +34,8 @@ public static class UpdateWords
     public const string ReleaseNotes = "Open the release notes";
     public const string Downloading = "Downloading Agent Queue {}…";
     public const string Draining = "Update ready: the queue is closed to new jobs while it prepares to restart";
+    public const string DrainStays = "The queue could not be reopened and may stay closed to new jobs for a while. Restarting Agent Queue reopens it.";
+    public const string Stopped = "Something unexpected stopped the update.";
     public const string Cancelling = "Stopping the update…";
     public const string InstallName = "Install Update";
     public const string DownloadingProgress = "Downloading Agent Queue {}… {}";

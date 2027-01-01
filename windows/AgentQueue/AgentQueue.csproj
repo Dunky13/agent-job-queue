@@ -41,7 +41,7 @@
   <PropertyGroup>
     <!-- What the updater needs of this build (ADR 0015). A release build passes -p:AgentQueueVersion, -p:AgentQueuePublished=true and -p:UpdatePublicKey (the base64 key of
          packaging/windows/update-public-key.txt); without a key a published build says on its page that it cannot update, and never contacts the feed. -p:UpdateFeedUrl and
-         -p:UpdateSigner (the Authenticode subject the installer must name) are optional; the feed defaults to the project's own. -->
+         -p:UpdateSigner (the full Authenticode subject the installer must name) are optional; the feed defaults to the project's own. -->
     <AgentQueueVersion Condition="'$(AgentQueueVersion)' == ''">$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../../VERSION').Trim())</AgentQueueVersion>
     <AgentQueuePublished Condition="'$(AgentQueuePublished)' == ''">false</AgentQueuePublished>
   </PropertyGroup>

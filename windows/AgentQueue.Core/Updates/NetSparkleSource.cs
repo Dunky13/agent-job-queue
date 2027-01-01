@@ -56,7 +56,7 @@ public sealed class NetSparkleSource(UpdateBuild build, string folder, Func<Http
         {
             UpdateStatus.UpdateNotAvailable => UpdateCheck.Current,
             UpdateStatus.UpdateAvailable when info.Updates is [{ } item] => UpdateCheck.Newer(StrictAppCastHelper.Offer(item)),
-            UpdateStatus.CouldNotDetermine => UpdateCheck.Failed(feed.Refusal ?? helper.Refusal ?? "The update feed's signature does not verify against the key this build trusts."),
+            UpdateStatus.CouldNotDetermine => UpdateCheck.Failed(feed.Refusal ?? updater.Generator.Refusal ?? helper.Refusal ?? "The update feed's signature does not verify against the key this build trusts."),
             _ => UpdateCheck.Failed(UpdateWords.Unexpected),
         };
     }
@@ -139,12 +139,15 @@ internal sealed class AgentUpdater : SparkleUpdater
         RelaunchAfterUpdate = false;
         CheckServerFileName = false;
         Configuration = new BuildConfiguration(new BuildAccessor(build));
-        AppCastGenerator = new StrictAppCastGenerator();
+        AppCastGenerator = Generator;
         if (feed is not null) AppCastDataDownloader = feed;
         if (helper is not null) AppCastHelper = helper;
     }
 
     public string? InstallerPath { get; init; }
+
+    /// <summary>The strict reader of the verified feed, which remembers why it refused one.</summary>
+    public StrictAppCastGenerator Generator { get; } = new();
 
     public override Task<string?> GetDownloadPathForAppCastItem(AppCastItem item) => Task.FromResult(InstallerPath);
 }
@@ -212,7 +215,22 @@ internal sealed class StrictAppCastGenerator : IAppCastGenerator
 {
     private readonly XMLAppCastGenerator inner = new();
 
+    public string? Refusal { get; private set; }
+
     public AppCast DeserializeAppCast(string appCastString)
+    {
+        try
+        {
+            return Read(appCastString);
+        }
+        catch (UpdateRefusal refusal)
+        {
+            Refusal ??= refusal.Message;
+            throw;
+        }
+    }
+
+    private AppCast Read(string appCastString)
     {
         try
         {
@@ -270,7 +288,7 @@ internal sealed class StrictAppCastHelper(int installed, Uri feed) : AppCastHelp
         if (!UpdateFormats.IsSignature(item.DownloadSignature)) throw Refuse("The update feed's installer signature is not in the expected form.");
         if (item.UpdateSize < 1 || item.UpdateSize > UpdateHttp.InstallerLimit) throw Refuse("The update feed states an installer size this build does not accept.");
         var notes = item.ReleaseNotesLink;
-        if (!AllowedLink(notes, feed) || (notes!.StartsWith(Releases, StringComparison.Ordinal) && UpdateFormats.ReleaseBuild(notes) != build)) throw Refuse("The update feed's release page is not the release's own.");
+        if (!AllowedLink(notes, feed) || (new Uri(notes!).AbsoluteUri.StartsWith(Releases, StringComparison.Ordinal) && UpdateFormats.ReleaseBuild(notes) != build)) throw Refuse("The update feed's release page is not the release's own.");
         // No downgrade, and no sideways move: a build that is not strictly newer than the one running is not an update, however the feed came to carry it.
         return build > installed ? [item] : [];
     }
@@ -328,9 +346,10 @@ internal sealed class FileDownloader(UpdateHttp http, long expected, IProgress<U
             }
             File.Move(part, downloadFilePath, overwrite: false);
         }
-        catch (Exception error) when (error is UpdateRefusal or IOException or UnauthorizedAccessException or OperationCanceledException)
+        catch (Exception error)
         {
-            failure = error;
+            // Whatever it was, the download ends with a report: a download that never completes would hold the updater busy for good.
+            failure = error is UpdateRefusal or OperationCanceledException ? error : new UpdateRefusal("The download failed. " + error.Message);
         }
         finally
         {

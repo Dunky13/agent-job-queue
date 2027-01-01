@@ -243,16 +243,17 @@ func TestChildEnvironmentIsLeastPrivilege(t *testing.T) {
 	t.Setenv("GH_TOKEN", "gh-token")
 	t.Setenv("GITHUB_TOKEN", "github-token")
 	t.Setenv(keyVariable, "sparkle-key")
+	t.Setenv(windowsKeyVariable, "windows-key")
 	t.Setenv("UNRELATED_SECRET", "other")
 	has := func(environment []string, entry string) bool { return slices.Contains(environment, entry) }
 	gh := childEnvironment("gh")
-	if !has(gh, "GH_TOKEN=gh-token") || has(gh, keyVariable+"=sparkle-key") {
-		t.Fatal("gh must receive the token and never the Sparkle key")
+	if !has(gh, "GH_TOKEN=gh-token") || has(gh, keyVariable+"=sparkle-key") || has(gh, windowsKeyVariable+"=windows-key") {
+		t.Fatal("gh must receive the token and never the Sparkle or the Windows key")
 	}
 	for _, tool := range []string{"/path/to/sign_update", "pbcopy"} {
 		child := childEnvironment(tool)
 		joined := strings.Join(child, "\n")
-		if strings.Contains(joined, "gh-token") || strings.Contains(joined, "github-token") || strings.Contains(joined, "sparkle-key") || strings.Contains(joined, "UNRELATED") {
+		if strings.Contains(joined, "gh-token") || strings.Contains(joined, "github-token") || strings.Contains(joined, "sparkle-key") || strings.Contains(joined, "windows-key") || strings.Contains(joined, "UNRELATED") {
 			t.Fatalf("%s inherited a secret or unrelated variable: %v", tool, child)
 		}
 	}

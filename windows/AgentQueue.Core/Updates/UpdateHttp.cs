@@ -27,12 +27,15 @@ public sealed class UpdateHttp : IDisposable
 
     public UpdateHttp(int build, HttpMessageHandler? handler = null)
     {
-        client = new HttpClient(handler ?? new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = true, AutomaticDecompression = DecompressionMethods.None }, disposeHandler: true)
+        client = new HttpClient(handler ?? CreateHandler(), disposeHandler: true)
         {
             Timeout = Timeout.InfiniteTimeSpan,
         };
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("AgentQueueUpdate", build.ToString(System.Globalization.CultureInfo.InvariantCulture)));
     }
+
+    /// <summary>The real handler: no redirect is followed by it (each is looked at here), no cookie is kept, nothing is decompressed for it.</summary>
+    internal static SocketsHttpHandler CreateHandler() => new() { AllowAutoRedirect = false, UseCookies = false, UseProxy = true, AutomaticDecompression = DecompressionMethods.None };
 
     public void Dispose() => client.Dispose();
 
@@ -82,7 +85,8 @@ public sealed class UpdateHttp : IDisposable
                 if (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
                 {
                     if (hop >= Hops) throw new UpdateRefusal("The update server redirected too many times.");
-                    var target = response.Headers.Location is { } location ? new Uri(url, location) : throw new UpdateRefusal("The update server redirected to nowhere.");
+                    // A malformed Location ("//", "//a b") is a refusal, not an exception nobody reports.
+                    if (response.Headers.Location is not { } location || !Uri.TryCreate(url, location, out var target)) throw new UpdateRefusal("The update server redirected to nowhere.");
                     if (target.Scheme != Uri.UriSchemeHttps) throw new UpdateRefusal("The update server redirected away from HTTPS, which is refused.");
                     if (sameHostOnly && !(string.Equals(target.Host, first.Host, StringComparison.OrdinalIgnoreCase) && target.Port == first.Port))
                         throw new UpdateRefusal("The update server redirected to another host, which is refused.");

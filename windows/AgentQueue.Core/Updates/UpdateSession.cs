@@ -176,9 +176,10 @@ public sealed class UpdateSession
             Set(() => State = Offer is null ? UpdateState.Idle : UpdateState.Available);
             return;
         }
-        catch (UpdateRefusal refusal)
+        catch (Exception error)
         {
-            result = UpdateCheck.Failed(refusal.Message);
+            // Every other way a check can end is a failure the page says, never a check that stays busy.
+            result = UpdateCheck.Failed(error is UpdateRefusal ? error.Message : UpdateWords.Unexpected);
         }
         _ = Change(s => s with { LastChecked = now() }, mustSave: false);
         UpdateOffer? announce = null;
@@ -277,6 +278,8 @@ public sealed class UpdateSession
             Set(() => State = UpdateState.Verifying);
             // The first look, before the queue is asked to do anything: a download that would be refused never closes intake.
             installer.Check(offer, path);
+            // A drain an earlier, failed cancel left is lifted first: Go keeps the first session's marker, so a new session could not give it back.
+            await ReleaseQuietlyAsync().ConfigureAwait(false);
             gateStarted = true;
             await WaitForGateAsync(session, cancellation.Token).ConfigureAwait(false);
             // The commit point: a Cancel that came before it wins, and after it none is offered. Taken under the lock, so no Cancel falls between the look and the state.
@@ -302,13 +305,15 @@ public sealed class UpdateSession
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            if (gateStarted) await CancelGateAsync(session).ConfigureAwait(false);
-            Set(() => (State, Wait, Failure, cancelling) = (UpdateState.Available, UpdateWait.None, null, false));
+            var kept = gateStarted && !await CancelGateAsync(session).ConfigureAwait(false);
+            Set(() => (State, Wait, Failure, FailureAsked, cancelling) = (UpdateState.Available, UpdateWait.None, kept ? UpdateWords.DrainStays : null, kept, false));
         }
-        catch (Exception error) when (error is UpdateRefusal or ClientException or IOException)
+        catch (Exception error)
         {
-            if (gateStarted) await CancelGateAsync(session).ConfigureAwait(false);
-            Set(() => (State, Wait, Failure, FailureAsked, committing, cancelling) = (UpdateState.Failed, UpdateWait.None, Words.Fill(UpdateWords.InstallFailed, error.Message), true, false, false));
+            // Any failure, expected or not, leaves the updater usable: busy is never the last state, and a gate that was started is always given back.
+            var kept = gateStarted && !await CancelGateAsync(session).ConfigureAwait(false) ? " " + UpdateWords.DrainStays : "";
+            var reason = error is UpdateRefusal or ClientException or IOException ? error.Message : UpdateWords.Stopped;
+            Set(() => (State, Wait, Failure, FailureAsked, committing, cancelling) = (UpdateState.Failed, UpdateWait.None, Words.Fill(UpdateWords.InstallFailed, reason) + kept, true, false, false));
         }
         finally
         {
@@ -346,15 +351,29 @@ public sealed class UpdateSession
         }
     }
 
-    private async Task CancelGateAsync(string session)
+    /// <summary>Gives the drain back; false when Go could not be asked (the queue then stays closed to new jobs until the drain ends, up to four hours, or the next start releases it).</summary>
+    private async Task<bool> CancelGateAsync(string session)
     {
         try
         {
             await gate.CancelAsync(session).ConfigureAwait(false);
+            return true;
         }
         catch (ClientException)
         {
-            // Go resumes dispatch on its own after ten minutes, and the next start releases what is left; the person is told nothing they could act on.
+            return false;
+        }
+    }
+
+    private async Task ReleaseQuietlyAsync()
+    {
+        try
+        {
+            await gate.ReleaseAsync().ConfigureAwait(false);
+        }
+        catch (ClientException)
+        {
+            // Nothing to lift, or Go could not be asked: the drain ends on its own, and the next start asks again.
         }
     }
 
@@ -375,14 +394,7 @@ public sealed class UpdateSession
                 Set(() => LastInstall = Words.Fill(UpdateWords.LastInstallFailed, target));
             }
         }
-        try
-        {
-            await gate.ReleaseAsync().ConfigureAwait(false);
-        }
-        catch (ClientException)
-        {
-            // The drain expires on its own.
-        }
+        await ReleaseQuietlyAsync().ConfigureAwait(false);
         // What an update left in the private folder is of no use now: the installer ran, or it did not and the next download starts over.
         source.Forget();
     }

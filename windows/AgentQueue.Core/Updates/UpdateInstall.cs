@@ -52,7 +52,7 @@ public sealed class ProcessInstallerLauncher : IInstallerLauncher
 
 /// <summary>
 /// The last steps before the installer runs. The downloaded file was checked when it arrived; here it is checked again, through a handle that no other process may
-/// write to or delete while it is held, and the installer is started before that handle is let go, so what was checked is what runs. The installer is told this
+/// write to or delete while it is held, and the installer is started before that handle is let go, so what was checked is what the installer is started from; the installer's own loader may read the file again by its path, which only this account could use (its folder is private). The installer is told this
 /// process's id and waits for it to exit before it changes a file (ADR 0015, <c>/WaitForPid</c>); a failure anywhere leaves the installed app as it was.
 /// </summary>
 public sealed class UpdateInstaller(UpdateBuild build, IInstallerLauncher launcher, IAuthenticode? authenticode, int processId) : IUpdateInstaller
@@ -120,11 +120,11 @@ public sealed class UpdateInstaller(UpdateBuild build, IInstallerLauncher launch
     }
 }
 
-/// <summary>WinVerifyTrust with the generic Authenticode policy, then the signer's name from the signed file.</summary>
+/// <summary>WinVerifyTrust with the generic Authenticode policy, then the signer's full subject (the distinguished name) from the signed file.</summary>
 [SupportedOSPlatform("windows")]
 public sealed class WindowsAuthenticode : IAuthenticode
 {
-    private const uint UiNone = 2, ChoiceFile = 1, VerifyAction = 1, CloseAction = 2, RevokeNone = 0, WholeChain = 0x80;
+    private const uint UiNone = 2, ChoiceFile = 1, VerifyAction = 1, CloseAction = 2, RevokeNone = 0, RevocationChainExcludingRoot = 0x80; // WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, a provider flag
     private static Guid genericVerify = new("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -161,7 +161,7 @@ public sealed class WindowsAuthenticode : IAuthenticode
             var data = new TrustData
             {
                 Size = (uint)Marshal.SizeOf<TrustData>(), UiChoice = UiNone, RevocationChecks = RevokeNone, UnionChoice = ChoiceFile, File = infoPointer,
-                StateAction = VerifyAction, ProviderFlags = WholeChain,
+                StateAction = VerifyAction, ProviderFlags = RevocationChainExcludingRoot,
             };
             var result = WinVerifyTrust(new IntPtr(-1), ref genericVerify, ref data);
             data.StateAction = CloseAction;
@@ -177,6 +177,7 @@ public sealed class WindowsAuthenticode : IAuthenticode
 #pragma warning disable SYSLIB0057
         using var certificate = new X509Certificate2(X509Certificate.CreateFromSignedFile(path));
 #pragma warning restore SYSLIB0057
-        return certificate.GetNameInfo(X509NameType.SimpleName, forIssuer: false);
+        // The whole subject, not its display name: another organisation's certificate with the same name is not this signer.
+        return certificate.Subject;
     }
 }

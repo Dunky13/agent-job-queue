@@ -360,8 +360,8 @@ func (d *delivery) prepare(req request) error {
 	}
 	fmt.Fprintf(d.output, "Assembled the site for %s with its signed feed and latest.json.\n", target.data.Tag)
 	if d.windows == nil {
-		fmt.Fprintln(d.output, "Windows feed: not published (no Windows installer was given).")
-	} else {
+		fmt.Fprintln(d.output, "Windows feed: not written by this run (the Windows update feed is switched off, or this is the Mac delivery without it).")
+	} else if !d.windows.carry {
 		fmt.Fprintf(d.output, "Windows feed: published for %s with its detached signature.\n", filepath.Base(d.windows.installer))
 	}
 	return d.result(req, true)
