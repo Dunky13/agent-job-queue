@@ -1666,7 +1666,7 @@ foreach ($run in @(@{ name = 'crash-report'; more = @(); copies = 1 }, @{ name =
   Remove-Item -ErrorAction SilentlyContinue "$crashLog.seen"
   Invoke-Case $run.name (@('--crash-log', $crashLog, '--press-report') + $run.more) $false
   $result = Get-Report $run.name
-  if (-not $result.crashReported) { throw "$($run.name): Report did not run to its end." }
+  if (-not $result.crashReported) { throw "$($run.name): Report did not run to its end: $($result.crashTrace -join ' / ')" }
   $copied = @($result.desktopRequests | Where-Object { $_.Kind -eq 'copy' })
   $opened = @($result.desktopRequests | Where-Object { $_.Kind -eq 'issue' })
   if ($copied.Count -ne $run.copies -or $opened.Count -ne 1) { throw "$($run.name): $($copied.Count) copies and $($opened.Count) forms, expected $($run.copies) and one." }

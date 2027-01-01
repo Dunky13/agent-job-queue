@@ -129,6 +129,7 @@ public partial class App
                 ["crashSummary"] = window.CrashSummary,
                 ["crashReported"] = window.CrashReported,
                 ["copyFailureSaid"] = window.CopyFailureSaid,
+                ["crashTrace"] = window.CrashTrace,
                 ["desktopRequests"] = (monitor.Backend.Desktop as RecordingDesktop)?.Requests.Select(r => new { r.Kind, r.Value }),
                 ["pages"] = AppDestination.All.Count,
                 ["navigationItems"] = window.NavigationItemCount(),

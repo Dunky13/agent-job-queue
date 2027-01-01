@@ -46,10 +46,35 @@ internal static class CrashReportDialog
     }
 
 #if TEST_HOOKS
-    /// <summary>Presses a dialog's button through its UI Automation provider, as a screen reader's activate does.</summary>
-    public static void Press(ContentDialog dialog, string part) => _ = dialog.DispatcherQueue.TryEnqueue(() =>
+    /// <summary>
+    /// Presses a dialog's button through its UI Automation provider, as a screen reader's activate does, once the dialog is open and loaded. Call it before the
+    /// dialog is shown. Every step goes to <paramref name="trace"/>, which the launch check prints, so a press that does not close the dialog says how far it got;
+    /// with no such button it says that and calls <paramref name="missing"/>.
+    /// </summary>
+    public static void Press(ContentDialog dialog, string part, Action<string> trace, Action missing)
     {
-        if (Ui.FindPart(dialog, part) is Button button) new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button).Invoke();
-    });
+        void Step(string what) => trace($"{dialog.Title}: {what}");
+        void Invoke() => _ = dialog.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (Ui.FindPart(dialog, part) is not Button button)
+            {
+                Step($"NO {part} TO PRESS");
+                missing();
+                return;
+            }
+            Step($"pressing {part}");
+            new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button).Invoke();
+            Step("pressed");
+        });
+        dialog.Opened += (_, _) =>
+        {
+            Step(dialog.IsLoaded ? "opened, loaded" : "opened");
+            if (dialog.IsLoaded) Invoke();
+            else dialog.Loaded += (_, _) => Invoke();
+        };
+        dialog.PrimaryButtonClick += (_, _) => Step("primary click");
+        dialog.CloseButtonClick += (_, _) => Step("close click");
+        dialog.Closed += (_, _) => Step("closed");
+    }
 #endif
 }

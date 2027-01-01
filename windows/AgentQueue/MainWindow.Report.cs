@@ -128,7 +128,7 @@ public sealed partial class MainWindow
         var dialog = CrashReportDialog.Create(Root.XamlRoot, summary);
 #if TEST_HOOKS
         CrashSummary = summary;
-        if (options.PressReport) dialog.Opened += (_, _) => CrashReportDialog.Press(dialog, "PrimaryButton");
+        if (options.PressReport) CrashReportDialog.Press(dialog, "PrimaryButton", CrashTrace.Add, CrashDone);
         else dialog.Opened += (_, _) => CrashDone();
 #endif
         if (await DialogGate.ShowAsync(dialog) != ContentDialogResult.Primary) return;
@@ -148,7 +148,7 @@ public sealed partial class MainWindow
             var failed = CrashReportDialog.CopyFailed(Root.XamlRoot);
 #if TEST_HOOKS
             CopyFailureSaid = true;
-            if (options.PressReport) failed.Opened += (_, _) => CrashReportDialog.Press(failed, "CloseButton");
+            if (options.PressReport) CrashReportDialog.Press(failed, "CloseButton", CrashTrace.Add, CrashDone);
 #endif
             _ = await DialogGate.ShowAsync(failed);
         }
@@ -170,6 +170,9 @@ public sealed partial class MainWindow
     internal string? CrashSummary { get; private set; }
 
     internal bool CopyFailureSaid { get; private set; }
+
+    /// <summary>How far each press of the crash dialogs got.</summary>
+    internal List<string> CrashTrace { get; } = [];
 
     internal bool CrashReported { get; private set; }
 
