@@ -65,6 +65,23 @@ public class ParityTests
         Assert.Equal(OpenQuestion.JobLeft, gone.Unavailable);
     }
 
+    [Fact]
+    public void APressCountsOnlyWhenItBeganOnTheQuestionAsItIsShown()
+    {
+        var press = new QuestionPress();
+        Assert.True(press.Counts()); // a screen reader's activate: no press
+        press.Begins();
+        Assert.True(press.Counts());
+        press.Begins();
+        press.Changed();
+        Assert.False(press.Counts());
+        // A new press, on the new words, counts.
+        press.Begins();
+        Assert.True(press.Counts());
+        press.Changed();
+        Assert.True(press.Counts());
+    }
+
     private static readonly ScreenRect Desktop = new(0, 0, 1920, 1040), Second = new(1920, 0, 3840, 1040);
 
     [Theory]

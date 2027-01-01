@@ -8,6 +8,29 @@ namespace AgentQueue.Core.Shell;
 /// </summary>
 public sealed record Asked(Confirm? Words, Job? Job, string? Unavailable);
 
+/// <summary>
+/// Whether a click on an open question's action button counts. The question has a version, which goes up when what it says or allows changes; a press that began on
+/// another version was meant for other words. A click with no press before it (a screen reader's activate) is about what is there now. Events only, no time:
+/// WinUI raises IsEnabledChanged later, so turning the button off and on again does not drop a press.
+/// </summary>
+public sealed class QuestionPress
+{
+    private int shown;
+    private int? began;
+
+    public void Changed() => shown++;
+
+    /// <summary>A pointer or a key went down on the question.</summary>
+    public void Begins() => began = shown;
+
+    public bool Counts()
+    {
+        var counts = began is null || began == shown;
+        began = null;
+        return counts;
+    }
+}
+
 public static class OpenQuestion
 {
     public const string JobLeft = "This job is no longer in the current queue. Return to the queue to see its latest status.";

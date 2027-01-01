@@ -3,6 +3,7 @@ using AgentQueue.Core.Shell;
 using AgentQueue.Status;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 
 namespace AgentQueue.Pages;
 
@@ -13,7 +14,10 @@ namespace AgentQueue.Pages;
 internal static class ConfirmDialog
 {
     // The texts that are rewritten when the job changes under the question; a dialog carries its own in its Tag.
-    private sealed record Parts(TextBlock Name, TextBlock Where, TextBlock Status, TextBlock Body, TextBlock Why);
+    private sealed record Parts(TextBlock Name, TextBlock Where, TextBlock Status, TextBlock Body, TextBlock Why)
+    {
+        public QuestionPress Press { get; } = new();
+    }
 
     public static ContentDialog Create(XamlRoot root, Confirm confirm, bool destructive, Job? job)
     {
@@ -37,6 +41,14 @@ internal static class ConfirmDialog
             dialog.PrimaryButtonStyle = Ui.Style("AqDestructiveButtonStyle");
             Ui.MakeDestructive(dialog);
         }
+        // Any press on the dialog is noted: a click on the action button began with one on it. The buttons mark these handled, so they are asked for anyway.
+        dialog.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => parts.Press.Begins()), handledEventsToo: true);
+        dialog.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, args) =>
+        {
+            // A held key repeats, and a repeat is not a new press.
+            if (args.Key is Windows.System.VirtualKey.Space or Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.GamepadA && !args.KeyStatus.WasKeyDown) parts.Press.Begins();
+        }), handledEventsToo: true);
+        dialog.PrimaryButtonClick += (_, args) => args.Cancel = !parts.Press.Counts();
         return dialog;
     }
 
@@ -66,8 +78,8 @@ internal static class ConfirmDialog
     }
 
     /// <summary>
-    /// Brings the question up to date. Other words, or a button that turns off, put the keyboard on the button that keeps things as they are and are said; other words
-    /// also turn the action button off and on, so that a press that was under way for the old words does not count for the new ones.
+    /// Brings the question up to date. Other words, or a button that turns off, put the keyboard on the button that keeps things as they are and are said; a press
+    /// that was under way does not count for what is shown after it (<see cref="QuestionPress"/>).
     /// </summary>
     private static void Follow(ContentDialog dialog, Asked asked)
     {
@@ -79,7 +91,7 @@ internal static class ConfirmDialog
         var newReason = why.Length > 0 && parts.Why.Text != why;
         if ((reworded || turnedOff) && dialog.XamlRoot is { } root && Ui.FindPart(dialog, "PrimaryButton") is Button primary && Ui.FindPart(dialog, "CloseButton") is Button keep)
             _ = FocusHandoff.Hand(FocusHandoff.Held(root), primary, staysUsable: false, () => keep);
-        if (reworded) dialog.IsPrimaryButtonEnabled = false;
+        if (reworded || dialog.IsPrimaryButtonEnabled != (asked.Unavailable is null)) parts.Press.Changed();
         ShowJob(parts, asked.Job);
         if (asked.Words is { } now)
         {
@@ -107,6 +119,9 @@ internal static class ConfirmDialog
     }
 
 #if TEST_HOOKS
+    /// <summary>A press that begins on the question now, as the handlers above note one: nothing can hold a real button down from inside the process.</summary>
+    public static void PressBegins(ContentDialog dialog) => ((Parts)dialog.Tag).Press.Begins();
+
     /// <summary>What the dialog says of the job and why its button is off, which the proof reads.</summary>
     public static (string Status, string Body, string Why) Says(ContentDialog dialog) =>
         dialog.Tag is Parts parts ? (parts.Status.Text, parts.Body.Text, parts.Why.Visibility == Visibility.Visible ? parts.Why.Text : "") : ("", "", "");

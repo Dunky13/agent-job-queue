@@ -1759,17 +1759,30 @@ internal sealed partial class QueuePage : UserControl
         bool OnSafeButton() => FocusManager.GetFocusedElement(XamlRoot) is Button { Content: var content } && Equals(content, dialog.CloseButtonText);
         bool Primary() => Ui.FindPart(dialog, "PrimaryButton") is Button button && button.Focus(FocusState.Keyboard);
         var waitingWords = On() && ConfirmDialog.Says(dialog).Status.EndsWith("Waiting", StringComparison.Ordinal);
-        var states = new List<bool>();
-        var primary = (Button)Ui.FindPart(dialog, "PrimaryButton")!;
-        // What the button's own handler sees at each change, as WinUI's does when it drops a press: off, then on.
-        primary.IsEnabledChanged += (_, _) => states.Add(primary.IsEnabled);
         var held = Primary();
+        // A press begins on the waiting words, as a pointer going down would, and is let go only after the job has started.
+        ConfirmDialog.PressBegins(dialog);
         var said = Announce.Log.Count;
         await SendAsync(started, "the job starts under its question");
         var says = ConfirmDialog.Says(dialog);
-        // Other words: shown, said, the keyboard on the safe button, and the action button off and on so that a press under way is dropped.
-        var reworded = On() && says.Body == Running && says.Status == $"Job #{id} · Running" && held && OnSafeButton() && states is [false, true]
-            && Announce.Log.Skip(said).Count(m => m.Contains(Running, StringComparison.Ordinal)) == 1;
+        var spoken = Announce.Log.Skip(said).Count(m => m.Contains(Running, StringComparison.Ordinal));
+        // Each fact by itself, so that a report says which is not so.
+        var facts = new (string Name, bool Holds)[]
+        {
+            ("on", On()), ("body", says.Body == Running), ($"status '{says.Status}'", says.Status == $"Job #{id} · Running"),
+            ("held", held), ("safe", OnSafeButton()), ($"said {spoken}", spoken == 1),
+        };
+        var reworded = facts.All(f => f.Holds);
+        // The button is let go: the click reaches the dialog, which stays open and sends nothing.
+        var clicked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Clicked(ContentDialog sender, ContentDialogButtonClickEventArgs args) => clicked.TrySetResult(args.Cancel);
+        dialog.PrimaryButtonClick += Clicked;
+        new ButtonAutomationPeer((Button)Ui.FindPart(dialog, "PrimaryButton")!).Invoke();
+        await Bounded(clicked.Task, "the click on the reworded question");
+        var refused = await clicked.Task;
+        dialog.PrimaryButtonClick -= Clicked;
+        await Task.Yield();
+        var dropped = refused && dialog.IsLoaded && !change.IsCompleted;
         held = Primary();
         said = Announce.Log.Count;
         var finished = Edit(started, jobs =>
@@ -1807,7 +1820,7 @@ internal sealed partial class QueuePage : UserControl
         var left = !dialog.IsPrimaryButtonEnabled && ConfirmDialog.Says(dialog).Why == OpenQuestion.JobLeft;
         dialog.Hide();
         await Bounded(change, "the confirmation to finish");
-        return (waitingWords && reworded && ended && back && unknown && recovered && replaced && left, $"waiting {waitingWords}, started {reworded} (button {string.Join(',', states.Take(2))}), finished {ended}, back {back}, unknown {unknown}, recovered {recovered}, replaced {replaced}, left {left}");
+        return (waitingWords && reworded && dropped && ended && back && unknown && recovered && replaced && left, $"waiting {waitingWords}, started {reworded} ({string.Join(", ", facts.Select(f => $"{f.Name} {f.Holds}"))}), old press dropped {dropped}, finished {ended}, back {back}, unknown {unknown}, recovered {recovered}, replaced {replaced}, left {left}");
     }
 
     // The row under the pointer is drawn differently from the row at rest in each theme, by the colours themselves; in a contrast theme by the resources, which
