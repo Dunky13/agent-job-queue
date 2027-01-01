@@ -669,4 +669,68 @@ public sealed class SupervisorTests
         Assert.Equal(1, gate.CurrentCount);
         await supervisor.StopAsync().WaitAsync(Bound);
     }
+
+    // A start that is held until the test lets it go: what a scanner holding the image does to Process.Start.
+    private sealed class HeldLauncher : ISuperviseLauncher
+    {
+        private readonly TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public List<FakeSession> Launched { get; } = [];
+        public Task Entered => entered.Task;
+        public void Release() => release.TrySetResult();
+
+        public ISuperviseSession Launch(string executable)
+        {
+            var session = new FakeSession();
+            lock (Launched) Launched.Add(session);
+            entered.TrySetResult();
+            release.Task.Wait();
+            return session;
+        }
+    }
+
+    [Fact]
+    public async Task ASlowStartHoldsNothingTheWindowNeedsAndNeverBecomesTwoStarts()
+    {
+        var launcher = new HeldLauncher();
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new BuildRunner("7\n"), delay: (_, token) => Task.Delay(Timeout.Infinite, token));
+        var starting = supervisor.StartAsync();
+        await launcher.Entered.WaitAsync(Bound);
+        // The process is being started. Everything the window's thread takes the supervisor's lock for comes back at once, each read on another thread under a bound, so a call
+        // that waits for the start fails the test and does not hang it.
+        await Task.Run(() =>
+        {
+            _ = supervisor.Helpers;
+            _ = supervisor.Lines;
+            _ = supervisor.SuperviseProcessId;
+            _ = supervisor.SuperviseConfined;
+        }).WaitAsync(Bound);
+        // Retry and Check again while it starts ask for nothing more: there is one start.
+        await supervisor.RetryAsync().WaitAsync(Bound);
+        await supervisor.CheckAgainAsync().WaitAsync(Bound);
+        launcher.Release();
+        await starting.WaitAsync(Bound);
+        Assert.Single(launcher.Launched);
+        Assert.Equal(100, supervisor.SuperviseProcessId);
+        Assert.Equal(StopOutcome.Graceful, await supervisor.StopAsync().WaitAsync(Bound));
+        Assert.Single(launcher.Launched);
+    }
+
+    [Fact]
+    public async Task AProcessStartedAsAStopBeginsIsEndedAndNothingIsLeftRunning()
+    {
+        var launcher = new HeldLauncher();
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new BuildRunner("7\n"), delay: (_, token) => Task.Delay(Timeout.Infinite, token));
+        var starting = supervisor.StartAsync();
+        await launcher.Entered.WaitAsync(Bound);
+        var stopping = supervisor.StopAsync();
+        launcher.Release();
+        Assert.Equal(StopOutcome.NotRunning, await stopping.WaitAsync(Bound));
+        await starting.WaitAsync(Bound);
+        var session = Assert.Single(launcher.Launched);
+        Assert.True(session.Killed, "the process that started as the stop began was left running");
+        Assert.Equal(0, supervisor.SuperviseProcessId);
+        Assert.NotEqual(Startup.Ready, supervisor.Startup);
+        Assert.Single(launcher.Launched);
+    }
 }
