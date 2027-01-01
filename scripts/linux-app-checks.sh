@@ -80,11 +80,12 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     # Several waiting jobs picked: the bar below the lists, wide and at the least width.
     capture queue-picked-wide 1400x800 "$appearance" --pick 102,103
     capture queue-picked-narrow 360x700 "$appearance" --pick 102,103
-    # The crash prompt, from a recorded entry (the window takes it as it offers it).
-    mkdir -p "$AGENT_QUEUE_TEST_BIN/crash"
+    # The crash prompt, from a recorded entry. The test binaries' folder is read-only in the containers.
+    crash=$(mktemp -d)
     printf '{"at":%s,"version":"0.1.0","build":7,"location":"src/ui.rs:100:5","functions":["agent_queue::ui::Shell::render_at","<agent_queue::ui::Shell>::refresh::{{closure}}"]}' \
-      "$(date +%s)" >"$AGENT_QUEUE_TEST_BIN/crash/crash.json"
-    capture crash-prompt 1000x700 "$appearance" --crash "$AGENT_QUEUE_TEST_BIN/crash"
+      "$(date +%s)" >"$crash/crash.json"
+    capture crash-prompt 1000x700 "$appearance" --crash "$crash"
+    rm -rf "$crash"
   done
   # The System row group (WP10): the System page, and the Queue page with its controls and the host meters, from Go's status of a
   # Linux host, light and dark, wide and narrow. The advice is the Mac's own recorded reading.
