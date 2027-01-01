@@ -477,7 +477,8 @@ public sealed class SetupTests
         var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, runner,
             delay: (span, token) => span == HelperSupervisor.SetupPoll ? Task.CompletedTask : Task.Delay(Timeout.Infinite, token),
             setup: check.AskAsync,
-            launchGate: ending == Ending.GateNotFree ? new SemaphoreSlim(0, 1) : new SemaphoreSlim(1, 1), launchWait: TimeSpan.FromMilliseconds(1));
+            launchGate: ending == Ending.GateNotFree ? new SemaphoreSlim(0, 1) : new SemaphoreSlim(1, 1), launchWait: TimeSpan.FromMilliseconds(1),
+            exists: _ => ending != Ending.BuildMissing); // the program is there for every ending but the one that says it is not
         return (supervisor, launcher);
     }
 
@@ -524,7 +525,8 @@ public sealed class SetupTests
         Assert.NotEqual(SetupKind.Checking, page!.Kind);
         var expected = ending switch
         {
-            Ending.BuildMissing or Ending.BuildUnreadable => SetupKind.Unavailable,
+            Ending.BuildMissing => SetupKind.Attention,
+            Ending.BuildUnreadable => SetupKind.Unavailable,
             Ending.BuildDiffers => SetupKind.Mismatch,
             Ending.SetupRequirement => SetupKind.Attention,
             Ending.SetupWaitRanOut => SetupKind.Stalled,
@@ -544,9 +546,27 @@ public sealed class SetupTests
             Assert.NotEmpty(supervisor.Message);
         }
         // The page's words for a build that is missing or differs are the startup line's, so the reason is never hidden behind a spinner.
-        if (ending is Ending.BuildMissing or Ending.BuildUnreadable or Ending.BuildDiffers) Assert.Equal(supervisor.Message, page.Message);
+        if (ending is Ending.BuildUnreadable or Ending.BuildDiffers) Assert.Equal(supervisor.Message, page.Message);
         Assert.DoesNotContain(told, state => state.Kind == SetupKind.Checking && state.Message == SetupWords.Checking); // the wait's reason is the one Checking a page may carry
         Assert.True(new SetupState(page.Kind, page.Message, page.Issues).ShowsPage(asked: false, visible: false) == (ending != Ending.Started));
+        await supervisor.StopAsync();
+    }
+
+    [Fact]
+    public async Task AMissingAgentHeavyNamesTheFileAndOffersTheRecoveriesGoOffersForOne()
+    {
+        // Go cannot be asked without agent-heavy.exe, so the app says it, with the words and the two recoveries Go has for a file of the installation that is not there.
+        var runner = new ThrowsFor(new ScriptedRunner((0, None)), build: new ClientException("Could not start agent-heavy.exe: The system cannot find the file specified."));
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, new Launcher(), runner, delay: (_, token) => Task.Delay(Timeout.Infinite, token), launchGate: new SemaphoreSlim(1, 1), exists: _ => false);
+        await supervisor.StartAsync();
+        var page = supervisor.Setup!;
+        Assert.Equal(SetupKind.Attention, page.Kind);
+        var issue = Assert.Single(page.Issues);
+        Assert.Equal(("Agent Queue is missing a file", "agent-heavy.exe is missing from the install folder. Run the installer again to put it back."), (issue.Title, issue.Detail));
+        Assert.Equal(Path.Combine("C:\\Agent Queue", "agent-heavy.exe"), issue.Path);
+        Assert.Equal(["download-release", "reveal"], issue.Actions.Select(a => a.Id));
+        Assert.Equal(["Download current release", "Show affected file"], issue.Actions.Select(a => a.Title));
+        Assert.Equal("Setup needs attention: Agent Queue is missing a file", supervisor.Message);
         await supervisor.StopAsync();
     }
 

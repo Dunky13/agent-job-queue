@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -496,6 +497,11 @@ func installReportNoting(app string, location error, noted *[]string) installPre
 	real := installResolve(app)
 	for _, filename := range []string{chain.app, chain.heavy, chain.remote} {
 		if err := installInspectPayloadNoting(real, filepath.Join(real, filepath.Base(filename)), noted); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				// A program that is not there is said so, with its name; the system's own error is not something to tell a person. The recoveries are the same as for one that is there and unsound.
+				report.add("app-file", "Agent Queue is missing a file", filepath.Base(filename)+" is missing from the install folder. Run the installer again to put it back.", filename, "download-release", "reveal")
+				continue
+			}
 			report.add("app-file", "Agent Queue has a file that cannot be verified", filepath.Base(filename)+": "+err.Error(), filename, "download-release", "reveal")
 		}
 	}

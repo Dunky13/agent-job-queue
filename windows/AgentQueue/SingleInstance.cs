@@ -99,7 +99,7 @@ internal static class SingleInstance
         PipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
         PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None), PipeBufferBytes, PipeBufferBytes);
 
-    // An instance that is made after the app began to stop is closed at once, so none outlives the lock (Release closes the rest).
+    // An instance that is made after the app began to stop is closed at once, so none outlives the app.
     private static NamedPipeServerStream Track(NamedPipeServerStream pipe)
     {
         Live[pipe] = 0;
@@ -118,17 +118,11 @@ internal static class SingleInstance
     /// <summary>From here on a request is answered "quitting": the helpers are stopping and no window will be shown again.</summary>
     public static void BeginQuitting() => quitting = true;
 
+    /// <summary>Whether the app is stopping (a quit, or a failure that ends it).</summary>
+    public static bool IsQuitting => quitting;
+
     /// <summary>What the app does when the installer or the uninstaller asks it to quit (<see cref="QuitCommand"/>): it returns whether the quit was started.</summary>
     public static void AcceptQuit(Func<bool> quit) => quitApp = quit;
-
-    public static void Release()
-    {
-        Stop.Cancel();
-        // Every instance, waiting or being served, is closed before the lock is let go: a launch that takes the lock then finds the name free, and
-        // one that comes between sees the lock held. (A launch in the last instant before the process ends can still meet a name that is closing.)
-        foreach (var pipe in Live.Keys) pipe.Dispose();
-        held?.Dispose();
-    }
 
     private static async Task AcceptAsync(NamedPipeServerStream first, CancellationToken token)
     {
@@ -146,7 +140,7 @@ internal static class SingleInstance
             var connected = true;
             try { await current.WaitForConnectionAsync(token); }
             catch (IOException) { connected = false; } // a launch that went away as it came
-            token.ThrowIfCancellationRequested(); // the app is stopping: no new instance (Release has closed this one)
+            token.ThrowIfCancellationRequested(); // the app is stopping: no new instance (the process is ending)
             NamedPipeServerStream next;
             try
             {

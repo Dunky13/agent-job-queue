@@ -81,6 +81,8 @@ public sealed class HelperSupervisor : IAsyncDisposable
     private readonly Func<string?>? prepare;
     // Asked before every start of supervise (ADR 0014, decision 6): supervise starts only when Go says there is nothing to do. Null for a run that has no helpers.
     private readonly Func<CancellationToken, Task<SetupState>>? setup;
+    // Tells a build that cannot be read because agent-heavy.exe is not there from one that cannot be read for another reason. Null for a run that does not ask.
+    private readonly Func<string, bool>? exists;
     private readonly string installDirectory;
     private readonly int ownBuild;
     private readonly ISuperviseLauncher launcher;
@@ -111,8 +113,10 @@ public sealed class HelperSupervisor : IAsyncDisposable
 
     public HelperSupervisor(string installDirectory, int ownBuild, ISuperviseLauncher launcher, IProcessRunner runner,
         Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, TimeSpan? exitDrain = null,
-        Func<string?>? prepare = null, Func<CancellationToken, Task<SetupState>>? setup = null, SemaphoreSlim? launchGate = null, TimeSpan? launchWait = null)
+        Func<string?>? prepare = null, Func<CancellationToken, Task<SetupState>>? setup = null, SemaphoreSlim? launchGate = null, TimeSpan? launchWait = null,
+        Func<string, bool>? exists = null)
     {
+        this.exists = exists;
         this.launchGate = launchGate ?? ProcessLaunch.Gate;
         this.launchWait = launchWait ?? TimeSpan.FromSeconds(10);
         this.prepare = prepare;
@@ -259,6 +263,13 @@ public sealed class HelperSupervisor : IAsyncDisposable
                 // An unreadable build (a program missing, quarantined or damaged) is tried again at the throttle's pace and offers the way out, running the installer again; a real
                 // mismatch waits for the update to finish (Retry, or the next launch, tries again).
                 var unreadable = onDisk is null;
+                if (unreadable && exists is { } present && !present(Executable))
+                {
+                    // Go cannot be asked without agent-heavy.exe, so the page says in its own voice which file is missing and offers Go's two recoveries.
+                    var missing = SetupState.MissingFile("agent-heavy.exe", Executable);
+                    Refuse(byPerson, missing, SetupWords.TrayAttention(missing.Message), notRestored, retry: true, giveUp: false);
+                    return;
+                }
                 Refuse(byPerson, new SetupState(unreadable ? SetupKind.Unavailable : SetupKind.Mismatch, refusal, [], Blocking: true), refusal, notRestored, retry: unreadable, giveUp: !unreadable);
                 return;
             }
