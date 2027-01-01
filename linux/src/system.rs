@@ -472,6 +472,23 @@ impl Meter {
     }
 }
 
+/// A status page keeps its whole height. Its own scroller reports a least height of about 54 px (libadwaita 1.5), and a page that
+/// is taller than the window gives each child its least: the empty list under "Using the most", on any machine that has room, was
+/// squeezed to the top half of its icon, with its words gone. Without scrolling of its own its least height is its natural one.
+fn whole(page: &adw::StatusPage) {
+    fn walk(widget: &gtk::Widget) {
+        if let Some(scroller) = widget.downcast_ref::<gtk::ScrolledWindow>() {
+            scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Never);
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            walk(&c);
+            child = c.next_sibling();
+        }
+    }
+    walk(page.upcast_ref());
+}
+
 /// An app or category using much of the machine, with what to do about it (the Mac's `HogRow`). Rows open nothing.
 fn hog_row(hog: &Hog) -> (gtk::ListBoxRow, String) {
     let name = gtk::Label::builder()
@@ -593,12 +610,14 @@ impl System {
             group
         };
         let status = |icon: &str, title: &str, message: &str| {
-            adw::StatusPage::builder()
+            let page = adw::StatusPage::builder()
                 .icon_name(icon)
                 .title(title)
                 .description(words::platform(message))
                 .css_classes(["compact"])
-                .build()
+                .build();
+            whole(&page);
+            page
         };
 
         let unavailable_page = status(
@@ -959,6 +978,12 @@ impl System {
             self.hog_empty
                 .set_description(Some(&words::platform(message)));
         }
+    }
+
+    /// The empty list's status page, for the tests that look at its height.
+    #[doc(hidden)]
+    pub fn hogs_empty_page(&self) -> gtk::Widget {
+        self.hog_empty.clone().upcast()
     }
 
     fn advice_update(&self, view: &AdviceView) {

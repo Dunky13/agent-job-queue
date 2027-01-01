@@ -1370,6 +1370,23 @@ fn nothing_is_cut_off(app: &adw::Application) {
     shell.window.present();
     settle_first_layout(&shell);
     shell.render(parse_status(&read("status-linux.json")).expect("Go's status of a Linux host"));
+    // A machine that has room names no app under "Using the most": the empty list keeps its whole height in a window shorter than
+    // the page, where it was squeezed to the top half of its icon (libadwaita 1.5).
+    let mut roomy: Value = serde_json::from_slice(&read("status-linux.json")).unwrap();
+    roomy["scheduler"]["hogs"] = Value::Null;
+    shell.render(parse_status(roomy.to_string().as_bytes()).expect("a reading with no hogs"));
+    shell.window.set_default_size(960, 420);
+    shell.show(Page::System);
+    frames(&shell.window, 30);
+    let empty = shell.system_page().hogs_empty_page();
+    let (_, natural, _, _) = empty.measure(gtk::Orientation::Vertical, empty.width());
+    assert!(
+        empty.is_mapped() && empty.height() >= natural,
+        "the empty list under \"Using the most\" is {} px high and needs {natural}",
+        empty.height()
+    );
+    shell.render(parse_status(&read("status-linux.json")).expect("Go's status of a Linux host"));
+    shell.window.set_default_size(960, 700);
     let settings = gtk::Settings::default().expect("settings");
     let original = settings.gtk_xft_dpi();
     let decoration = shell.window.default_size().0 - shell.window.width();
