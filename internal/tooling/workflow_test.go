@@ -1,6 +1,7 @@
 package tooling
 
 import (
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"os"
@@ -269,6 +270,7 @@ fi
 		"windows-app":           {"dotnet build windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 -p:RestoreLockedMode=true", "dotnet publish windows/AgentQueue/AgentQueue.csproj", "./scripts/test-windows-app.ps1"},
 		"windows-app-supervise": {"go build -p 2 -trimpath -o windows/publish/agent-heavy.exe ./cmd/agent-heavy", "./scripts/test-windows-app-supervise.ps1"},
 		"windows-installer":     {"./scripts/test-windows-installer.ps1"},
+		"windows-update":        {"./scripts/test-windows-update.ps1"},
 		"windows-winget":        {"./scripts/test-winget-manifest.ps1"},
 		"tooling-tests":         {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
 		"macos-source-checks":   {"bash scripts/test-go-tooling.sh macos"},
@@ -311,7 +313,7 @@ fi
 		t.Errorf("windows-tests must run both partitions on windows-2022 and windows-2025: %s %v", windows.RunsOn, windows.Strategy.Matrix)
 	}
 	// The Windows app builds and launches on the hosted image the support floor names for new work.
-	for _, name := range []string{"windows-app-tests", "windows-app", "windows-app-supervise", "windows-installer", "windows-winget"} {
+	for _, name := range []string{"windows-app-tests", "windows-app", "windows-app-supervise", "windows-installer", "windows-update", "windows-winget"} {
 		if workflow.Jobs[name].RunsOn != "windows-2025" {
 			t.Errorf("%s must run on windows-2025: %s", name, workflow.Jobs[name].RunsOn)
 		}
@@ -602,7 +604,7 @@ func TestDistributionWorkflowTrustAndTopology(t *testing.T) {
 	if !strings.HasPrefix(ci.Concurrency.Group, "ci-") || !strings.Contains(ci.Concurrency.Group, "github.run_id") || dist.Concurrency.Group != "ci-${{ inputs.build_run_id || github.event.workflow_run.id }}" {
 		t.Fatal("distribution must share the original main CI run's concurrency lock")
 	}
-	for name, want := range map[string][]string{"notarize": {"source"}, "notarized-tests": {"source", "notarize"}, "publish": {"source", "notarize", "notarized-tests"}, "delivery": {"source", "publish", "notarize"}} {
+	for name, want := range map[string][]string{"notarize": {"source"}, "notarized-tests": {"source", "notarize"}, "publish": {"source", "notarize", "notarized-tests", "windows"}, "delivery": {"source", "publish", "notarize"}} {
 		if !reflect.DeepEqual(dist.Jobs[name].Needs, want) {
 			t.Errorf("%s gate topology: %v", name, dist.Jobs[name].Needs)
 		}
@@ -616,9 +618,9 @@ func TestDistributionWorkflowTrustAndTopology(t *testing.T) {
 			if j.Environment != "apple-signing" {
 				t.Error("signing environment missing")
 			}
-		} else if name == "delivery" {
+		} else if name == "delivery" || name == "windows-delivery" {
 			if j.Environment != "github-pages" {
-				t.Error("delivery must deploy through the github-pages environment")
+				t.Errorf("%s must deploy through the github-pages environment", name)
 			}
 		} else if name == "windows" {
 			// The certificate secret sits in this environment, so a branch cannot reach it (docs/windows-signing.md).
@@ -774,9 +776,170 @@ func TestDeliveryJobShapeAndPagesDeployment(t *testing.T) {
 	if upload.With["path"] != "${{ runner.temp }}/site" || !strings.Contains(verify.Run, "--output-dir \"$RUNNER_TEMP/site\"") || !strings.Contains(verify.Run, "--artifact-dir dist") {
 		t.Fatalf("assembled site must be uploaded and read back: %+v %+v", upload, verify)
 	}
-	for _, item := range []*step{deploy, verify} {
-		if len(item.Env) != 0 {
-			t.Errorf("step %q needs no environment: %v", item.Name, item.Env)
+	if len(deploy.Env) != 0 {
+		t.Errorf("step %q needs no environment: %v", deploy.Name, deploy.Env)
+	}
+	// The Mac's delivery only carries the live Windows feed, and only when the owner's repository variable is on (see TestWindowsFeedIsSwitchedOffWithoutTheOwnersVariable).
+	keep := map[string]string{"KEEP_WINDOWS_FEED": "${{ vars.WINDOWS_UPDATE_FEED == 'true' }}"}
+	if !reflect.DeepEqual(verify.Env, keep) || prepare.Env["KEEP_WINDOWS_FEED"] != keep["KEEP_WINDOWS_FEED"] {
+		t.Errorf("step %q needs only the carry switch: %v", verify.Name, verify.Env)
+	}
+}
+
+// The Windows update feed (ADR 0015) is on only by one explicit repository variable, WINDOWS_UPDATE_FEED=true: a secret or a committed key alone switches nothing on. It is its own job
+// after the Mac's delivery, so a missing or failed Windows build never holds up or changes the macOS feed and homepage; its private key reaches exactly one step of that job, by env,
+// never in a script; and what it signs is the installer its own run's windows job built, by the hash that job recorded.
+func TestWindowsFeedIsSwitchedOffWithoutTheOwnersVariable(t *testing.T) {
+	type step struct {
+		Name, Uses, Run, Shell, If, ID string
+		Env                            map[string]string
+	}
+	type job struct {
+		Needs       []string
+		If          string
+		Environment environmentName
+		Outputs     map[string]string
+		Steps       []step
+	}
+	var dist struct{ Jobs map[string]job }
+	readWorkflow(t, "distribution.yml", &dist)
+	raw, err := os.ReadFile("../../.github/workflows/distribution.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	// The key is named as a secret in exactly two places, each one env line of the Windows feed job: the presence test and the one step that signs. Inline in a script, in a
+	// comment's expression, through the secrets object or in any other job it would be a leak.
+	const key = "secrets.WINDOWS_UPDATE_ED_PRIVATE_KEY"
+	lines := regexp.MustCompile(`(?m)^ +[A-Z_]+: \$\{\{ `+regexp.QuoteMeta(key)+`( != '')? \}\}$`).FindAllString(text, -1)
+	if strings.Count(text, key) != 2 || len(lines) != 2 {
+		t.Errorf("the Windows update key must be named by exactly two env lines (%d mentions, %d env lines)", strings.Count(text, key), len(lines))
+	}
+	for _, leak := range []string{"toJSON(secrets)", "secrets[", "secrets.*", "WINDOWS_UPDATE_ED_PRIVATE_KEY=", "${WINDOWS_UPDATE_ED_PRIVATE_KEY"} {
+		if strings.Contains(text, leak) {
+			t.Errorf("the workflow reaches the secrets another way: %s", leak)
+		}
+	}
+	for name, j := range dist.Jobs {
+		for _, item := range j.Steps {
+			for variable, value := range item.Env {
+				if !strings.Contains(value, key) {
+					continue
+				}
+				switch {
+				case name == "windows-delivery" && item.Name == "Require the signing configuration" && variable == "HAS_WINDOWS_UPDATE_KEY" && value == "${{ "+key+" != '' }}":
+				case name == "windows-delivery" && item.Name == "Verify the release, sign both feeds and assemble the site" && variable == "WINDOWS_UPDATE_ED_PRIVATE_KEY" && value == "${{ "+key+" }}":
+				default:
+					t.Errorf("the Windows update key reached step %q of %s through %s", item.Name, name, variable)
+				}
+			}
+			if strings.Contains(item.Run, "WINDOWS_UPDATE_ED_PRIVATE_KEY") && name != "windows-delivery" {
+				t.Errorf("%s names the Windows key in a script", name)
+			}
+		}
+	}
+	// The Mac's delivery neither waits for the Windows build nor ever holds its key, and the Windows feed job comes after it and after the publication that holds the installer.
+	if slices.Contains(dist.Jobs["delivery"].Needs, "windows") {
+		t.Error("delivery must not wait for the Windows job")
+	}
+	wd := dist.Jobs["windows-delivery"]
+	for _, need := range []string{"source", "notarize", "publish", "delivery", "windows"} {
+		if !slices.Contains(wd.Needs, need) {
+			t.Errorf("windows-delivery must come after %s", need)
+		}
+	}
+	for _, want := range []string{"vars.WINDOWS_UPDATE_FEED == 'true'", "needs.delivery.result == 'success'", "needs.publish.outputs.windows == 'true'", "needs.windows.result == 'success'", "!cancelled()"} {
+		if !strings.Contains(wd.If, want) {
+			t.Errorf("windows-delivery must run only when %s: %s", want, wd.If)
+		}
+	}
+	if wd.Environment != "github-pages" {
+		t.Error("the Windows feed deploys through github-pages")
+	}
+	// A key or a file alone decides nothing: no condition of any job or step looks at the committed key or at a secret.
+	for name, j := range dist.Jobs {
+		conditions := []string{j.If}
+		for _, item := range j.Steps {
+			conditions = append(conditions, item.If)
+		}
+		for _, condition := range conditions {
+			if strings.Contains(condition, "update-public-key") || strings.Contains(condition, "hashFiles") || (strings.Contains(condition, "secrets.") && !strings.Contains(condition, "!=")) {
+				t.Errorf("%s switches on something other than the variable: %q", name, condition)
+			}
+		}
+	}
+	// publish waits for the Windows job and is never held by its failure.
+	publish := dist.Jobs["publish"]
+	if !slices.Contains(publish.Needs, "windows") || !strings.Contains(publish.If, "!cancelled()") || !strings.Contains(publish.If, "needs.notarized-tests.result == 'success'") || strings.Contains(publish.If, "needs.windows.result == 'success'") {
+		t.Errorf("publish must wait for windows without requiring it: %v %q", publish.Needs, publish.If)
+	}
+	for _, item := range publish.Steps {
+		if strings.HasPrefix(item.Name, "Download the Windows installer") || item.Name == "Stage only that installer" {
+			if !strings.Contains(item.If, "vars.WINDOWS_UPDATE_FEED == 'true'") || !strings.Contains(item.If, "needs.windows.outputs.signed == 'true'") {
+				t.Errorf("the installer is fetched into the release only for a signed build with the feed on: %+v", item)
+			}
+		}
+	}
+	// The Windows job looks at the switch itself, requires a signed build and a signer when it is on, and builds the app to trust the key only then.
+	windows := dist.Jobs["windows"]
+	for _, output := range []string{"installer_sha256", "installer_name", "signed", "feed", "update_public_key", "artifact_name"} {
+		if windows.Outputs[output] == "" {
+			t.Errorf("the windows job must report %s", output)
+		}
+	}
+	for _, item := range windows.Steps {
+		switch item.Name {
+		case "Look at the Windows update feed switch":
+			if item.ID != "feed" || !strings.Contains(item.Run, "-ne 'true'") || !strings.Contains(item.Run, "enabled=false") || !strings.Contains(item.Run, "WINDOWS_SIGNING_SIGNER") || !strings.Contains(item.Run, "WINDOWS_SIGNING_THUMBPRINT") ||
+				item.Env["WINDOWS_UPDATE_FEED"] != "${{ vars.WINDOWS_UPDATE_FEED }}" {
+				t.Errorf("the switch step: %+v", item)
+			}
+		case "Build the app and the helpers":
+			if !strings.Contains(item.Run, "if ($env:FEED_ENABLED -eq 'true') { $options.UpdatePublicKey") || !strings.Contains(item.Run, "$options.UpdateSigner = $env:UPDATE_SIGNER") || strings.Contains(item.Run, "update-public-key") {
+				t.Errorf("the app is built to trust the key and demand the signer only when the feed is on: %s", item.Run)
+			}
+		case "Record the installer's hash":
+			if !strings.Contains(item.Run, "is not signed") || item.ID != "hash" {
+				t.Errorf("a feed build must be signed, and its hash recorded for the later jobs: %+v", item)
+			}
+		}
+	}
+	// The Windows feed job signs the release's own asset, held to the windows job's hash, with the key the shipped app holds.
+	for _, item := range wd.Steps {
+		if item.Name == "Verify the release, sign both feeds and assemble the site" {
+			for _, want := range []string{"--windows-sha256 \"$WINDOWS_INSTALLER_SHA256\"", "--windows-installer \"$WINDOWS_INSTALLER\"", "--windows-public-key \"$WINDOWS_PUBLIC_KEY\""} {
+				if !strings.Contains(item.Run, want) {
+					t.Errorf("the signing step lacks %s", want)
+				}
+			}
+			if item.Env["WINDOWS_INSTALLER_SHA256"] != "${{ needs.windows.outputs.installer_sha256 }}" {
+				t.Errorf("the signing step must take the hash from this run's windows job: %v", item.Env)
+			}
+		}
+		if item.Name == "Fetch the installer of the release and the key its app trusts" && item.Env["UPDATE_PUBLIC_KEY"] != "${{ needs.windows.outputs.update_public_key }}" {
+			t.Errorf("the key must be the one the app was built with: %v", item.Env)
+		}
+	}
+	// Neither job that builds the tool reading the private keys restores a module cache.
+	for _, name := range []string{"delivery", "windows-delivery"} {
+		for _, item := range dist.Jobs[name].Steps {
+			if !strings.HasPrefix(item.Uses, "actions/setup-go@") {
+				continue
+			}
+			block := text[strings.Index(text, "\n  "+name+":\n"):]
+			if next := regexp.MustCompile(`\n  [a-z-]+:\n`).FindStringIndex(block[3:]); next != nil {
+				block = block[:next[0]+3]
+			}
+			if !strings.Contains(block, "cache: false") || strings.Contains(block, "cache: true") {
+				t.Errorf("%s restores a module cache", name)
+			}
+		}
+	}
+	// Until the owner commits the key, no Windows build is told to trust one: a committed key is one base64 line of a 32-byte key.
+	if body, err := os.ReadFile("../../packaging/windows/update-public-key.txt"); err == nil {
+		raw, decodeErr := base64.StdEncoding.DecodeString(strings.TrimSuffix(string(body), "\n"))
+		if decodeErr != nil || len(raw) != 32 || strings.Count(string(body), "\n") > 1 {
+			t.Errorf("packaging/windows/update-public-key.txt must be one base64 line of a 32-byte Ed25519 key")
 		}
 	}
 }
@@ -956,6 +1119,7 @@ func TestWindowsAndLinuxJobsCoverTheSupportedMatrix(t *testing.T) {
 		"windows-app":           {runsOn: "windows-2025", commands: []string{`./scripts/test-windows-app.ps1 -Publish windows/publish -Output "$env:RUNNER_TEMP/windows-app"`}},
 		"windows-app-supervise": {runsOn: "windows-2025", commands: []string{`./scripts/test-windows-app-supervise.ps1 -Publish windows/publish -Output "$env:RUNNER_TEMP/windows-app-supervise"`}},
 		"windows-installer":     {runsOn: "windows-2025", commands: []string{`./scripts/test-windows-installer.ps1 -Output "$env:RUNNER_TEMP/windows-installer"`}},
+		"windows-update":        {runsOn: "windows-2025", commands: []string{`./scripts/test-windows-update.ps1 -Output "$env:RUNNER_TEMP/windows-update"`}},
 		"windows-winget":        {runsOn: "windows-2025", commands: []string{`./scripts/test-winget-manifest.ps1 -Output "$env:RUNNER_TEMP/winget"`}},
 	} {
 		got, ok := workflow.Jobs[name]

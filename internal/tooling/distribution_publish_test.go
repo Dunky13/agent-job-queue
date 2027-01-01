@@ -92,7 +92,7 @@ case "$method $endpoint" in
   'PATCH repos/owner/project/releases/70')
     [ "$fields" = ' draft=false prerelease=true make_latest=false' ] || exit 99
     [ "${PUBLISH_FAIL:-}" != publish ] || exit 91
-    [ "$(jq length assets.json)" = 6 ] || exit 99
+    [ "$(jq length assets.json)" = "${PUBLISH_ASSETS:-6}" ] || exit 99
     jq '.draft=false | .immutable=true' release.json > release.new
     mv release.new release.json
     if [ "$(jq length refs.json)" = 0 ]; then
@@ -528,7 +528,123 @@ func TestDistributionPublishLeavesASupersededBuildToTheNewerBuild(t *testing.T) 
 	}
 	f = newPublishFixture(t)
 	f.publish(t, "", true, "GITHUB_OUTPUT="+outputs)
-	if data, _ := os.ReadFile(outputs); string(data) != "published=false\npublished=true\n" {
+	if data, _ := os.ReadFile(outputs); string(data) != "published=false\npublished=true\nwindows=false\n" {
 		t.Fatalf("a published build must enable delivery: %q", data)
+	}
+}
+
+// windowsInstaller makes the directory a windows job's installer comes in, and returns its directory and hash.
+func (f distributionFixture) windowsInstaller(t *testing.T, name string, body string) (string, string) {
+	t.Helper()
+	directory := filepath.Join(f.root, "windows")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.publishWrite(t, "windows/"+name, []byte(body))
+	return directory, fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+}
+
+func TestDistributionPublishCarriesTheWindowsInstallerIntoTheDraftOnlyWhenGivenItsHash(t *testing.T) {
+	t.Parallel()
+	const name = "Agent-Queue-Setup-0.1.0-x64.exe"
+	f := newPublishFixture(t)
+	directory, hash := f.windowsInstaller(t, name, "the signed installer")
+	outputs := filepath.Join(f.root, "outputs")
+	output, err := f.run(t, []string{"PUBLISH_ASSETS=7", "WINDOWS_INSTALLER_SHA256=" + hash, "GITHUB_OUTPUT=" + outputs}, "dist", directory)
+	if err != nil {
+		t.Fatalf("publishing with the installer failed: %v: %s", err, output)
+	}
+	calls := f.publishCalls(t)
+	if strings.Count(calls, "POST https://uploads.github.com/") != 7 || !strings.Contains(calls, "name="+name+"\n") {
+		t.Fatalf("the installer was not uploaded into the draft with the six assets:\n%s", calls)
+	}
+	before, _, _ := strings.Cut(calls, "PATCH repos/owner/project/releases/70\n")
+	if !strings.Contains(before, "name="+name+"\n") {
+		t.Fatalf("the installer was not in the draft before publication:\n%s", calls)
+	}
+	if data, _ := os.ReadFile(outputs); string(data) != "published=true\nwindows=true\n" {
+		t.Fatalf("delivery must be told the installer is in the release: %q", data)
+	}
+	if data, err := os.ReadFile(filepath.Join(f.root, "remote", name)); err != nil || string(data) != "the signed installer" {
+		t.Fatalf("the release holds other bytes than the windows job's: %v %q", err, data)
+	}
+	// The notes name the six macOS assets only, so a draft made without the installer is the same candidate.
+	var release map[string]any
+	data, _ := os.ReadFile(filepath.Join(f.root, "release.json"))
+	if err := json.Unmarshal(data, &release); err != nil || strings.Contains(release["body"].(string), "Setup") {
+		t.Fatalf("the notes changed with the installer: %v", err)
+	}
+}
+
+func TestDistributionPublishRefusesAnInstallerThatIsNotTheWindowsJobsBeforeAnyProviderAccess(t *testing.T) {
+	t.Parallel()
+	const name = "Agent-Queue-Setup-0.1.0-x64.exe"
+	for label, prepare := range map[string]func(f distributionFixture) (string, string){
+		"another hash": func(f distributionFixture) (string, string) {
+			d, _ := f.windowsInstaller(t, name, "an installer")
+			return d, strings.Repeat("a", 64)
+		},
+		"no hash": func(f distributionFixture) (string, string) {
+			d, _ := f.windowsInstaller(t, name, "an installer")
+			return d, ""
+		},
+		"a capital hash": func(f distributionFixture) (string, string) {
+			d, h := f.windowsInstaller(t, name, "an installer")
+			return d, strings.ToUpper(h)
+		},
+		"an unsigned name": func(f distributionFixture) (string, string) {
+			return f.windowsInstaller(t, "Agent-Queue-Setup-0.1.0-x64-unsigned.exe", "an installer")
+		},
+		"another version": func(f distributionFixture) (string, string) {
+			return f.windowsInstaller(t, "Agent-Queue-Setup-0.2.0-x64.exe", "an installer")
+		},
+		"an empty file": func(f distributionFixture) (string, string) { return f.windowsInstaller(t, name, "") },
+	} {
+		t.Run(label, func(t *testing.T) {
+			f := newPublishFixture(t)
+			directory, hash := prepare(f)
+			if _, err := f.run(t, []string{"PUBLISH_ASSETS=7", "WINDOWS_INSTALLER_SHA256=" + hash}, "dist", directory); err == nil {
+				t.Fatal("published an installer that is not the windows job's")
+			}
+			if calls := f.publishCalls(t); calls != "" {
+				t.Fatalf("a refused installer reached the provider:\n%s", calls)
+			}
+		})
+	}
+	// A second file beside it is refused too.
+	f := newPublishFixture(t)
+	directory, hash := f.windowsInstaller(t, name, "an installer")
+	f.publishWrite(t, "windows/extra.exe", []byte("x"))
+	if _, err := f.run(t, []string{"WINDOWS_INSTALLER_SHA256=" + hash}, "dist", directory); err == nil || f.publishCalls(t) != "" {
+		t.Fatal("published with a second file in the Windows directory", err)
+	}
+}
+
+func TestDistributionPublishLeavesAnImmutableReleaseAsItWasPublished(t *testing.T) {
+	t.Parallel()
+	const name = "Agent-Queue-Setup-0.1.0-x64.exe"
+	f := newPublishFixture(t)
+	f.publish(t, "", true)
+	// Published without the installer, it stays without: the run succeeds, uploads nothing and says no Windows asset is in the release.
+	directory, hash := f.windowsInstaller(t, name, "the signed installer")
+	outputs := filepath.Join(f.root, "outputs")
+	f.publishWrite(t, "calls", nil)
+	if output, err := f.run(t, []string{"WINDOWS_INSTALLER_SHA256=" + hash, "GITHUB_OUTPUT=" + outputs}, "dist", directory); err != nil {
+		t.Fatalf("a rerun over a release without the installer failed: %v: %s", err, output)
+	}
+	if calls := f.publishCalls(t); strings.Contains(calls, "POST") || strings.Contains(calls, "PATCH") {
+		t.Fatalf("an immutable release was written to:\n%s", calls)
+	}
+	if data, _ := os.ReadFile(outputs); string(data) != "published=true\nwindows=false\n" {
+		t.Fatalf("delivery must be told there is no Windows asset: %q", data)
+	}
+	// And one that carries the installer is not accepted by a run that was not given it.
+	g := newPublishFixture(t)
+	directory, hash = g.windowsInstaller(t, name, "the signed installer")
+	if output, err := g.run(t, []string{"PUBLISH_ASSETS=7", "WINDOWS_INSTALLER_SHA256=" + hash}, "dist", directory); err != nil {
+		t.Fatalf("publication failed: %v: %s", err, output)
+	}
+	if output, err := g.run(t, []string{"PUBLISH_ASSETS=7"}, "dist"); err == nil || !strings.Contains(output, "was not given") {
+		t.Fatalf("a run without the installer accepted a release that has one: %v: %s", err, output)
 	}
 }

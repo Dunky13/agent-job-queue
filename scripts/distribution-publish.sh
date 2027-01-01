@@ -6,7 +6,12 @@ export LC_ALL=C
 fail() { printf 'distribution-publish: %s\n' "$*" >&2; exit 1; }
 api() { gh api --hostname github.com "$@" || fail 'GitHub request failed; publication is unverified.'; }
 hash() { shasum -a 256 "$1" | awk '{print $1}'; }
-[[ $# == 1 && -d $1 && ! -L $1 ]] || fail 'Usage: distribution-publish.sh ASSETS_DIR'
+[[ ( $# == 1 || $# == 2 ) && -d $1 && ! -L $1 ]] || fail 'Usage: distribution-publish.sh ASSETS_DIR [WINDOWS_INSTALLER_DIR]'
+# The optional second directory holds the one signed Windows installer the windows job of this run built, and WINDOWS_INSTALLER_SHA256 is the hash that job
+# recorded for it. It is sent only by a run whose repository switch (WINDOWS_UPDATE_FEED) is on; without it the release is the six macOS assets, as before.
+windows_directory=${2:-}
+[[ -z $windows_directory || ( -d $windows_directory && ! -L $windows_directory && ${WINDOWS_INSTALLER_SHA256:-} =~ ^[a-f0-9]{64}$ ) ]] ||
+  fail 'The Windows installer directory needs the SHA-256 its windows job recorded.'
 [[ ${GITHUB_REPOSITORY:-} =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ &&
   ${BUILD_SHA:-} =~ ^[a-f0-9]{40}$ && ${BUILD_RUN_NUMBER:-} =~ ^[1-9][0-9]{0,8}$ &&
   ${BUILD_TAG:-} == "build-$BUILD_RUN_NUMBER-${BUILD_SHA:0:7}" ]] || fail 'Invalid release source identity.'
@@ -68,6 +73,18 @@ jq -e --arg version "$version" --arg zip "$archive_hash" --arg dmg "$(hash "$can
     .status == "Accepted" and (.submission_id | uuid) and (.archive_sha256 | hash)) and
   .stages[0].completed_sha256 == $zip and .stages[1].completed_sha256 == $dmg
 ' "$candidate/apple-notarization.json" >/dev/null || fail 'Public Apple evidence does not bind Accepted stages to this final candidate.'
+windows_name=
+if [[ -n $windows_directory ]]; then
+  windows_name="Agent-Queue-Setup-$version-x64.exe"
+  windows_entries=("$windows_directory"/*)
+  [[ ${#windows_entries[@]} == 1 && ${windows_entries[0]##*/} == "$windows_name" && -f ${windows_entries[0]} && ! -L ${windows_entries[0]} ]] ||
+    fail 'The Windows directory must hold exactly the signed installer of this version.'
+  (( $(wc -c < "${windows_entries[0]}") > 0 && $(wc -c < "${windows_entries[0]}") <= 300 * 1024 * 1024 )) || fail 'The Windows installer is empty or over its size limit.'
+  [[ $(hash "${windows_entries[0]}") == "$WINDOWS_INSTALLER_SHA256" ]] || fail 'The Windows installer is not the one its windows job built.'
+  cp "${windows_entries[0]}" "$candidate/$windows_name"
+  # After the macOS inventory above was frozen: the notes and the macOS checksums stay the six assets' own, so a draft made without the installer is still this candidate's.
+  names+=("$windows_name")
+fi
 {
   printf '%s\n\n%s\n\n' \
     "Automated app from validated main commit ${BUILD_SHA}. Includes Apple Silicon and Intel executables plus checksum-pinned release metadata." \
@@ -185,6 +202,18 @@ draft=$(jq -r '.draft' "$temporary/release")
 [[ $draft == true || -n $original_tag ]] || fail 'Public release tag is missing.'
 read_release
 [[ $(jq -r '.draft' "$temporary/release") == "$draft" ]] || fail 'Release visibility changed before verification.'
+# A published release is immutable: one that was published without the installer stays without it, and this run then publishes nothing Windows.
+if [[ $draft != true ]]; then
+  inventory "$repository/releases/$release_id/assets" "$temporary/probe"
+  windows_in_release=$(jq --arg name "Agent-Queue-Setup-$version-x64.exe" 'any(.[]; .name == $name)' "$temporary/probe")
+  if [[ -n $windows_name && $windows_in_release != true ]]; then
+    names=("${names[@]:0:${#names[@]}-1}")
+    rm -f "$candidate/$windows_name"
+    windows_name=
+  elif [[ -z $windows_name && $windows_in_release == true ]]; then
+    fail 'The release carries a Windows installer that this run was not given; run it with the Windows update feed switched on.'
+  fi
+fi
 remote_inventory
 verify_remote_bytes
 if [[ $draft == true ]]; then
@@ -229,4 +258,4 @@ jq -S 'sort_by(.id) | map({id,name,size,state})' "$temporary/remote" > "$tempora
 cmp -s "$temporary/current-inventory" "$temporary/previous-inventory" || fail 'Published release inventory changed.'
 verify_remote_bytes
 printf 'Verified immutable prerelease %s at %s.\n' "$BUILD_TAG" "$BUILD_SHA"
-[[ -z ${GITHUB_OUTPUT:-} ]] || printf 'published=true\n' >> "$GITHUB_OUTPUT"
+[[ -z ${GITHUB_OUTPUT:-} ]] || printf 'published=true\nwindows=%s\n' "$([[ -n $windows_name ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"

@@ -15,8 +15,8 @@ public partial class App
 {
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, revisited, elapsedStarted;
-    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof, phoneProof, permissionsProof, setupProof, assistProof, learningProof;
-    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted, phoneStarted, permissionsStarted, setupStarted, assistStarted, learningStarted;
+    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof, phoneProof, permissionsProof, updatesProof, setupProof, assistProof, learningProof;
+    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted, phoneStarted, permissionsStarted, updatesStarted, setupStarted, assistStarted, learningStarted;
 
     private void ShowRecordedStartup(string state)
     {
@@ -110,6 +110,8 @@ public partial class App
             if (options.ProvePhone && !RunPageProof(window.ProvePhoneAsync, ref phoneStarted, phoneProof, proof => phoneProof = proof)) return;
             if (options.Page == "permissions" && !window.PermissionsRead) return;
             if (options.ProvePermissions && !RunPageProof(window.ProvePermissionsAsync, ref permissionsStarted, permissionsProof, proof => permissionsProof = proof)) return;
+            if (options.Page == "updates" && (recordedUpdates is { Prepared: false } || !window.UpdatesRead)) return;
+            if (options.ProveUpdates && !RunPageProof(window.ProveUpdatesAsync, ref updatesStarted, updatesProof, proof => updatesProof = proof)) return;
             if (options.ProveSetup && !RunPageProof(window.ProveSetupAsync, ref setupStarted, setupProof, proof => setupProof = proof)) return;
             if (options.AwaitStartup && supervisor is not { Startup: Startup.Ready or Startup.Failed }) return;
             if (options.ProvePanel && !RunPageProof(ProvePanelAsync, ref panelStarted, panelProof, proof => panelProof = proof)) return;
@@ -165,6 +167,8 @@ public partial class App
                 ["learningListening"] = window.LearningListening,
                 ["permissions"] = window.PermissionsShown(),
                 ["permissionsProof"] = permissionsProof,
+                ["updates"] = window.UpdatesShown(),
+                ["updatesProof"] = updatesProof,
                 ["setup"] = window.SetupShown(supervisor),
                 ["setupProof"] = setupProof,
                 ["queueNotes"] = window.QueueNotes(),

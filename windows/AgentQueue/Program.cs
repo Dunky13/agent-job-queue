@@ -12,7 +12,8 @@ public static class Program
     [STAThread]
     public static int Main()
     {
-        var args = Environment.GetCommandLineArgs().Skip(1).ToList();
+        // A click on an update notification starts the app with Windows' argument for it; it is the request for the About and updates page, forwarded to a running app or shown by a new one.
+        var args = AgentQueue.Core.Shell.LaunchRequest.FromActivation(Environment.GetCommandLineArgs().Skip(1).ToList()).ToList();
         // The installer's and the uninstaller's request to the running app: no window, no XAML, never the app itself, and silent, because a message box
         // would stop a silent install (ADR 0015).
         if (AgentQueue.Core.Shell.QuitCommand.IsCommand(args))

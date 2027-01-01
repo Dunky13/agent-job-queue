@@ -134,7 +134,7 @@ internal sealed partial class TrayMenuHost
     private void Build()
     {
         var menu = new MenuFlyout { ShouldConstrainToRootBounds = false, Placement = FlyoutPlacementMode.TopEdgeAlignedLeft };
-        foreach (var item in TrayMenuItems.For(tray.Startup.Line, tray.Startup.CanRetry))
+        foreach (var item in TrayMenuItems.For(tray.Startup.Line, tray.Startup.CanRetry, tray.Updates))
         {
             if (item.Kind == TrayMenuKind.Separator)
             {

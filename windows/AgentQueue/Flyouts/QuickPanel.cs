@@ -45,7 +45,8 @@ internal sealed partial class QuickPanel
             id => Leaving(() => actions.OpenJob(id), $"job {id}"),
             () => Leaving(() => actions.OpenQueue(), "queue"),
             () => Leaving(() => actions.OpenSystem(), "system"),
-            actions.Retry);
+            actions.Retry,
+            () => Leaving(() => actions.InstallUpdate?.Invoke(), "updates"));
         elapsed.Tick += (_, _) => view?.Tick();
     }
 
@@ -141,6 +142,7 @@ internal sealed partial class QuickPanel
         monitor.PanelVisible = true;
         monitor.Changed += OnChanged;
         tray.StartupChanged += OnChanged;
+        tray.UpdatesChanged += OnUpdatesChanged;
         tray.DisplayChanged += OnDisplayChanged;
         elapsed.Start();
         panel.Attach();
@@ -182,6 +184,7 @@ internal sealed partial class QuickPanel
         window = created;
         handle = hwnd;
         view = new PanelView(monitor, actions);
+        view.SetUpdate(tray.Updates);
         frame = new Border { Child = view };
         window.Content = frame;
         frame.KeyDown += (_, args) =>
@@ -268,6 +271,11 @@ internal sealed partial class QuickPanel
         }
     }
 
+    private void OnUpdatesChanged()
+    {
+        if (!stopped) view?.SetUpdate(tray.Updates);
+    }
+
     private void Redraw()
     {
         var startup = tray.Startup is { Line.Length: > 0 } line ? new PanelStartup(line.Line, line.CanRetry) : null;
@@ -324,6 +332,7 @@ internal sealed partial class QuickPanel
         listening = false;
         monitor.Changed -= OnChanged;
         tray.StartupChanged -= OnChanged;
+        tray.UpdatesChanged -= OnUpdatesChanged;
         tray.DisplayChanged -= OnDisplayChanged;
         elapsed.Stop();
         monitor.PanelVisible = false;

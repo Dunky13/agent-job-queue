@@ -38,8 +38,20 @@
          -p:AgentQueueBuild=N, the same N linked into the Go binaries; an untracked build is 0, as in Go. -->
     <AgentQueueBuild Condition="'$(AgentQueueBuild)' == ''">0</AgentQueueBuild>
   </PropertyGroup>
+  <PropertyGroup>
+    <!-- What the updater needs of this build (ADR 0015). A release build passes -p:AgentQueueVersion, -p:AgentQueuePublished=true and -p:UpdatePublicKey (the base64 key of
+         packaging/windows/update-public-key.txt); without a key a published build says on its page that it cannot update, and never contacts the feed. -p:UpdateFeedUrl and
+         -p:UpdateSigner (the full Authenticode subject the installer must name) are optional; the feed defaults to the project's own. -->
+    <AgentQueueVersion Condition="'$(AgentQueueVersion)' == ''">$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../../VERSION').Trim())</AgentQueueVersion>
+    <AgentQueuePublished Condition="'$(AgentQueuePublished)' == ''">false</AgentQueuePublished>
+  </PropertyGroup>
   <ItemGroup>
     <AssemblyMetadata Include="AgentQueueBuild" Value="$(AgentQueueBuild)" />
+    <AssemblyMetadata Include="AgentQueueVersion" Value="$(AgentQueueVersion)" />
+    <AssemblyMetadata Include="AgentQueuePublished" Value="$(AgentQueuePublished)" />
+    <AssemblyMetadata Include="UpdatePublicKey" Value="$(UpdatePublicKey)" />
+    <AssemblyMetadata Include="UpdateFeedUrl" Value="$(UpdateFeedUrl)" />
+    <AssemblyMetadata Include="UpdateSigner" Value="$(UpdateSigner)" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\AgentQueue.Core\AgentQueue.Core.csproj" />

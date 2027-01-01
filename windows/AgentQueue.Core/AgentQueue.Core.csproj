@@ -7,6 +7,10 @@
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
   </PropertyGroup>
   <ItemGroup>
+    <!-- The updater (ADR 0015): NetSparkle's core in strict mode, with our own page. MIT, and its one dependency, Chaos.NaCl, is MIT too. -->
+    <PackageReference Include="NetSparkleUpdater.SparkleUpdater" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- The tests read what a Windows process cannot be needed for: the job-empty logic, the sizes and offsets of the Win32 structures, and the negative control of the handle test. -->
     <InternalsVisibleTo Include="AgentQueue.Core.Tests" />
   </ItemGroup>

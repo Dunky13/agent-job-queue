@@ -22,6 +22,7 @@ internal sealed partial class TrayFlyouts
         Panel = new QuickPanel(monitor, tray, actions);
         Menu = new TrayMenuHost(tray, kind => onCommand(kind switch
         {
+            TrayMenuKind.InstallUpdate => TrayCommand.InstallUpdate,
             TrayMenuKind.Retry => TrayCommand.Retry,
             TrayMenuKind.OpenWindow => TrayCommand.OpenWindow,
             TrayMenuKind.Settings => TrayCommand.Settings,

@@ -67,6 +67,21 @@ public sealed record LaunchRequest(string? Page, bool Setup, bool OpenWindow, bo
         return true;
     }
 
+    /// <summary>The argument Windows gives an unpackaged app that a notification starts (Windows App SDK: <c>----AppNotificationActivated:</c>, with nothing of the app's after it).</summary>
+    public const string NotificationActivation = "----AppNotificationActivated:";
+
+    /// <summary>
+    /// A launch that a notification of this app started, which is only ever about updates, is the request for the About and updates page, whether the app is running (the launch
+    /// forwards it) or is not (it opens on the page). Only that one argument alone is taken for it: mixed with any other, it is left as it is and refused as an option this app does
+    /// not take, and nothing else is ever translated.
+    /// </summary>
+    public static IReadOnlyList<string> FromActivation(IReadOnlyList<string> args) =>
+        args is [{ } only] && only.StartsWith(NotificationActivation, StringComparison.Ordinal) && only.Length <= NotificationActivation.Length + 64 && only.All(c => c is > ' ' and < '\u007f')
+            ? [PageFlag, UpdatesPageTitle]
+            : args;
+
+    public const string UpdatesPageTitle = "About and updates";
+
     /// <summary>The id of the page with this title, as a person types it.</summary>
     public static bool TryPageId(string title, out string id)
     {

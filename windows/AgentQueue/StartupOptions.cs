@@ -14,7 +14,8 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
     string? PhoneFixture, string? NotificationsFixture, bool ProvePhone, bool ProvePermissions,
     string? AssistFixture, string? AssistAnswer, bool AssistOpen, bool AssistSend, bool ProveAssist,
     string? LearningCatalog, string? LearningDetail, string? SelectGroup, bool ProveLearning,
-    string? SetupFixture, bool ProveSetup, bool SkipSetupCheck, bool OpenPanel, bool ProvePanel)
+    string? SetupFixture, bool ProveSetup, bool SkipSetupCheck, bool OpenPanel, bool ProvePanel,
+    string? UpdatesFixture = null, bool ProveUpdates = false)
 {
     /// <summary>What this launch asks of the app, which a second launch would send to a running one.</summary>
     public AgentQueue.Core.Shell.LaunchRequest Request => new(Page, Setup, OpenWindow, Background);
@@ -30,6 +31,8 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
         bool revisit = false, background = false, setup = false, openWindow = false, proveScheduling = false, proveGeneral = false, proveSetup = false, skipSetupCheck = false, openPanel = false, provePanel = false, proveAgents = false, agentsJournal = false, agentsHold = false, debugPlaceholder = false, provePhone = false, provePermissions = false, assistOpen = false, assistSend = false, proveAssist = false, proveSystem = false, awaitStartup = false, quitWhenJobRuns = false, openTrayMenu = false;
         int? quitGrace = null, openJob = null, windowWidth = null;
         DateTimeOffset? fixedNow = null;
+        string? updatesFixture = null;
+        var proveUpdates = false;
         string? setupFixture = null, assistFixture = null, assistAnswer = null, phoneFixture = null, notificationsFixture = null, commandLog = null, fixture = null, agentsFixture = null, agentsUnavailable = null, agentsRefuse = null, settingsFixture = null, loginFixture = null, adviceFixture = null, startupFixture = null, page = null, theme = null, confirm = null, report = null, culture = null;
         string? learningCatalog = null, learningDetail = null, selectGroup = null;
         var proveLearning = false;
@@ -61,6 +64,8 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
                 case "--prove-permissions": provePermissions = true; break;
                 case "--setup-fixture": setupFixture = Value(); break;
                 case "--prove-setup": proveSetup = true; break;
+                case "--updates-fixture": updatesFixture = Value(); break;
+                case "--prove-updates": proveUpdates = true; break;
                 case "--skip-setup-check": skipSetupCheck = true; break;
                 case "--assist-fixture": assistFixture = Value(); break;
                 case "--assist-answer": assistAnswer = Value(); break;
@@ -114,6 +119,9 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
         if (notificationsFixture is not (null or "available" or "offForApp" or "offForUser" or "offByPolicy" or "notAvailable" or "unknown" or "live")) throw new ArgumentException("--notifications-fixture is available, offForApp, offForUser, offByPolicy, notAvailable, unknown or live (Windows' own answer on this machine).");
         if (provePhone && (page != "phoneAccess" || fixture is null || phoneFixture is null || report is null)) throw new ArgumentException("--prove-phone needs --page Phone access, --status-fixture, --phone-fixture and --smoke-report.");
         if (provePermissions && (page != "permissions" || fixture is null || phoneFixture is null || notificationsFixture is null || report is null)) throw new ArgumentException("--prove-permissions needs --page Permissions, --status-fixture, --phone-fixture, --notifications-fixture and --smoke-report.");
+        if (updatesFixture is not null && (page != "updates" || fixture is null)) throw new ArgumentException("--updates-fixture needs --page About and updates and --status-fixture.");
+        if (updatesFixture is not (null or "idle" or "current" or "available" or "checking" or "downloading" or "waiting" or "waiting-failed" or "failed" or "install-failed" or "last-install-failed" or "untracked" or "pull-request" or "no-key")) throw new ArgumentException("--updates-fixture is idle, current, available, checking, downloading, waiting, waiting-failed, failed, install-failed, last-install-failed, untracked, pull-request or no-key.");
+        if (proveUpdates && (updatesFixture != "idle" || report is null)) throw new ArgumentException("--prove-updates needs --updates-fixture idle and --smoke-report.");
         if (setupFixture is not null && fixture is null) throw new ArgumentException("--setup-fixture needs --status-fixture.");
         if (proveSetup && (setupFixture is null || report is null)) throw new ArgumentException("--prove-setup needs --setup-fixture and --smoke-report.");
         if (skipSetupCheck && (fixture is not null || startupFixture is not null || setupFixture is not null)) throw new ArgumentException("--skip-setup-check is for a run with real helpers only.");
@@ -131,6 +139,6 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
         if (theme is not (null or "light" or "dark")) throw new ArgumentException("--theme is light or dark.");
         if (confirm is not (null or "next" or "last" or "start" or "cancel")) throw new ArgumentException("--confirm is next, last, start or cancel.");
         return new StartupOptions(fixture, page, theme, confirm, report, revisit, fixedNow, awaitStartup, startupFixture, quitWhenJobRuns, quitGrace, openTrayMenu, openJob, culture is null ? null : System.Globalization.CultureInfo.GetCultureInfo(culture).Name, windowWidth, adviceFixture, proveSystem, background, settingsFixture, loginFixture, proveScheduling, proveGeneral, setup, openWindow, commandLog, agentsFixture, proveAgents, agentsUnavailable, agentsJournal, agentsHold, agentsRefuse, debugPlaceholder, phoneFixture, notificationsFixture, provePhone, provePermissions, assistFixture, assistAnswer, assistOpen, assistSend, proveAssist,
-            learningCatalog, learningDetail, selectGroup, proveLearning, setupFixture, proveSetup, skipSetupCheck, openPanel, provePanel);
+            learningCatalog, learningDetail, selectGroup, proveLearning, setupFixture, proveSetup, skipSetupCheck, openPanel, provePanel, updatesFixture, proveUpdates);
     }
 }

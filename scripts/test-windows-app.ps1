@@ -692,8 +692,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
         throw "${Name}: the quick panel proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$($proof.Seen | ConvertTo-Json -Compress)"
       }
-      # Exactly the checks the proof has (a count, so a check that silently does not run fails here): 63.
-      Assert-That ($checks.Count -eq 63) "the quick panel proof ran $($checks.Count) checks, expected 63."
+      # Exactly the checks the proof has (a count, so a check that silently does not run fails here): 65 (the proof walks Install Update in the panel's foot, two checks; #282 changes this count too, so whoever merges second adds both).
+      Assert-That ($checks.Count -eq 65) "the quick panel proof ran $($checks.Count) checks, expected 65."
       $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
       if ($failed.Count -gt 0) { throw "${Name}: the quick panel failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)" }
     }
@@ -825,6 +825,31 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read of the Permissions page failed." }
       $byName = @{}; foreach ($control in @($uia)) { if (-not $byName.ContainsKey($control.name)) { $byName[$control.name] = $control } }
       foreach ($expected in 'Refresh', 'Open Windows Security', 'Open Notification Settings') { Assert-That ($byName.ContainsKey($expected) -and [bool]$byName[$expected].enabled) "UI Automation has no usable button named '$expected': $(@($uia | ForEach-Object { $_.name }) -join ', ')." }
+    }
+    if ($Prove -in 'updates-state', 'updates') {
+      # Settings > About and updates over a recorded updater: what the page shows for each state in the process (the Mac's version display, the state in words, the buttons), the
+      # menu's lines, and the controls from outside it. The updater is the real session over a scripted engine, gate and installer; nothing here reads a network.
+      $updates = $result.updates
+      Assert-That ($null -ne $updates) 'the About and updates page reported nothing.'
+      Assert-That ($updates.fits -eq 'yes' -and $updates.horizontalScroll -eq 'no') "a control is outside the page's width (fits: $($updates.fits)) or the page scrolls sideways ($($updates.horizontalScroll))."
+      if ($Prove -eq 'updates') {
+        $proof = $result.updatesProof
+        Assert-That ($null -ne $proof) 'the About and updates page proof did not run.'
+        $checks = if ($proof.PSObject.Properties['Checks']) { @($proof.Checks.PSObject.Properties) } else { @() }
+        if ($proof.PSObject.Properties['Error'] -and $proof.Error) {
+          $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
+          $seenText = if ($proof.PSObject.Properties['Seen']) { $proof.Seen | ConvertTo-Json -Compress } else { '' }
+          throw "${Name}: the About and updates page proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
+        }
+        Assert-That ($checks.Count -ge 25) "the About and updates page proof ran $($checks.Count) checks, expected at least 25."
+        $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
+        if ($failed.Count -gt 0) { throw "${Name}: the About and updates page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.updates | ConvertTo-Json -Compress)" }
+      }
+      foreach ($key in $Login.Keys) { Assert-That ($updates.$key -eq $Login[$key]) "the About and updates page's $key is '$($updates.$key)', expected '$($Login[$key])'." }
+      $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Controls) | ConvertFrom-Json
+      if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read of the About and updates page failed." }
+      $byName = @{}; foreach ($control in @($uia)) { if (-not $byName.ContainsKey($control.name)) { $byName[$control.name] = $control } }
+      foreach ($expected in 'Open the releases page') { Assert-That ($byName.ContainsKey($expected) -and [bool]$byName[$expected].enabled) "UI Automation has no usable button named '$expected': $(@($uia | ForEach-Object { $_.name }) -join ', ')." }
     }
     if ($Prove -like 'setup-*') {
       # The setup page over a recorded answer of `setup next` (Go's own, native/tests/fixtures/setup-next-windows-*.json): what it shows in the process, then the controls from
@@ -1574,6 +1599,31 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "permissions-narrow-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $ready, '--notifications-fixture', 'available', '--window-width', '700') $false $false '' $false $false 'permissions-state' $windowsShifted $windowsNow 4 0 @{ firewallWord = 'Allowed'; notificationsWord = 'Available' }
   Invoke-Case "permissions-proof-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $ready, '--notifications-fixture', 'available', '--prove-permissions') $false $false '' $false $false 'permissions' $windowsShifted $windowsNow 4 0
   Invoke-Case "permissions-live-$theme" @('--theme', $theme, '--page', 'Permissions', '--phone-fixture', $ready, '--notifications-fixture', 'live') $false $false '' $false $false 'permissions-live' $windowsShifted $windowsNow 4 0
+  # Settings > About and updates over a recorded updater (the real session over a scripted engine, gate and installer): the placeholder it replaced, each state, narrow, the
+  # test-build page a real test-hook build shows (it never checks), and the page's own proof, which walks the whole flow with the keyboard and the pointer's controls.
+  $dot = [string][char]0x00B7
+  $ellipsis = [string][char]0x2026
+  $updatesVersion = "0.1.0 $dot build 6"
+  Invoke-Case "updates-before-$theme" @('--theme', $theme, '--page', '"About and updates"', '--debug-placeholder') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "updates-idle-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'idle') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ version = $updatesVersion; state = 'Idle'; checkEnabled = 'yes'; automatic = 'no'; automaticEnabled = 'yes'; line = '' }
+  Invoke-Case "updates-current-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'current') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ state = 'Current'; line = 'Agent Queue is up to date.' }
+  Invoke-Case "updates-available-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'available') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ state = 'Available'; line = "Agent Queue 0.2.0 $dot build 7 is available."; install = "Install Update 0.2.0 $dot build 7$ellipsis"; menu = "Install Update 0.2.0 $dot build 7$ellipsis|" }
+  Invoke-Case "updates-available-narrow-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'available', '--window-width', '700') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ state = 'Available' }
+  # The smallest width a window can be given: nothing is cut off and the page does not scroll sideways, at the width and with the long labels of an available update and a waiting one.
+  Invoke-Case "updates-available-smallest-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'available', '--window-width', '360') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ state = 'Available'; fits = 'yes'; horizontalScroll = 'no' }
+  Invoke-Case "updates-waiting-smallest-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'waiting', '--window-width', '360') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ state = 'Waiting'; fits = 'yes'; horizontalScroll = 'no' }
+  Invoke-Case "updates-checking-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'checking') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ state = 'Checking'; line = "Checking for updates$ellipsis"; barShown = 'yes'; barIndeterminate = 'yes'; checkEnabled = 'no' }
+  Invoke-Case "updates-downloading-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'downloading') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ state = 'Downloading'; barShown = 'yes'; barIndeterminate = 'no'; barValue = '37'; cancelShown = 'yes' }
+  Invoke-Case "updates-waiting-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'waiting') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ state = 'Waiting'; line = 'Update ready: waiting for starting jobs before it restarts'; cancelShown = 'yes'; menu = '|Update ready: waiting for starting jobs before it restarts' }
+  Invoke-Case "updates-waiting-failed-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'waiting-failed') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ state = 'Waiting'; line = 'Update ready: could not check the queue before it restarts. Trying again' }
+  Invoke-Case "updates-failed-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'failed') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ state = 'Failed'; failure = 'Could not check for updates. The update server could not be reached.'; checkEnabled = 'yes' }
+  Invoke-Case "updates-install-failed-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'install-failed') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ state = 'Failed'; failure = 'Could not install the update. The download does not carry the signature the update feed states for it. Agent Queue keeps running this build.' }
+  Invoke-Case "updates-last-install-failed-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'last-install-failed') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ lastInstall = "The update to 0.2.0 $dot build 7 did not finish installing. Agent Queue is still on this build." }
+  Invoke-Case "updates-untracked-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'untracked') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ version = "0.1.0 $dot untracked build"; state = 'Unavailable'; line = 'This is an untracked build. Only published builds check for updates.'; checkEnabled = 'no'; automaticEnabled = 'no'; intro = '' }
+  Invoke-Case "updates-pull-request-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'pull-request') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ version = "0.1.0 $dot build 6 (untracked)"; state = 'Unavailable'; checkEnabled = 'no' }
+  Invoke-Case "updates-no-key-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'no-key') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ state = 'Unavailable'; line = 'This build has no update signing key built in, so it never contacts the update feed.'; checkEnabled = 'no' }
+  Invoke-Case "updates-test-build-$theme" @('--theme', $theme, '--page', '"About and updates"') $false $false '' $false $false 'updates-state' $windowsShifted $windowsNow 4 0 @{ state = 'Unavailable'; line = 'This is a test build, which never checks for updates.'; checkEnabled = 'no' }
+  Invoke-Case "updates-proof-$theme" @('--theme', $theme, '--page', '"About and updates"', '--updates-fixture', 'idle', '--prove-updates') $false $false '' $false $false 'updates' $windowsShifted $windowsNow 4 0
   # Setup: Go's answers of `setup next` (written by TestWindowsSetupNextContractGolden), through the real page. A requirement, all is well (asked for with --setup), a start with a
   # sound install (nothing shown), each narrow, and the page's own proof, which presses Check again between the two answers and Done.
   $setupAsk = Join-Path $phoneFixtures 'setup-next-windows-ask.json'

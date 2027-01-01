@@ -31,6 +31,16 @@ The delivery job runs on `macos-15` from the exact automation commit of the dist
 
 A missing secret fails the job visibly and points here. Pull requests receive neither Pages permissions nor the Sparkle key.
 
+## The Windows feed
+
+The Windows update feed is switched on by one repository variable, `WINDOWS_UPDATE_FEED` set to `true` ([signing and winget](windows-signing.md#the-update-feed) has the owner's steps in order); a secret or a committed key alone switch nothing on. Off, this delivery is exactly the macOS delivery above and the summary says "Windows feed: not written by this run".
+
+On, three things change, none of them in the macOS job's way:
+
+- **The installer is part of the release.** The `windows` job builds and signs it and records its SHA-256; `publish` waits for that job (never requiring it) and, for a signed build, puts the installer into the draft release beside the six macOS assets before the release is published, because a published release is immutable. `distribution-publish.sh` takes it as an optional second directory, accepts exactly one file named `Agent-Queue-Setup-<version>-x64.exe` with the hash the job recorded, and leaves the release notes and the macOS inventory as they were. A release that was already published without it stays without it.
+- **The macOS delivery carries the live Windows feed.** Pages replaces the whole site, so `delivery` runs `queue-pages prepare --windows-keep-live`: the live `appcast-windows.xml` and its signature are kept unchanged when the committed public key verifies them, and otherwise left out with a sentence in the summary. It signs nothing Windows and never sees the Windows key, and a missing or damaged Windows feed never fails it.
+- **The Windows feed is its own job, after it.** `windows-delivery` needs the macOS delivery, the publication and the `windows` job. It downloads the release's installer, requires its SHA-256 to be the one the `windows` job of this run recorded (`--windows-sha256`, checked again on the read-back), signs the feed and the installer with `WINDOWS_UPDATE_ED_PRIVATE_KEY`, verifies both with the public key the shipped app was built with before the site is assembled, and reads both back after deployment. It assembles the same site again; the macOS files come out byte for byte the same, and a newer build already live ends it with nothing deployed.
+
 ## One-time setup
 
 Key creation and Pages settings need the repository owner's GitHub session. Keep private key contents out of chat and source files.

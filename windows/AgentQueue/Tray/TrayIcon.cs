@@ -3,8 +3,8 @@ using static AgentQueue.Tray.NativeMethods;
 
 namespace AgentQueue.Tray;
 
-/// <summary>What the icon's menu can ask the app to do (the Mac's status item menu, without its update lines).</summary>
-internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3, Retry = 4 }
+/// <summary>What the icon's menu can ask the app to do (the Mac's status item menu).</summary>
+internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3, Retry = 4, InstallUpdate = 6 } // 5 is Stop waiting (the startup states), which lands beside this
 
 /// <summary>What the person did to the icon, which the quick panel and the themed menu answer.</summary>
 internal enum TrayGesture { Select, KeySelect, ContextMenu, ButtonDown, DoubleClick, Other }
@@ -32,6 +32,7 @@ internal sealed class TrayIcon : IDisposable
     private bool disposed;
     private string startupLine = "";
     private bool canRetry;
+    private AgentQueue.Core.Updates.TrayUpdateLines updateLines = AgentQueue.Core.Updates.TrayUpdateLines.None;
 
     /// <summary>
     /// Answers a gesture at a screen point (the anchor Windows sends, the pointer or the focused icon) and says whether it did. A gesture nobody answers falls
@@ -98,6 +99,20 @@ internal sealed class TrayIcon : IDisposable
         (startupLine, canRetry) = (line, retry);
         StartupChanged?.Invoke();
     }
+
+    /// <summary>The update lines the menu shows above its other items: Install Update while one waits, and the waiting line while Go's gate holds the restart (the Mac's menu).</summary>
+    public void SetUpdate(AgentQueue.Core.Updates.TrayUpdateLines lines)
+    {
+        if (updateLines == lines) return;
+        updateLines = lines;
+        UpdatesChanged?.Invoke();
+    }
+
+    /// <summary>Raised when the update lines change, for the quick panel, whose foot has Install Update.</summary>
+    public event Action? UpdatesChanged;
+
+    /// <summary>The update lines as the menu shows them, for the themed menu and the native one alike.</summary>
+    public AgentQueue.Core.Updates.TrayUpdateLines Updates => updateLines;
 
     private NotifyIconData Data(uint flags)
     {
@@ -221,11 +236,12 @@ internal sealed class TrayIcon : IDisposable
         var menu = CreatePopupMenu();
         try
         {
-            foreach (var item in AgentQueue.Core.Shell.TrayMenuItems.For(startupLine, canRetry))
+            foreach (var item in AgentQueue.Core.Shell.TrayMenuItems.For(startupLine, canRetry, updateLines))
             {
                 _ = item.Kind switch
                 {
                     AgentQueue.Core.Shell.TrayMenuKind.Separator => AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null),
+                    AgentQueue.Core.Shell.TrayMenuKind.InstallUpdate => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.InstallUpdate, item.Label),
                     AgentQueue.Core.Shell.TrayMenuKind.Retry => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Retry, item.Label),
                     AgentQueue.Core.Shell.TrayMenuKind.OpenWindow => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.OpenWindow, item.Label),
                     AgentQueue.Core.Shell.TrayMenuKind.Settings => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Settings, item.Label),

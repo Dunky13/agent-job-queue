@@ -32,6 +32,8 @@ internal sealed partial class PanelView
 
     internal string NotesText => notes.Visibility == Visibility.Visible ? notesText.Text : "";
 
+    internal string InstallUpdateText => installUpdate.Visibility == Visibility.Visible ? installUpdateText.Text : "";
+
     internal string StartupText => startup.IsOpen ? startup.Message : "";
 
     internal bool RetryShown => startup.IsOpen && retry.Visibility == Visibility.Visible;
