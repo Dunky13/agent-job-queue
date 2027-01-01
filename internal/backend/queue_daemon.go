@@ -233,6 +233,7 @@ type queueDaemon struct {
 	freezing       map[int]int
 	now            func() time.Time
 	reported       map[int]bool
+	unverified     map[unverifiedReport]bool
 	logOutput      io.Writer
 	// restartUntil is set from prepare-restart until cancel or timeout; dispatch is paused meanwhile.
 	restartUntil time.Time
@@ -521,25 +522,18 @@ func queuePublishedCode(j queueJob) int {
 // reportRow writes one line per row per daemon run. daemon.log is bounded only at
 // spawn, and tick repeats every 100 ms. The first report for a row stands.
 func (d *queueDaemon) reportRow(j queueJob) {
-	if !d.firstReport(j.id) {
+	if d.reported[j.id] {
 		return
 	}
+	if d.reported == nil {
+		d.reported = map[int]bool{}
+	}
+	d.reported[j.id] = true
 	status := "unreadable"
 	if name, _, e := TaskStatus(j.task); e == nil {
 		status = name
 	}
 	fmt.Fprintf(d.log(), "agent-heavy daemon: corrupted job %d: phase %s, status %s; settling it once no owned process remains\n", j.id, j.phase, status)
-}
-
-func (d *queueDaemon) firstReport(id int) bool {
-	if d.reported[id] {
-		return false
-	}
-	if d.reported == nil {
-		d.reported = map[int]bool{}
-	}
-	d.reported[id] = true
-	return true
 }
 
 func (d *queueDaemon) log() io.Writer {
@@ -549,12 +543,25 @@ func (d *queueDaemon) log() io.Writer {
 	return os.Stderr
 }
 
-// reportUnverified is reportRow for a running job whose worker cannot be verified. It is
-// once per job, not per cause: the cause lists the group's current processes, which change.
+// unverifiedReport is a job and whether its group was seen without a recorded member, so
+// a failed check that passes does not use up the line that names the group.
+type unverifiedReport struct {
+	id       int
+	orphaned bool
+}
+
+// reportUnverified logs a running job whose worker cannot be verified, at most twice per
+// daemon run. The cause's text is no key: it lists the group's processes, which change.
 func (d *queueDaemon) reportUnverified(j queueJob, cause error) {
-	if d.firstReport(j.id) {
-		fmt.Fprintf(d.log(), "agent-heavy daemon: job %d keeps its slot until its process group is verified or gone: %v\n", j.id, cause)
+	key := unverifiedReport{j.id, errors.Is(cause, errGroupOwnershipUnverified)}
+	if d.unverified[key] {
+		return
 	}
+	if d.unverified == nil {
+		d.unverified = map[unverifiedReport]bool{}
+	}
+	d.unverified[key] = true
+	fmt.Fprintf(d.log(), "agent-heavy daemon: job %d keeps its slot until its process group is verified or gone: %v\n", j.id, cause)
 }
 
 // finish records a command's result. A row the store refuses is settled and logged.

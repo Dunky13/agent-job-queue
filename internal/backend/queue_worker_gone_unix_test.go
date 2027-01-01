@@ -203,6 +203,7 @@ func TestUnverifiedRunningRowDoesNotStopTheQueue(t *testing.T) {
 	transitionCommand(t, s, 2, "queued")
 	transitionCommand(t, s, 3, "queued")
 	d.serving = true
+	d.reportUnverified(transitionRow(t, s, 0), errors.New("a check that failed once"))
 	tick := func() {
 		t.Helper()
 		if err := d.serveTick(false); err != nil {
@@ -234,8 +235,8 @@ func TestUnverifiedRunningRowDoesNotStopTheQueue(t *testing.T) {
 	}
 	go func() { _ = member.Wait() }()
 	tick()
-	if count := strings.Count(output.String(), "job 0 keeps its slot"); count != 1 {
-		t.Fatalf("the job must be logged once, got %d: %q", count, output.String())
+	if count := strings.Count(output.String(), errGroupOwnershipUnverified.Error()); count != 1 {
+		t.Fatalf("the unverified group must be logged once, got %d: %q", count, output.String())
 	}
 
 	if err := signalProcessGroup(pgid, syscall.SIGKILL); err != nil {

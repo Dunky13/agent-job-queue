@@ -9,7 +9,7 @@ After Resume nothing started and finished jobs stayed on "Finishing cleanup" for
 ## The change
 
 - `tick` in `internal/backend/queue_daemon.go` treats a running job it cannot verify as it already treated a corrupted one: the job keeps its slot, nothing is signalled or settled, and the pass goes on to the other jobs. It settles (130 if cancelled, else 125) once the group is gone.
-- The job is logged once per daemon run instead of ten times a second.
+- The job is logged at most twice per daemon run (once for an unverified group, once for any other failed check) instead of ten times a second.
 - After an update restart, a job that cannot be verified on the first pass, for a lasting or a passing reason, no longer keeps the adoption open. If its worker was lost during the update, its log no longer says so; it still reports 125.
 
 ## Evidence
