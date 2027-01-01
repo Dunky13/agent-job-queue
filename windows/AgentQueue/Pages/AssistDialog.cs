@@ -143,7 +143,7 @@ internal sealed partial class AssistDialog
         Render();
         // Go is asked once the dialog is on screen, so what it answers lands in a dialog whose buttons exist.
         dialog.Opened += (_, _) => Fault.Run(session.OpenAsync);
-        await dialog.ShowAsync();
+        await DialogGate.ShowAsync(dialog);
     }
 
     // The session says what changed from the thread it was changed on, which is this one unless a test or a callback says otherwise.

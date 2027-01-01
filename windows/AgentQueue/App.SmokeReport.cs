@@ -14,8 +14,8 @@ public partial class App
 {
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, revisited, elapsedStarted;
-    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof, phoneProof, permissionsProof, updatesProof, setupProof, assistProof;
-    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted, phoneStarted, permissionsStarted, updatesStarted, setupStarted, assistStarted;
+    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof, phoneProof, permissionsProof, updatesProof, setupProof, assistProof, learningProof;
+    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted, phoneStarted, permissionsStarted, updatesStarted, setupStarted, assistStarted, learningStarted;
 
     private void ShowRecordedStartup(string state)
     {
@@ -101,6 +101,9 @@ public partial class App
             // Ask agent over the recorded report, which the launch opens as a person would; with --assist-send, the answer too.
             if (options.AssistOpen && !window.AssistReady) return;
             if (options.ProveAssist && !RunPageProof(window.ProveAssistAsync, ref assistStarted, assistProof, proof => assistProof = proof)) return;
+            // Learning over Go's recorded groups, once its first read and the group the launch asked for are on screen.
+            if (options.Page == "learning" && options.LearningCatalog is not null && !window.LearningRead) return;
+            if (options.ProveLearning && !RunPageProof(window.ProveLearningAsync, ref learningStarted, learningProof, proof => learningProof = proof)) return;
             if (options.Page == "phoneAccess" && !window.PhoneRead) return;
             if (options.ProvePhone && !RunPageProof(window.ProvePhoneAsync, ref phoneStarted, phoneProof, proof => phoneProof = proof)) return;
             if (options.Page == "permissions" && !window.PermissionsRead) return;
@@ -156,6 +159,9 @@ public partial class App
                 ["phoneListening"] = window.PhoneListening,
                 ["assist"] = window.AssistShown(),
                 ["assistProof"] = assistProof,
+                ["learning"] = window.LearningShown(),
+                ["learningProof"] = learningProof,
+                ["learningListening"] = window.LearningListening,
                 ["permissions"] = window.PermissionsShown(),
                 ["permissionsProof"] = permissionsProof,
                 ["updates"] = window.UpdatesShown(),

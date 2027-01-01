@@ -1085,8 +1085,17 @@ jobs:
       - name: Check the pinned .NET SDK
         shell: pwsh
         run: ./scripts/check-windows-toolchain.ps1 -SkipInno -SkipWinget -ExpectedDotnet 10.0.405
+      # A test that never finishes is named: after five minutes the test host reports the tests it was running and leaves a small dump, kept only when the step fails.
       - name: Contract, client and mark tests (C#)
-        run: dotnet test windows/AgentQueue.Core.Tests --configuration Release -p:RestoreLockedMode=true
+        run: dotnet test windows/AgentQueue.Core.Tests --configuration Release -p:RestoreLockedMode=true --blame-hang --blame-hang-timeout 5m --blame-hang-dump-type mini --results-directory "$env:RUNNER_TEMP/core-test-results"
+      - name: Retain what the hung test run left
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Windows-core-tests-hang-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/core-test-results/**
+          if-no-files-found: ignore
+          retention-days: 7
 
   windows-app:
     name: Windows app build and launch (windows-2025)

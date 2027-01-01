@@ -135,8 +135,8 @@ public static class AssistApply
     /// The revision in the answer to a learning change, which every <c>profiles</c> operation answers with (the Learning detail), or null when the answer has none.
     /// A change Go accepted is applied whatever its answer says, so an answer this cannot read is not a failure: the sheet keeps its revision, and the next learning
     /// suggestion is refused as stale, in Go's words.
-    /// shortcut: reads one member of a larger answer and not all of it; the answer's whole shape is the Learning page's, which this app does not have yet, so
-    /// strict reading of it comes with that page. What it reads is strict: an object, with an integer revision.
+    /// shortcut: reads one member of a larger answer and not all of it, on purpose, as the Mac and Linux do; the Learning page reads the whole shape
+    /// itself. What it reads is strict: an object, with an integer revision.
     /// </summary>
     public static int? Revision(string raw)
     {
