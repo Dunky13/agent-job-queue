@@ -41,13 +41,15 @@ internal static class ConfirmDialog
             dialog.PrimaryButtonStyle = Ui.Style("AqDestructiveButtonStyle");
             Ui.MakeDestructive(dialog);
         }
-        // Any press on the dialog is noted: a click on the action button began with one on it. The buttons mark these handled, so they are asked for anyway.
+        // Any press on the dialog is noted: a click on the action button began with one on it. The buttons mark these handled, so the pointer is asked for anyway.
         dialog.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => parts.Press.Begins()), handledEventsToo: true);
-        dialog.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, args) =>
+        // The key on its way down to the button: Enter clicks inside the button's own KeyDown, before that event comes back up to the dialog (Space and GamepadA
+        // click on release).
+        dialog.PreviewKeyDown += (_, args) =>
         {
             // A held key repeats, and a repeat is not a new press.
             if (args.Key is Windows.System.VirtualKey.Space or Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.GamepadA && !args.KeyStatus.WasKeyDown) parts.Press.Begins();
-        }), handledEventsToo: true);
+        };
         dialog.PrimaryButtonClick += (_, args) => args.Cancel = !parts.Press.Counts();
         return dialog;
     }
