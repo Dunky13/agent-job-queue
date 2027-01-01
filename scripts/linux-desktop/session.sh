@@ -95,6 +95,15 @@ case ${1:-} in
         in_session bash -c 'nohup gnome-shell --headless --wayland --unsafe-mode --virtual-monitor 1280x800 >/tmp/gnome-shell.log 2>&1 &'
         wait_for 'GNOME Shell on the bus' 60 in_session gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
           --method org.freedesktop.DBus.Peer.Ping
+        # A fresh shell opens the overview when it has finished starting: wait for that, and leave it, so the first window is not
+        # photographed behind it.
+        shell_is() { [[ $(in_session gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+          --method org.gnome.Shell.Eval "$1" 2>/dev/null) == *"'$2'"* ]]; }
+        wait_for 'the shell to finish starting' 60 shell_is 'Main.layoutManager._startingUp' false
+        for _ in 1 2 3 4 5 6 7 8; do
+          sleep 1
+          shell_is 'Main.overview.visible' true && { in_session python3 "$here/mutter-input.py" key Escape; break; }
+        done
         ;;
       kde)
         # KWin carries file capabilities (cap_sys_nice) that a container's bounding set does not have, so it will not even exec; it
