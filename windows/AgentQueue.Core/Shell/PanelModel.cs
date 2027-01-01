@@ -24,8 +24,21 @@ public static class PanelWords
     public const string QueueUnavailable = "Queue unavailable", ConnectionInterrupted = "Connection interrupted", ShowingLast = "Showing the last received queue. Actions are disabled.";
 }
 
-/// <summary>The helpers' startup line the icon's menu shows above its items ("Starting…", or a failure with Retry).</summary>
-public sealed record PanelStartup(string Line, bool CanRetry);
+/// <summary>
+/// The helpers' startup line the window, the quick panel and the icon's menu show: "Starting…", a failure with Retry, or, while a quit waits for them, a line with
+/// Stop waiting.
+/// </summary>
+public sealed record PanelStartup(string Line, bool CanRetry, bool CanStopWaiting = false)
+{
+    public const string Finishing = "Waiting for the helpers to finish…", Retry = "Retry", StopWaiting = "Stop waiting";
+
+    /// <summary>The line's one button, if it has one.</summary>
+    public string? Action => CanStopWaiting ? StopWaiting : CanRetry ? Retry : null;
+
+    public static PanelStartup From(Supervision.Startup state, string message, bool canStopWaiting) =>
+        canStopWaiting ? new(Finishing, CanRetry: false, CanStopWaiting: true)
+        : new(state is Supervision.Startup.Starting or Supervision.Startup.Failed ? message : "", state == Supervision.Startup.Failed);
+}
 
 /// <summary>
 /// What the quick panel says, decided from the status Go wrote and whether the last read failed: the same counts, the same top jobs and the same status words as the

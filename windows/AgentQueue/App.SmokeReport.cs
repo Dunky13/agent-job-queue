@@ -21,10 +21,9 @@ public partial class App
     private void ShowRecordedStartup(string state)
     {
         var failed = state == "failed";
-        var message = failed ? BuildPin.Refusal(8, 7)! : "Starting…";
-        var kind = failed ? Startup.Failed : Startup.Starting;
-        tray!.SetStartup(message, failed);
-        window!.ShowStartup(kind, message, () => Task.CompletedTask);
+        var line = PanelStartup.From(failed ? Startup.Failed : Startup.Starting, failed ? BuildPin.Refusal(8, 7)! : "Starting…", canStopWaiting: state == "stopping");
+        tray!.SetStartup(line);
+        window!.ShowStartup(line, () => Task.CompletedTask, () => Task.CompletedTask);
     }
 
     // What the quit proofs assert: how supervise ended (gracefully, or by force at the grace) and which processes were
@@ -140,8 +139,8 @@ public partial class App
                 ["inPlaceUpdate"] = inPlace,
                 ["reorder"] = reorder,
                 ["elapsedTick"] = elapsedTick,
-                ["bulk"] = bulk,
                 ["change"] = change,
+                ["bulk"] = bulk,
                 ["detail"] = detail,
                 ["pane"] = pane,
                 ["hiddenTimer"] = hiddenTimer,
@@ -175,6 +174,7 @@ public partial class App
                 ["startupMessage"] = supervisor?.Message,
                 ["startupDiagnostic"] = supervisor?.Diagnostic,
                 ["startupBar"] = window.StartupText,
+                ["startupAction"] = window.StartupAction,
                 ["selectionBar"] = window.SelectionText,
                 ["superviseProcessId"] = supervisor?.SuperviseProcessId,
                 ["superviseConfined"] = supervisor?.SuperviseConfined,
@@ -272,7 +272,6 @@ public partial class App
             }
             return false;
         }
-        if (detail is null)
         if (bulk is null)
         {
             if (!bulkStarted && window!.ProveBulkMoveAsync() is { } moving)
@@ -292,6 +291,7 @@ public partial class App
             }
             return false;
         }
+        if (detail is null)
         {
             // The job detail and its desktop requests, through the real controls; asynchronous, so it runs once and is waited for.
             if (!detailStarted && window!.ProveDetailAsync() is { } showing)

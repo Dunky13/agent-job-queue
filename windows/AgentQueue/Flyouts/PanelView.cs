@@ -16,7 +16,7 @@ using Windows.Foundation;
 namespace AgentQueue.Flyouts;
 
 /// <summary>What the panel's parts ask of the app: the Mac's panel opens the window, Settings, a job, the queue's page or System, and retries the helpers.</summary>
-internal sealed record PanelActions(Action OpenWindow, Action Settings, Action<int> OpenJob, Action OpenQueue, Action OpenSystem, Action Retry);
+internal sealed record PanelActions(Action OpenWindow, Action Settings, Action<int> OpenJob, Action OpenQueue, Action OpenSystem, Action Retry, Action StopWaiting);
 
 /// <summary>
 /// What the quick panel shows, drawn from a <see cref="PanelModel"/> and the status behind it: the Mac's menu bar panel (<c>MenuBarPanelView</c>) in the same order, the
@@ -75,8 +75,9 @@ internal sealed partial class PanelView : UserControl
         settings = Ui.Named(new Button { Content = new FontIcon { Glyph = "\uE713", FontSize = 14 }, Padding = new Thickness(Ui.Space(2)) }, PanelWords.Settings);
         ToolTipService.SetToolTip(settings, PanelWords.Settings);
         settings.Click += (_, _) => actions.Settings();
-        retry = Ui.Named(new Button { Content = "Retry" }, "Retry");
-        retry.Click += (_, _) => actions.Retry();
+        // The startup line's one button: Retry for a failure, Stop waiting while a quit waits for the helpers.
+        retry = Ui.Named(new Button { Content = PanelStartup.Retry }, PanelStartup.Retry);
+        retry.Click += (_, _) => (shown?.Startup?.CanStopWaiting == true ? actions.StopWaiting : actions.Retry)();
         startup.ActionButton = retry;
         resume = Ui.Named(new Button { Content = "Resume", Style = Ui.Style("AccentButtonStyle"), Visibility = Visibility.Collapsed }, "Resume queue");
         resume.Click += (_, _) => Fault.Run(() => ChangeAsync(QueueCommand.Resume, resumeState));
@@ -327,7 +328,12 @@ internal sealed partial class PanelView : UserControl
             startup.Message = line.Line;
             startup.Severity = line.CanRetry ? InfoBarSeverity.Error : InfoBarSeverity.Informational;
         }
-        retry.Visibility = model.Startup is { CanRetry: true } ? Visibility.Visible : Visibility.Collapsed;
+        retry.Visibility = model.Startup?.Action is null ? Visibility.Collapsed : Visibility.Visible;
+        if (model.Startup?.Action is { } offered)
+        {
+            retry.Content = offered;
+            AutomationProperties.SetName(retry, offered);
+        }
 
         // The pill: the dot and the status word in Go's tone (a running queue needs no word), then Go's count line.
         dot.Style = Ui.ToneStyle(model.StatusTone);

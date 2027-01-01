@@ -4,7 +4,7 @@ using static AgentQueue.Tray.NativeMethods;
 namespace AgentQueue.Tray;
 
 /// <summary>What the icon's menu can ask the app to do (the Mac's status item menu, without its update lines).</summary>
-internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3, Retry = 4 }
+internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3, Retry = 4, StopWaiting = 5 }
 
 /// <summary>What the person did to the icon, which the quick panel and the themed menu answer.</summary>
 internal enum TrayGesture { Select, KeySelect, ContextMenu, ButtonDown, DoubleClick, Other }
@@ -30,8 +30,7 @@ internal sealed class TrayIcon : IDisposable
     private string tooltip = "Agent Queue";
     private string state = "idle";
     private bool disposed;
-    private string startupLine = "";
-    private bool canRetry;
+    private AgentQueue.Core.Shell.PanelStartup startup = new("", CanRetry: false);
 
     /// <summary>
     /// Answers a gesture at a screen point (the anchor Windows sends, the pointer or the focused icon) and says whether it did. A gesture nobody answers falls
@@ -39,8 +38,8 @@ internal sealed class TrayIcon : IDisposable
     /// </summary>
     public Func<TrayGesture, int, int, bool>? Gesture { get; set; }
 
-    /// <summary>The helpers' startup line the menu and the panel show ("Starting…", or a failure), and whether Retry is offered with it.</summary>
-    public (string Line, bool CanRetry) Startup => (startupLine, canRetry);
+    /// <summary>The helpers' startup line the menu and the panel show, and what is offered with it.</summary>
+    public AgentQueue.Core.Shell.PanelStartup Startup => startup;
 
     /// <summary>Raised when the startup line changes.</summary>
     public event Action? StartupChanged;
@@ -91,11 +90,10 @@ internal sealed class TrayIcon : IDisposable
         Ensure(NIF_ICON | NIF_TIP | NIF_SHOWTIP);
     }
 
-    /// <summary>The helpers' startup line the menu shows above its items ("Starting…", or a failure), with Retry for a failure.</summary>
-    public void SetStartup(string line, bool retry)
+    public void SetStartup(AgentQueue.Core.Shell.PanelStartup value)
     {
-        if ((startupLine, canRetry) == (line, retry)) return;
-        (startupLine, canRetry) = (line, retry);
+        if (startup == value) return;
+        startup = value;
         StartupChanged?.Invoke();
     }
 
@@ -221,12 +219,13 @@ internal sealed class TrayIcon : IDisposable
         var menu = CreatePopupMenu();
         try
         {
-            foreach (var item in AgentQueue.Core.Shell.TrayMenuItems.For(startupLine, canRetry))
+            foreach (var item in AgentQueue.Core.Shell.TrayMenuItems.For(startup))
             {
                 _ = item.Kind switch
                 {
                     AgentQueue.Core.Shell.TrayMenuKind.Separator => AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null),
                     AgentQueue.Core.Shell.TrayMenuKind.Retry => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Retry, item.Label),
+                    AgentQueue.Core.Shell.TrayMenuKind.StopWaiting => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.StopWaiting, item.Label),
                     AgentQueue.Core.Shell.TrayMenuKind.OpenWindow => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.OpenWindow, item.Label),
                     AgentQueue.Core.Shell.TrayMenuKind.Settings => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Settings, item.Label),
                     AgentQueue.Core.Shell.TrayMenuKind.Quit => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Quit, item.Label),

@@ -291,6 +291,8 @@ try {
 
 # $Prove is the page proof the case asserts: 'system' (the System page's), 'scheduling', 'general' and 'agents' (theirs, with a UI Automation read of the controls), 'agent-rows' (the Agents page over the answer in $AgentsFile: its rows and switches read in the process and from outside it), 'agents-unavailable' (its first read failing with the injected sentence in $AgentsFile), 'agents-input' and 'agents-input-refused' (the same page driven by real key presses, read from the journal the app writes), 'meters' (the Queue page's meters and notes), 'hint' (its advice hint) or 'login' (a recorded sign-in state, which $Login describes: the switch, whether it can be used, whether Startup apps is offered and the sentence). $FixturePath and $Now
 # replace the Mac's recorded queue and its clock pin; $Jobs and $Rows are what that recording holds.
+# The startup line while a quit waits for the helpers (PanelStartup.Finishing).
+$finishingLine = 'Waiting for the helpers to finish…'
 function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false, [string]$Prove = '', [string]$FixturePath = '', [string]$Now = '', [int]$Jobs = 3, [int]$Rows = 3, [hashtable]$Login = @{}, [string]$AgentsFile = '') {
   $report = Join-Path $Output "$Name.json"
   # The side files a case writes beside its report (the journal, the release of a held change) go with it, so a rerun into the same directory starts clean.
@@ -328,7 +330,12 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     }
     Assert-That (-not $result.overflowHintShown) 'the first-run hint showed over the recorded status.'
     Assert-That ($result.overflowHintCloseName -eq 'Dismiss the notification area hint') "the first-run hint's close button is named '$($result.overflowHintCloseName)' to UI Automation, not for what it dismisses."
-    if ($StartupBar) { Assert-That ($result.startupBar -eq $StartupBar) "the window's startup bar says '$($result.startupBar)', expected '$StartupBar'." }
+    if ($StartupBar) {
+      Assert-That ($result.startupBar -eq $StartupBar) "the window's startup bar says '$($result.startupBar)', expected '$StartupBar'."
+      # The line's one button: Retry for a failure, Stop waiting while a quit waits for the helpers, none while they start.
+      $action = if ($StartupBar -eq $finishingLine) { 'Stop waiting' } elseif ($StartupBar -eq 'Starting…') { '' } else { 'Retry' }
+      Assert-That ($result.startupAction -eq $action) "the startup bar's button is '$($result.startupAction)', expected '$action'."
+    }
     $bar = if ($Arguments -contains '--pick-waiting') { '2 selected' } else { '' }
     if (-not $NoFixture -and -not $Revisit) { Assert-That ($result.selectionBar -eq $bar) "the selection bar says '$($result.selectionBar)', expected '$bar'." }
     if ($Dialog) { Assert-That ($result.openPopups -ge 1) 'the confirmation dialog is not open.' } else { Assert-That ($result.openPopups -eq 0) "a popup is open: $($result.openPopups)." }
@@ -357,6 +364,9 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$change.NoticeExpires) 'the change''s sentence stayed in the footer; the Mac clears it after five seconds.'
       Assert-That ([bool]$change.LayoutStable) 'the change''s sentence moved the page (the Mac''s footer keeps the list''s height).'
       Assert-That ([bool]$change.ErrorAnnounced) 'a failure was not said once to a screen reader.'
+      $bulk = $result.bulk
+      Assert-That ($null -ne $bulk) 'the proof of moving several jobs did not run.'
+      Assert-That (@($bulk.Failed).Count -eq 0) "moving several jobs: $(@($bulk.Failed) -join '; ')."
       $hidden = $result.hiddenTimer
       Assert-That ($null -ne $hidden) 'the hidden-window timer proof did not run.'
       Assert-That ([bool]$hidden.StoppedWhenHidden) 'the elapsed timer kept running while the window was hidden.'
@@ -366,9 +376,6 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$tick.Ticked) 'a running job''s elapsed time did not advance when the clock did.'
       Assert-That ([bool]$tick.Restored) 'the elapsed time did not return when the clock did.'
       Assert-That ($tick.Timer -ge 2) "the page's own timer ticked $($tick.Timer) times, expected at least 2."
-      $bulk = $result.bulk
-      Assert-That ($null -ne $bulk) 'the proof of moving several jobs did not run.'
-      Assert-That (@($bulk.Failed).Count -eq 0) "moving several jobs: $(@($bulk.Failed) -join '; ')."
       $detail = $result.detail
       Assert-That ($null -ne $detail) 'the job detail proof did not run.'
       if ($detail.PSObject.Properties['Error']) { throw "${Name}: the job detail proof stopped: $($detail.Error)" }
@@ -928,6 +935,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$flyout.open) "the $($flyout.kind) is not open."
       if ($flyout.kind -eq 'panel') {
         if ($StartupBar) { Assert-That ($flyout.startup -eq $StartupBar) "the quick panel's startup line says '$($flyout.startup)', expected '$StartupBar'." }
+        if ($StartupBar -eq $finishingLine) { Assert-That ($flyout.startupAction -eq 'Stop waiting') "the quick panel's startup button is '$($flyout.startupAction)'." }
         Assert-That ($null -ne $flyout.frame -and $flyout.frame.Width -gt 0 -and $flyout.frame.Height -gt 0) 'the quick panel has no window frame.'
         # Nothing scrolls while everything fits: the body can scroll only when the window had to be cut to the work area, or the body reached its 400.
         Assert-That ($flyout.scrolls -or $flyout.extent -ge 400 -or $flyout.scrollable -lt 0.5) "the quick panel can scroll $($flyout.scrollable) of a body $($flyout.extent) tall although everything fits."
@@ -936,9 +944,11 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       } else {
         $expected = @('Open Agent Queue|enabled', 'Settings…|enabled', '-', 'Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.|disabled', 'Quit Agent Queue|enabled')
         $got = @($flyout.rows | ForEach-Object { if ($_ -eq '-') { '-' } else { $parts = $_ -split '\|'; "$($parts[0])|$($parts[2])" } })
+        # While a quit waits for the helpers only Stop waiting and the quit note remain.
+        if ($StartupBar -eq $finishingLine) { $expected = @("$StartupBar|disabled", 'Stop waiting|enabled', '-', $expected[3]) }
         Assert-That ((@($got | Select-Object -Last $expected.Count) -join "`n") -eq ($expected -join "`n")) "the menu's rows are $($flyout.rows -join ' / ')."
         # While the helpers start or could not, their line is above the items, disabled, with Retry for a failure.
-        if ($StartupBar) { Assert-That ($got.Count -eq ($expected.Count + 3) -and $got[0] -eq "$StartupBar|disabled" -and $got[1] -eq 'Retry|enabled' -and $got[2] -eq '-') "the menu's startup rows are $($got[0..2] -join ' / ')." }
+        if ($StartupBar -and $StartupBar -ne $finishingLine) { Assert-That ($got.Count -eq ($expected.Count + 3) -and $got[0] -eq "$StartupBar|disabled" -and $got[1] -eq 'Retry|enabled' -and $got[2] -eq '-') "the menu's startup rows are $($got[0..2] -join ' / ')." }
       }
       Save-SettledScreen $Name
       return
@@ -1499,6 +1509,9 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "panel-menu-$theme" @('--theme', $theme, '--open-tray-menu') $false $false '' $false $true '' $windowsShifted $windowsNow 4 4
   Invoke-Case "panel-startup-failed-$theme" @('--theme', $theme, '--startup-fixture', 'failed', '--open-panel') $false $false 'The helpers on disk are build 8 but this app is build 7. Quit and reopen Agent Queue so the update can finish.' $true $true
   Invoke-Case "queue-$theme" @('--theme', $theme, '--revisit') $false $true
+  # Both waiting jobs picked: the checkboxes and the bar below the lists, also in a narrow window.
+  Invoke-Case "queue-selection-$theme" @('--theme', $theme, '--pick-waiting') $false
+  Invoke-Case "queue-selection-narrow-$theme" @('--theme', $theme, '--pick-waiting', '--window-width', '700') $false
   Invoke-Case "start-now-$theme" @('--theme', $theme, '--confirm', 'start') $true
   # The running job's detail beside the page, with its output: the Mac's inspector.
   Invoke-Case "job-detail-$theme" @('--theme', $theme, '--open-job', '101') $false
@@ -1511,9 +1524,6 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "queue-meters-$theme" @('--theme', $theme) $false $false '' $false $false 'meters' $windowsShifted $windowsNow 4 4
   # Settings > Scheduling over the status Go writes for a Windows host and the headroom Go writes: as it opens, with its proof (which leaves a refused value on
   # the page), and narrow. Settings > General in each state the registry can be in (the notice and the switch differ in each).
-  # Both waiting jobs picked: the checkboxes and the bar below the lists, also in a narrow window.
-  Invoke-Case "queue-selection-$theme" @('--theme', $theme, '--pick-waiting') $false
-  Invoke-Case "queue-selection-narrow-$theme" @('--theme', $theme, '--pick-waiting', '--window-width', '700') $false
   Invoke-Case "scheduling-$theme" @('--theme', $theme, '--page', 'Scheduling', '--settings-fixture', $settings) $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
   Invoke-Case "scheduling-refused-$theme" @('--theme', $theme, '--page', 'Scheduling', '--settings-fixture', $settings, '--prove-scheduling') $false $false '' $false $false 'scheduling' $windowsShifted $windowsNow 4 0
   Invoke-Case "scheduling-narrow-$theme" @('--theme', $theme, '--page', 'Scheduling', '--settings-fixture', $settings, '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
@@ -1600,6 +1610,10 @@ foreach ($theme in 'light', 'dark') {
   # No recorded queue behind them: the page says "Connecting to queue", which is what is on screen while the helpers start.
   Invoke-Case "startup-starting-$theme" @('--theme', $theme, '--startup-fixture', 'starting') $false $false 'Starting…' $true
   Invoke-Case "startup-failed-$theme" @('--theme', $theme, '--startup-fixture', 'failed') $false $false 'The helpers on disk are build 8 but this app is build 7. Quit and reopen Agent Queue so the update can finish.' $true
+  # A quit that waits for the helpers: Stop waiting in the window's bar, the quick panel and the menu.
+  Invoke-Case "startup-stopping-$theme" @('--theme', $theme, '--startup-fixture', 'stopping') $false $false $finishingLine $true
+  Invoke-Case "panel-stopping-$theme" @('--theme', $theme, '--startup-fixture', 'stopping', '--open-panel') $false $false $finishingLine $true $true
+  Invoke-Case "tray-menu-stopping-$theme" @('--theme', $theme, '--startup-fixture', 'stopping', '--open-tray-menu') $false $false $finishingLine $true $true
   # The notification-area menu, open: the startup line, Retry, the quit explanation and Quit.
   Invoke-Case "tray-menu-failed-$theme" @('--theme', $theme, '--startup-fixture', 'failed', '--open-tray-menu') $false $false 'The helpers on disk are build 8 but this app is build 7. Quit and reopen Agent Queue so the update can finish.' $true $true
 }

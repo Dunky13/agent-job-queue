@@ -34,6 +34,8 @@ internal sealed partial class PanelView
 
     internal string StartupText => startup.IsOpen ? startup.Message : "";
 
+    internal string StartupAction => startup.IsOpen && retry.Visibility == Visibility.Visible ? (string)retry.Content : "";
+
     internal bool RetryShown => startup.IsOpen && retry.Visibility == Visibility.Visible;
 
     internal string FailureTitle => failure.IsOpen ? failure.Title : "";

@@ -23,6 +23,7 @@ internal sealed partial class TrayFlyouts
         Menu = new TrayMenuHost(tray, kind => onCommand(kind switch
         {
             TrayMenuKind.Retry => TrayCommand.Retry,
+            TrayMenuKind.StopWaiting => TrayCommand.StopWaiting,
             TrayMenuKind.OpenWindow => TrayCommand.OpenWindow,
             TrayMenuKind.Settings => TrayCommand.Settings,
             TrayMenuKind.Quit => TrayCommand.Quit,
@@ -48,7 +49,8 @@ internal sealed partial class TrayFlyouts
 
     private bool Answer(TrayGesture gesture, int x, int y)
     {
-        if (stopped) return true;
+        // A quit that waits for the helpers still answers: Stop waiting is in the panel and the menu.
+        if (stopped && !tray.Startup.CanStopWaiting) return true;
         if (gesture != TrayGesture.ContextMenu) return Panel.OnGesture(gesture);
         Panel.CloseFor(PanelClosed.Menu);
         return Menu.Show(x, y);

@@ -116,7 +116,7 @@ internal sealed partial class TrayFlyouts
         Menu.Hide();
         await ProofKit.Bounded(closed, "the menu to close");
         var cold = new QueueMonitor(new PendingBackend { Fails = true });
-        var coldPanel = new QuickPanel(cold, tray, new PanelActions(() => { }, () => { }, _ => { }, () => { }, () => { }, () => { }));
+        var coldPanel = new QuickPanel(cold, tray, new PanelActions(() => { }, () => { }, _ => { }, () => { }, () => { }, () => { }, () => { }));
         _ = coldPanel.Select(PanelInput.Mouse);
         check("before the app's own first read the panel asks for none (it would only put an error beside Starting…)", cold.Error is null && !cold.HasOutcome && !cold.Started);
         coldPanel.CloseFor(PanelClosed.Escape);

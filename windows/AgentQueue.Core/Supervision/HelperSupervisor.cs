@@ -574,11 +574,28 @@ public sealed class HelperSupervisor : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Whether Stop waiting does something now: the app is stopping its helpers and one is finishing before it is forced. Go refuses the command at any other
+    /// time, also while only the phone service stops.
+    /// </summary>
+    public bool CanStopWaiting
+    {
+        get { lock (gate) return stopping && session is not null && helpers.Values.Any(h => h.Phase == "stopping"); }
+    }
+
     public async Task StopWaitingAsync()
     {
         ISuperviseSession? current;
         lock (gate) current = session;
-        if (current is not null) await current.SendAsync(SuperviseProtocol.Command.StopWaiting).ConfigureAwait(false);
+        if (current is null) return;
+        try
+        {
+            await current.SendAsync(SuperviseProtocol.Command.StopWaiting).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is IOException or ObjectDisposedException)
+        {
+            // The helpers finished first and supervise has closed its end: there is nothing left to stop waiting for.
+        }
     }
 
     public async Task SetPhoneAccessAsync(bool enabled)

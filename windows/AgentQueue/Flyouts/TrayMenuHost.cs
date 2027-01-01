@@ -134,7 +134,7 @@ internal sealed partial class TrayMenuHost
     private void Build()
     {
         var menu = new MenuFlyout { ShouldConstrainToRootBounds = false, Placement = FlyoutPlacementMode.TopEdgeAlignedLeft };
-        foreach (var item in TrayMenuItems.For(tray.Startup.Line, tray.Startup.CanRetry))
+        foreach (var item in TrayMenuItems.For(tray.Startup))
         {
             if (item.Kind == TrayMenuKind.Separator)
             {
@@ -146,7 +146,7 @@ internal sealed partial class TrayMenuHost
             // A disabled row takes no keyboard focus here, as a native menu's does, so its sentence is also the help text of the row the arrows do reach: the quit explanation on
             // Quit, and the startup line on Retry (or on Open Agent Queue while the helpers only start).
             if (item.Kind == TrayMenuKind.Quit) AutomationProperties.SetHelpText(entry, TrayMenuItems.QuitExplanation);
-            else if (item.Kind == TrayMenuKind.Retry || (item.Kind == TrayMenuKind.OpenWindow && tray.Startup is { Line.Length: > 0, CanRetry: false })) AutomationProperties.SetHelpText(entry, tray.Startup.Line);
+            else if (item.Kind is TrayMenuKind.Retry or TrayMenuKind.StopWaiting || (item.Kind == TrayMenuKind.OpenWindow && tray.Startup is { Line.Length: > 0, CanRetry: false })) AutomationProperties.SetHelpText(entry, tray.Startup.Line);
             var kind = item.Kind;
             entry.Click += (_, _) => chosen = kind;
             menu.Items.Add(entry);

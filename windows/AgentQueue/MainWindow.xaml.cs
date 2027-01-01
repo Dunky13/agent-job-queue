@@ -95,7 +95,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private Func<Task>? retryStartup;
+    private Func<Task>? startupAction;
     private SetupView? setupView;
     private SetupState? lastSetup;
     private readonly SetupPageState setupPage = new();
@@ -201,21 +201,25 @@ public sealed partial class MainWindow : Window
     /// The helpers' startup, as <c>supervise</c> reports it: "Starting…" while they come up, and a failure with its reason
     /// and Retry (the Mac shows the same in its status item menu). Nothing shows once they are ready.
     /// </summary>
-    internal void ShowStartup(Startup state, string message, Func<Task> retry)
+    internal void ShowStartup(PanelStartup line, Func<Task> retry, Func<Task> stopWaiting)
     {
-        retryStartup = retry;
-        StartupBar.IsOpen = state is Startup.Starting or Startup.Failed;
-        StartupBar.Severity = state == Startup.Failed ? InfoBarSeverity.Error : InfoBarSeverity.Informational;
-        StartupBar.Message = message;
-        StartupRetry.Visibility = state == Startup.Failed ? Visibility.Visible : Visibility.Collapsed;
+        startupAction = line.CanStopWaiting ? stopWaiting : retry;
+        StartupBar.IsOpen = line.Line.Length > 0;
+        StartupBar.Severity = line.CanRetry ? InfoBarSeverity.Error : InfoBarSeverity.Informational;
+        StartupBar.Message = line.Line;
+        StartupRetry.Content = line.Action ?? PanelStartup.Retry;
+        StartupRetry.Visibility = line.Action is null ? Visibility.Collapsed : Visibility.Visible;
         StartupBar.Visibility = StartupBar.IsOpen && !setupPage.Visible ? Visibility.Visible : Visibility.Collapsed;
     }
 
     internal string StartupText => StartupBar.IsOpen ? StartupBar.Message : "";
 
+    /// <summary>The startup line's button, for the launch check; empty when there is none.</summary>
+    internal string StartupAction => StartupBar.IsOpen && StartupRetry.Visibility == Visibility.Visible ? (string)StartupRetry.Content : "";
+
     private void OnStartupRetry(object sender, RoutedEventArgs args)
     {
-        if (retryStartup is { } retry) Fault.Run(retry);
+        if (startupAction is { } act) Fault.Run(act);
     }
 
     /// <summary>Opens a page by its id, as the notification-area menu's Settings does.</summary>
@@ -413,14 +417,14 @@ public sealed partial class MainWindow : Window
 
     internal Task<(bool Acquired, bool NoticeShown, bool FocusKept, bool CloseNamed, bool NoticeExpires, bool ErrorAnnounced, bool LayoutStable)>? ProveChangeAsync() => queuePage?.ProveChangeAsync();
 
-    // The same two steps closing the window and the tray's Open take.
-    internal (bool StoppedWhenHidden, bool RunningWhenShown)? ProveHiddenTimer() => queuePage?.ProveHiddenTimer(
-        HideToTray,
-        Reveal);
     internal Task<string[]>? ProveBulkMoveAsync() => queuePage?.ProveBulkMoveAsync();
 
     internal string SelectionText => queuePage?.SelectionText ?? "";
 
+    // The same two steps closing the window and the tray's Open take.
+    internal (bool StoppedWhenHidden, bool RunningWhenShown)? ProveHiddenTimer() => queuePage?.ProveHiddenTimer(
+        HideToTray,
+        Reveal);
 
     internal Task<QueuePage.DetailProof>? ProveDetailAsync() => queuePage?.ProveDetailAsync();
 

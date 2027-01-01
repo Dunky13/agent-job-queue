@@ -45,7 +45,8 @@ internal sealed partial class QuickPanel
             id => Leaving(() => actions.OpenJob(id), $"job {id}"),
             () => Leaving(() => actions.OpenQueue(), "queue"),
             () => Leaving(() => actions.OpenSystem(), "system"),
-            actions.Retry);
+            actions.Retry,
+            actions.StopWaiting);
         elapsed.Tick += (_, _) => view?.Tick();
     }
 
@@ -57,7 +58,7 @@ internal sealed partial class QuickPanel
     /// </summary>
     public bool OnGesture(TrayGesture gesture)
     {
-        if (stopped) return true;
+        if (stopped && !tray.Startup.CanStopWaiting) return true;
         switch (gesture)
         {
             case TrayGesture.ButtonDown:
@@ -270,7 +271,7 @@ internal sealed partial class QuickPanel
 
     private void Redraw()
     {
-        var startup = tray.Startup is { Line.Length: > 0 } line ? new PanelStartup(line.Line, line.CanRetry) : null;
+        var startup = tray.Startup is { Line.Length: > 0 } line ? line : null;
         view!.Show(PanelModel.From(monitor.Latest, monitor.Error, startup), monitor.Latest);
     }
 

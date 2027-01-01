@@ -115,7 +115,7 @@ public partial class App : Application, IDisposable
         tray = new TrayIcon(OnTrayCommand, () => window.RefreshIcon(), Fault.Report);
         // A left click on the icon opens the quick panel and a right click the themed menu; the window and the helpers' Retry are reached through the same commands as the menu's.
         flyouts = new TrayFlyouts(tray, monitor, new PanelActions(
-            () => window.Reveal(), () => window.ShowSettings(), id => window.ShowJob(id), () => window.ShowPage("queue"), () => window.ShowPage("system"), () => OnTrayCommand(TrayCommand.Retry)), OnTrayCommand);
+            () => window.Reveal(), () => window.ShowSettings(), id => window.ShowJob(id), () => window.ShowPage("queue"), () => window.ShowPage("system"), () => OnTrayCommand(TrayCommand.Retry), () => OnTrayCommand(TrayCommand.StopWaiting)), OnTrayCommand);
         var queue = DispatcherQueue.GetForCurrentThread();
         // A later launch's request, and any that waited while this one started, are served on this thread; the launch ends once it was.
         SingleInstance.AcceptRequests(request => Serve(queue, request));
@@ -177,6 +177,9 @@ public partial class App : Application, IDisposable
                 break;
             case TrayCommand.Retry:
                 if (supervisor is { } retrying) Fault.Run(retrying.RetryAsync);
+                break;
+            case TrayCommand.StopWaiting:
+                if (supervisor is { } finishing) Fault.Run(finishing.StopWaitingAsync);
                 break;
             case TrayCommand.Quit:
                 Fault.Run(() => QuitAsync(null));
@@ -244,9 +247,11 @@ public partial class App : Application, IDisposable
     private void OnSupervisorChanged()
     {
         if (supervisor is not { } helpers || tray is null) return;
-        var failed = helpers.Startup == Startup.Failed;
-        tray.SetStartup(helpers.Startup is Startup.Starting or Startup.Failed ? helpers.Message : "", failed);
-        window?.ShowStartup(helpers.Startup, helpers.Message, helpers.RetryAsync);
+        var line = PanelStartup.From(helpers.Startup, helpers.Message, helpers.CanStopWaiting);
+        tray.SetStartup(line);
+        // The wait is over: a panel or menu opened for Stop waiting has nothing left to offer.
+        if (Volatile.Read(ref quitting) == 1 && !line.CanStopWaiting) flyouts?.Stop();
+        window?.ShowStartup(line, helpers.RetryAsync, helpers.StopWaitingAsync);
         window?.ShowSetup(helpers.Setup, helpers.CheckAgainAsync, helpers.SuperviseProcessId != 0);
         if (helpers.Startup is Startup.Ready or Startup.Failed) StartMonitor();
         OnQueueChanged();

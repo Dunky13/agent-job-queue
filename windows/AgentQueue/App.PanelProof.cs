@@ -54,6 +54,7 @@ public partial class App
             ["scrollable"] = flyouts.Panel.View?.ScrollableHeight,
             ["extent"] = flyouts.Panel.View?.ExtentHeight,
             ["startup"] = flyouts.Panel.View?.StartupText,
+            ["startupAction"] = flyouts.Panel.View?.StartupAction,
             ["previous"] = flyouts.Panel.Previous.ToInt64(),
             ["dwm"] = flyouts.Panel.Handle == IntPtr.Zero ? null : FlyoutWindow.Frames.GetValueOrDefault(flyouts.Panel.Handle),
             ["panelHandle"] = flyouts.Panel.Handle.ToInt64(),
