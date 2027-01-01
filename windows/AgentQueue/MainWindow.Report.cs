@@ -9,7 +9,10 @@ namespace AgentQueue;
 
 public sealed partial class MainWindow
 {
-    private bool crashLooked, startupSettled;
+    private bool crashLooked, startupSettled, leaving;
+
+    /// <summary>A quit has begun: a crash not yet asked about stays unseen, for the next start.</summary>
+    internal void StopAsking() => leaving = true;
 
     // What the app and the computer are; the model is the maker's and the machine's, never the computer's name.
     private static ProblemReport Here()
@@ -52,7 +55,7 @@ public sealed partial class MainWindow
     private void LookForCrash()
     {
         if (crashLooked || !startupSettled || CrashFile is not { } file) return;
-        if (!AppWindow.IsVisible || setupPage.Visible)
+        if (leaving || !AppWindow.IsVisible || setupPage.Visible)
         {
             CrashDone();
             return;
@@ -79,8 +82,8 @@ public sealed partial class MainWindow
 #if TEST_HOOKS
         if (options.CrashBehindQuestion) _ = DialogGate.ShowAsync(new ContentDialog { XamlRoot = Root.XamlRoot, Title = "A question of the window", CloseButtonText = "Close" });
 #endif
-        // The window went, the setup page came or another question is open meanwhile: the crash stays unseen.
-        if (found.Offer is not null && (!AppWindow.IsVisible || setupPage.Visible || DialogGate.IsOpen(Root.XamlRoot)))
+        // A quit began, the window went, the setup page came or another question is open meanwhile: the crash stays unseen.
+        if (found.Offer is not null && (leaving || !AppWindow.IsVisible || setupPage.Visible || DialogGate.IsOpen(Root.XamlRoot)))
         {
             crashLooked = false;
             CrashDone();

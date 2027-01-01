@@ -245,6 +245,7 @@ public partial class App : Application, IDisposable
     private async Task QuitAsync(TimeSpan? grace)
     {
         if (Interlocked.Exchange(ref quitting, 1) == 1) return;
+        window?.StopAsking();
         SingleInstance.BeginQuitting(); // a launch from here on is told so, and does not start a second app beside this one
 #if TEST_HOOKS
         var alive = supervisor is { } known ? RecordHelpers(known) : null; // as they stand at the moment of quitting
@@ -312,7 +313,8 @@ public partial class App : Application, IDisposable
         if (line.CanStopWaiting) OpenPanelDuringTheWait();
 #endif
         window?.ShowSetup(helpers.Setup, helpers.CheckAgainAsync, helpers.SuperviseProcessId != 0);
-        if (helpers.Startup is Startup.Ready or Startup.Failed)
+        // A quit brings these changes too (Stop waiting), and starts nothing.
+        if ((helpers.Startup is Startup.Ready or Startup.Failed) && Volatile.Read(ref quitting) == 0)
         {
             StartMonitor();
             window?.StartupSettled();
