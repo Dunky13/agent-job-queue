@@ -10,5 +10,6 @@ RUN --mount=type=cache,target=/var/cache/apt --mount=type=cache,target=/var/lib/
       xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk adwaita-icon-theme librsvg2-common \
       gsettings-desktop-schemas dconf-gsettings-backend fonts-noto-core gnome-shell gnome-shell-extension-appindicator \
       mutter-common jq procps util-linux locales libglib2.0-bin \
+      libgl1-mesa-dri libegl-mesa0 libglx-mesa0 libgbm1 xdg-utils xwayland x11-xkb-utils xvfb x11-utils openbox xdotool imagemagick dex \
  && locale-gen en_US.UTF-8
 ENV LANG=en_US.UTF-8

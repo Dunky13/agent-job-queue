@@ -16,9 +16,5 @@ if ! docker inspect "$name" >/dev/null 2>&1; then
 fi
 docker start "$name" >/dev/null
 "$here/sync.sh" "$name"
-# Mesa for the software renderer; the images are minimal.
-if [[ $distro == ubuntu ]]; then
-  docker exec "$name" bash -c 'dpkg -s libgl1-mesa-dri >/dev/null 2>&1 || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libgl1-mesa-dri libegl-mesa0 libglx-mesa0 libgbm1 xdg-utils >/dev/null; }'
-fi
 docker exec "$name" /code/scripts/linux-desktop/stage.sh
 docker exec "$name" mkdir -p /opt/aq && docker exec "$name" cp -a /code/scripts/linux-desktop/. /opt/aq/
