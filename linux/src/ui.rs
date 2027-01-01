@@ -1555,8 +1555,24 @@ impl Shell {
     /// An entry from outside the window leaves no question up over what it shows (the Mac's `navigation.decline`).
     pub fn decline_question(&self) {
         if let Some(question) = self.question.take() {
-            question.dialog.force_close();
+            self.dismiss(question.dialog);
         }
+    }
+
+    /// Closes a dialog nobody answers any more. libadwaita 1.5 ignores a close until the dialog's second frame, which
+    /// would leave one just presented on screen with dead buttons, so it is asked again at each frame until it goes.
+    fn dismiss(&self, dialog: adw::AlertDialog) {
+        dialog.force_close();
+        if self.window.visible_dialog().as_ref() != Some(dialog.upcast_ref()) {
+            return;
+        }
+        self.window.add_tick_callback(move |window, _| {
+            if window.visible_dialog().as_ref() != Some(dialog.upcast_ref()) {
+                return glib::ControlFlow::Break;
+            }
+            dialog.force_close();
+            glib::ControlFlow::Continue
+        });
     }
 
     /// The page, not the sidebar, on a window too narrow for both: GTK says nothing when the selected row is chosen again.

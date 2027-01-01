@@ -119,9 +119,7 @@ pub fn the_window_says_what_the_macs_does(app: &adw::Application) {
     shell.open_detail(1);
     shell.menu_action("cancel", 2);
     shell.show_sidebar_only();
-    while !shell.question_shown() {
-        glib::MainContext::default().iteration(true);
-    }
+    // The question has had no frame yet, which libadwaita 1.5 cannot close at once.
     assert!(shell.window.visible_dialog().is_some());
     instance::serve(&shell, Request::Finished, true, None);
     while shell.window.visible_dialog().is_some() {
