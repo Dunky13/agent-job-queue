@@ -9,7 +9,7 @@ distro=$1 session=$2 tag=${3:-$2}
 export CACHE=${CACHE:-$HOME/.cache/aq-desktop}
 name=${AQ_DESKTOP_CONTAINER:-aq-desktop-session-$distro}
 bound=${BOUND:-1500}
-trap 'docker exec "$name" pkill -u 1000 >/dev/null 2>&1 || true; docker stop -t 5 "$name" >/dev/null 2>&1 || true' EXIT
+trap 'docker stop -t 5 "$name" >/dev/null 2>&1 || true' EXIT
 docker start "$name" >/dev/null
 docker exec "$name" bash -c 'rm -rf /opt/aq && mkdir -p /opt/aq && cp -a /code/scripts/linux-desktop/. /opt/aq/'
 docker exec "$name" /opt/aq/session.sh stop >/dev/null 2>&1 || true
@@ -32,5 +32,5 @@ timeout "$bound" docker exec "$name" bash -c "$script" || status=$?
 [[ $session == kde* ]] || timeout 60 docker exec "$name" /opt/aq/session.sh shot "/shots/$tag-end.png" >/dev/null 2>&1 || true
 # The compositor's and the shell's own words, next to the pictures.
 docker exec "$name" bash -c 'for log in gnome-shell kwin plasmashell kded xvfb openbox app; do [[ -s /tmp/$log.log ]] && cp "/tmp/$log.log" "/shots/$0-$log.log"; done; true' "$tag"
-echo "session $session on $distro ended with status $status; evidence in $CACHE/shots"
+echo "session $session on $distro ended with status $status (processes killed for memory in the container: $(docker exec "$name" sed -n 's/^oom_kill //p' /sys/fs/cgroup/memory.events 2>/dev/null)); evidence in $CACHE/shots"
 exit "$status"

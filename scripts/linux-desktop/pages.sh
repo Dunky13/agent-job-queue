@@ -39,7 +39,8 @@ capture() { # NAME SIZE ARGS
   done
   sleep 2 # the first layout and the page's own reads
   $session shot "/shots/$tag-$name-${size%%x*}.png" >/dev/null
-  pkill -u "$(id -u ubuntu 2>/dev/null || echo 1000)" -f 'agent-queue --fixture' || true
+  # The fixture's own id (session.sh fixture wrote it): its private bus ends with it, and the app with the bus.
+  kill "$(cat /run/user/1000/fixture.pid)" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
   sleep 1
 }

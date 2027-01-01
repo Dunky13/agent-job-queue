@@ -138,7 +138,9 @@ case ${1:-} in
     esac
     ;;
   stop)
-    pkill -u "$user" || true
+    # The session's processes, by their ids (nothing is matched by name).
+    # shellcheck disable=SC2046 # the ids are numbers, one word each
+    kill $(ps -u "$user" -o pid= 2>/dev/null) 2>/dev/null || true
     sleep 1
     rm -rf "${run:?}"/* "$home/.config/autostart" 2>/dev/null || true ;;
   # A recorded status on a private bus (the accessibility bus and the compositor socket live in the runtime directory, which a
@@ -146,7 +148,7 @@ case ${1:-} in
   fixture)
     shift
     # shellcheck disable=SC2016 # the variables are the session's, expanded by the bash it starts
-    in_session bash -c 'private=$(mktemp -d); chmod 700 "$private"; export WAYLAND_DISPLAY=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY XDG_RUNTIME_DIR=$private
+    in_session bash -c 'private=$(mktemp -d); chmod 700 "$private"; echo $$ >"$XDG_RUNTIME_DIR/fixture.pid"; export WAYLAND_DISPLAY=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY XDG_RUNTIME_DIR=$private
       exec dbus-run-session -- agent-queue "$@"' _ "$@" ;;
   *) sed -n '2,9p' "$0"; exit 2 ;;
 esac
