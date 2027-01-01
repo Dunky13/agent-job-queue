@@ -348,6 +348,23 @@ fn recorded(app: &adw::Application) {
     assert!(has(&after, &copy::source("Claude Code")));
     // Once answers show, Return must not ask again.
     assert!(!assist.send.has_css_class("suggested-action"));
+
+    // In a narrow window (400 px, the least the window allows less the X11 shadow's 10 px) the dialog's words wrap inside it: seen on GNOME 46 at 500 px, where "Nothing changes until you apply a
+    // suggestion." and the first suggestion ran past the right edge.
+    shell.window.set_default_size(400, 700);
+    super::frames(&shell.window, 40);
+    let mut cut = Vec::new();
+    let content = assist.dialog.child().expect("the dialog's content");
+    super::reaches_past_the_edge(&content, &shell.window, &mut cut);
+    let mut wide = Vec::new();
+    super::widest_minimums(&content, shell.window.width() - 24, &mut wide);
+    assert!(
+        cut.is_empty(),
+        "Ask agent reaches past the edge of a {} px window: {cut:?}\nwhat cannot be narrower: {wide:?}",
+        shell.window.width()
+    );
+    shell.window.set_default_size(960, 680);
+    super::frames(&shell.window, 20);
     // One Apply for each suggestion that is not a note, each with its own name.
     let applies = assist.apply_buttons();
     assert_eq!(applies.len(), 6);
