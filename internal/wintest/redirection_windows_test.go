@@ -223,7 +223,7 @@ func TestInstalledAppJobsFollowAJunctionTheUserMade(t *testing.T) {
 	if left := leftBehind(); code == 0 && len(left) > 0 {
 		t.Errorf("the uninstall of an install folder that became a junction exited with 0 and left %v", left)
 	}
-	// Put things back as they were, and finish the uninstall properly.
+	// Put things back as they were.
 	// Through the junction the uninstaller may have removed the folder, the junction with it.
 	if err := os.Remove(directory); err != nil && !os.IsNotExist(err) {
 		t.Fatalf("the junction could not be removed: %v", err)
@@ -233,13 +233,10 @@ func TestInstalledAppJobsFollowAJunctionTheUserMade(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(directory, "unins000.dat")); err == nil {
-		if code := remove("junction-uninstall"); code != 0 {
-			t.Fatalf("the uninstall exited with %d", code)
-		}
-	} else {
-		// The uninstall went through the junction and finished; what it could not delete through it (its own program) is the test's to clear.
-		_ = os.RemoveAll(directory)
+	// Through the junction the uninstaller finished (its registry entry is gone) but could not delete its own program and data file there: what it
+	// left is the test's to clear.
+	if err := os.RemoveAll(directory); err != nil {
+		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(120 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		if _, err := os.Stat(directory); os.IsNotExist(err) {
