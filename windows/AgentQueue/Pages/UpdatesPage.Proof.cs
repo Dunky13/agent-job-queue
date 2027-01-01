@@ -166,7 +166,7 @@ internal sealed partial class UpdatesPage
         Press(install);
         await Until(() => session.State == UpdateState.Starting, "the installer to start");
         UpdateLayout();
-        Check("the installer is looked at before the gate and checked again before it starts, then the app quits once", recorded.Setup.Checked == 1 && recorded.Setup.Started == 1 && recorded.Quits == 1);
+        Check("the installer is looked at before each ask of the gate (twice: the cancelled wait and this one) and started once, then the app quits once", recorded.Setup.Checked == 2 && recorded.Setup.Started == 1 && recorded.Quits == 1);
         Check("the page says the installer is starting and the app will reopen", line.Text == UpdateWords.Starting && !check.IsEnabled && install.Visibility == Visibility.Collapsed);
         Check("the update was marked as started for the next start to find installed or not", recorded.Settings.Settings.PendingBuild == 7);
 

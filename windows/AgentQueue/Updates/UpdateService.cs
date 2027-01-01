@@ -56,7 +56,7 @@ internal sealed class UpdateService : IDisposable
         var session = new UpdateSession(build, TestHooks, new NetSparkleSource(build, Path.Combine(local, "AgentQueue", "updates")),
             new UpdateInstaller(build, new ProcessInstallerLauncher(), new WindowsAuthenticode(), Environment.ProcessId),
             new UpdateGateProcess(Path.Combine(AppContext.BaseDirectory, "agent-heavy.exe"), new ProcessRunner()), new FileUpdateStore(Path.Combine(local, "AgentQueue", "app", "updates.json")),
-            installationIncomplete, () => DateTimeOffset.UtcNow, quit);
+            installationIncomplete, () => DateTimeOffset.UtcNow, () => queue.TryEnqueue(() => quit())); // the session quits from a worker thread; the app exits on the window's
         // A click arrives on a thread of Windows' choosing; the page opens on the window's.
         return new UpdateService(queue, session, new WindowsUpdateNotifier { Open = () => queue.TryEnqueue(() => openPage()) });
     }
