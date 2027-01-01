@@ -123,6 +123,15 @@ internal sealed partial class QuickPanel
         CloseFor(PanelClosed.Quit);
     }
 
+    /// <summary>The panel's window is closed for good (the app is quitting); the panel does not open again.</summary>
+    public void CloseWindow()
+    {
+        Stop();
+        var closing = window;
+        window = null;
+        closing?.Close();
+    }
+
     private void Leaving(Action then, string what)
     {
 #if TEST_HOOKS

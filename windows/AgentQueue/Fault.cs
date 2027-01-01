@@ -30,6 +30,20 @@ internal static class Fault
         Environment.Exit(1);
     }
 
+    /// <summary>Writes a line about how a quit went (a step that failed or did not finish) to the crash log, and carries on.</summary>
+    public static void Note(string line)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
+            File.AppendAllText(LogPath, $"{DateTimeOffset.Now:O} (handled) {line}{Environment.NewLine}");
+        }
+        catch (Exception logError) when (logError is IOException or UnauthorizedAccessException)
+        {
+            // A log that cannot be written changes nothing for the quit.
+        }
+    }
+
     /// <summary>Writes an exception the app has an answer to (a flyout that could not be built) to the crash log and carries on.</summary>
     public static void Log(Exception error)
     {

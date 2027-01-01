@@ -45,6 +45,10 @@ public static class Program
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
             _ = new App();
         });
+        // Application.Start returns only once the app's own quit has stopped the helpers and asked it to exit: the lock is given up last, and the process ends here,
+        // whatever thread is left.
+        SingleInstance.Release();
+        Environment.Exit(0);
         return 0;
     }
 }

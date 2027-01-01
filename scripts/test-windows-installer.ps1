@@ -85,13 +85,23 @@ function Wait-UninstallDone([string]$Directory) {
   Wait-Until { -not (Get-CimInstance Win32_Process -Filter "Name = '_unins.tmp'" | Where-Object { $_.CommandLine -like "*$Directory*" }) } 60 'the uninstaller copy to exit'
 }
 
+# Inno Setup leaves the temporary folder of a finished uninstall (%TEMP%\is-*-uninstall.tmp, with the copy of the uninstaller `_unins.tmp` that could not delete itself and the signal
+# `_unins-done.tmp`) by design: Setup.MainFunc.pas' DeleteResidualTempUninstallDirs removes those older than five minutes at the start of the next Setup or Uninstall run. What
+# this product must not do is add to them (a handle held by the quit command's child or by RemoveOurs would), so what a run leaves is compared with Inno's own two files.
+function Get-UninstallTemp { @(Get-ChildItem ([System.IO.Path]::GetTempPath()) -Directory -Filter 'is-*-uninstall.tmp' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }
+
 # -FolderStays: the folder holds files that are not the product's and is kept, the rest is gone.
 function Uninstall([string]$Directory, [string]$Log, [switch]$Silent, [switch]$FolderStays) {
   $remover = Join-Path $Directory 'unins000.exe'
   Assert-That (Test-Path $remover) "There is no uninstaller in $Directory."
+  $temporary = Get-UninstallTemp
   $code = Invoke-Setup $remover @() $Log -Silent:$Silent
   Assert-That ($code -eq 0) "The uninstaller exited with $code."
   Wait-UninstallDone $Directory
+  foreach ($made in @(Get-UninstallTemp | Where-Object { $temporary -notcontains $_ })) {
+    $extra = @(Get-ChildItem -Force $made | Where-Object { $_.Name -notin '_unins.tmp', '_unins-done.tmp' } | ForEach-Object { $_.Name })
+    Assert-That ($extra.Count -eq 0) "The uninstall left $made with $($extra -join ', '), which Inno Setup does not put there."
+  }
   if (-not $FolderStays) { Wait-Until { -not (Test-Path $Directory) } 60 "the uninstaller to remove $Directory" }
   Assert-That ((Old-Images $Directory).Count -eq 0) "Uninstall left renamed images: $((Old-Images $Directory).Name -join ', ')"
 }
