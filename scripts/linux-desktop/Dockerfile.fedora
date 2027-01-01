@@ -11,6 +11,6 @@ RUN --mount=type=cache,target=/var/cache/libdnf5 dnf install -y -q --setopt=inst
       gnome-shell mutter xdg-desktop-portal-gnome \
       plasma-workspace plasma-desktop kwin xdg-desktop-portal-kde spectacle \
       xorg-x11-server-Xvfb openbox xdotool ImageMagick xdpyinfo xrandr \
-      xorg-x11-server-Xwayland xkbcomp mesa-dri-drivers xdg-utils dex-autostart \
+      xorg-x11-server-Xwayland xkbcomp mesa-dri-drivers xdg-utils dex-autostart grim \
  && dnf clean all
 ENV LANG=en_US.UTF-8

@@ -101,6 +101,8 @@ case ${1:-} in
         # runs without them (no real-time priority, which a virtual output does not need).
         # The QPainter compositor (KWIN_COMPOSE=Q): on the virtual output the GL one died the moment Spectacle asked for a screenshot.
         setcap -r "$(command -v kwin_wayland)" 2>/dev/null || true
+        # Spectacle's screenshot through KWin's own service took the virtual KWin down; grim asks for a frame over the Wayland protocol.
+        command -v grim >/dev/null || dnf install -y -q grim >/dev/null 2>&1 || true
         in_session bash -c 'nohup env KWIN_COMPOSE=Q kwin_wayland --virtual --width 1280 --height 800 --socket wayland-0 --no-lockscreen --no-global-shortcuts >/tmp/kwin.log 2>&1 &'
         wait_for 'the Wayland socket' 60 test -S "$run/wayland-0"
         in_session bash -c 'nohup kded6 >/tmp/kded.log 2>&1 &'
@@ -124,7 +126,7 @@ case ${1:-} in
     case $(in_session printenv XDG_CURRENT_DESKTOP) in
       GNOME) in_session gdbus call --session --dest org.gnome.Shell.Screenshot --object-path /org/gnome/Shell/Screenshot \
                --method org.gnome.Shell.Screenshot.Screenshot false false "$2" ;;
-      KDE) in_session spectacle --background --nonotify --fullscreen --output "$2" ;;
+      KDE) in_session grim "$2" ;;
       *) in_session import -window root "$2" ;;
     esac
     ;;
