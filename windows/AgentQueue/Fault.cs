@@ -19,7 +19,8 @@ internal static class Fault
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
-            File.AppendAllText(LogPath, $"{DateTimeOffset.Now:O} {error}{Environment.NewLine}");
+            // The build the crash happened in, which the next start's report names (CrashLog reads this line).
+            File.AppendAllText(LogPath, $"{DateTimeOffset.Now:O} (version {AppBuild.Version} build {AppBuild.Number}) {error}{Environment.NewLine}");
         }
         catch (Exception logError) when (logError is IOException or UnauthorizedAccessException)
         {

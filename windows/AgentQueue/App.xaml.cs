@@ -176,6 +176,9 @@ public partial class App : Application, IDisposable
             case TrayCommand.Settings:
                 window?.ShowSettings();
                 break;
+            case TrayCommand.Report:
+                window?.ReportProblem();
+                break;
             case TrayCommand.Retry:
                 if (supervisor is { } retrying) Fault.Run(retrying.RetryAsync);
                 break;

@@ -4,7 +4,7 @@ using static AgentQueue.Tray.NativeMethods;
 namespace AgentQueue.Tray;
 
 /// <summary>What the icon's menu can ask the app to do (the Mac's status item menu, without its update lines).</summary>
-internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3, Retry = 4, StopWaiting = 5 }
+internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3, Retry = 4, StopWaiting = 5, Report = 6 }
 
 /// <summary>What the person did to the icon, which the quick panel and the themed menu answer.</summary>
 internal enum TrayGesture { Select, KeySelect, ContextMenu, ButtonDown, DoubleClick, Other }
@@ -233,6 +233,7 @@ internal sealed class TrayIcon : IDisposable
                     AgentQueue.Core.Shell.TrayMenuKind.StopWaiting => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.StopWaiting, item.Label),
                     AgentQueue.Core.Shell.TrayMenuKind.OpenWindow => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.OpenWindow, item.Label),
                     AgentQueue.Core.Shell.TrayMenuKind.Settings => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Settings, item.Label),
+                    AgentQueue.Core.Shell.TrayMenuKind.Report => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Report, item.Label),
                     AgentQueue.Core.Shell.TrayMenuKind.Quit => AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Quit, item.Label),
                     _ => AppendMenuW(menu, MF_STRING | MF_GRAYED, UIntPtr.Zero, item.Label),
                 };

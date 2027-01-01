@@ -985,10 +985,10 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         $work = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
         Assert-That ($flyout.frame.X -ge $work.X -and $flyout.frame.Y -ge $work.Y -and ($flyout.frame.X + $flyout.frame.Width) -le ($work.X + $work.Width) -and ($flyout.frame.Y + $flyout.frame.Height) -le ($work.Y + $work.Height)) "the quick panel $($flyout.frame | ConvertTo-Json -Compress) is not inside the work area $work."
       } else {
-        $expected = @('Open Agent Queue|enabled', 'Settings…|enabled', '-', 'Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.|disabled', 'Quit Agent Queue|enabled')
+        $expected = @('Open Agent Queue|enabled', 'Settings…|enabled', 'Report a Problem…|enabled', '-', 'Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.|disabled', 'Quit Agent Queue|enabled')
         $got = @($flyout.rows | ForEach-Object { if ($_ -eq '-') { '-' } else { $parts = $_ -split '\|'; "$($parts[0])|$($parts[2])" } })
         # While a quit waits for the helpers only Stop waiting and the quit note remain.
-        if ($StartupBar -eq $finishingLine) { $expected = @("$StartupBar|disabled", 'Stop waiting|enabled', '-', $expected[3]) }
+        if ($StartupBar -eq $finishingLine) { $expected = @("$StartupBar|disabled", 'Stop waiting|enabled', '-', $expected[4]) }
         Assert-That ((@($got | Select-Object -Last $expected.Count) -join "`n") -eq ($expected -join "`n")) "the menu's rows are $($flyout.rows -join ' / ')."
         # While the helpers start or could not, their line is above the items, disabled, with Retry for a failure.
         if ($StartupBar -and $StartupBar -ne $finishingLine) { Assert-That ($got.Count -eq ($expected.Count + 3) -and $got[0] -eq "$StartupBar|disabled" -and $got[1] -eq 'Retry|enabled' -and $got[2] -eq '-') "the menu's startup rows are $($got[0..2] -join ' / ')." }
@@ -1516,7 +1516,7 @@ function Invoke-MenuKeysCase([string]$How) {
     $ui = Read-Uia $process.Id 'Flyout'
     $rows = @($ui.windows | ForEach-Object { $_.items } | Where-Object { $_.type -eq 'ControlType.MenuItem' })
     $quit = 'Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.'
-    $want = @('Open Agent Queue|True', 'Settings…|True', "$quit|False", 'Quit Agent Queue|True')
+    $want = @('Open Agent Queue|True', 'Settings…|True', 'Report a Problem…|True', "$quit|False", 'Quit Agent Queue|True')
     $got = @($rows | ForEach-Object { "$($_.name)|$($_.enabled)" })
     if (($got -join "`n") -ne ($want -join "`n")) { throw "${name}: UI Automation reads the menu as '$($got -join "' '")', expected '$($want -join "' '")'." }
     if ($How -eq 'escape') {
@@ -1572,7 +1572,7 @@ function Invoke-MenuQuitCase([string]$Variant) {
     if ($lines[0].Trim() -ne 'menu opened') { throw "${name}: the first thing the menu did was '$($lines[0].Trim())'." }
     [void]$described.WaitForLines(1, 30, "${name}: the menu's description")
     # Down until Quit holds the keyboard (the disabled explanation takes none, as in a native menu); each press is waited for on the focus it moves.
-    for ($press = 0; $press -lt 4; $press++) {
+    for ($press = 0; $press -lt 5; $press++) {
       $held = (Read-Uia $process.Id 'Flyout').focused.name
       if ($held -eq 'Quit Agent Queue') { break }
       [Chords]::Chord($VK.Down)
@@ -1615,7 +1615,41 @@ $keptPlace = Join-Path $Output 'window-place-kept.txt'
 Remove-Item -ErrorAction SilentlyContinue $keptPlace
 Invoke-Case 'panel-proof' @('--prove-panel', '--window-state', $keptPlace) $false $false '' $false $false 'panel' $windowsShifted $windowsNow 4 4
 if (-not (Test-Path $keptPlace) -or (Get-Content -Raw $keptPlace) -notmatch '^-?\d+ -?\d+ \d+ \d+$') { throw 'closing the window did not keep its size and place.' }
-# The kept place is put back where a monitor is, and one no monitor has is not.
+# The crash prompt: offered when the window opens after a crash, once. The log carries a made-up user, computer, path, token and job text, and none
+# of them may reach what the prompt shows, what is copied or the link that opens.
+$crashLog = Join-Path $Output 'crash.log'
+$planted = @('jdoe', 'JDOE-PC', 'Users', 'ghp_plantedtoken123', 'npm run secretjob')
+$stamp = [DateTimeOffset]::Parse($windowsNow).AddMinutes(-5).ToString('o')
+@(
+  "$stamp (version 9.9.9 build 7) System.InvalidOperationException: job 'npm run secretjob' of jdoe on JDOE-PC failed with token ghp_plantedtoken123",
+  '   at AgentQueue.Pages.QueuePage.Apply(Snapshot snapshot) in C:\Users\jdoe\src\QueuePage.cs:line 12',
+  '   at System.Threading.Tasks.Task.Run()'
+) | Set-Content -Path $crashLog
+Remove-Item -ErrorAction SilentlyContinue "$crashLog.seen"
+foreach ($run in @(@{ name = 'crash-report'; more = @('--press-report'); offered = $true }, @{ name = 'crash-report-seen'; more = @(); offered = $false })) {
+  Invoke-Case $run.name (@('--crash-log', $crashLog) + $run.more) $false
+  $result = Get-Content -Raw (Join-Path $Output "$($run.name).json") | ConvertFrom-Json
+  if (-not $run.offered) {
+    if ($result.crashSummary) { throw "$($run.name): a crash already offered was offered again." }
+    continue
+  }
+  if (-not $result.crashReported) { throw "$($run.name): Report did not run to its end." }
+  $copied = @($result.desktopRequests | Where-Object { $_.Kind -eq 'copy' })
+  $opened = @($result.desktopRequests | Where-Object { $_.Kind -eq 'issue' })
+  if ($copied.Count -ne 1 -or $opened.Count -ne 1) { throw "$($run.name): $($copied.Count) copies and $($opened.Count) forms, expected one of each." }
+  $all = @($result.crashSummary, $copied[0].Value, [Uri]::UnescapeDataString($opened[0].Value)) -join "`n"
+  foreach ($secret in $planted) { if ($all -like "*$secret*") { throw "$($run.name): '$secret' from the log reached the report: $all" } }
+  if ($all -notlike '*AgentQueue.Pages.QueuePage.Apply*' -or $opened[0].Value -notlike 'https://github.com/Dunky13/agent-job-queue/issues/new?template=problem.yml&*') { throw "$($run.name): the report is not the crash's: $all" }
+}
+# The prompt on screen, for the captures.
+foreach ($theme in 'light', 'dark') {
+  Remove-Item -ErrorAction SilentlyContinue "$crashLog.seen"
+  Invoke-Case "crash-prompt-$theme" @('--theme', $theme, '--crash-log', $crashLog) $true
+  Invoke-Case "updates-$theme" @('--theme', $theme, '--page', 'About and updates') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+}
+
+foreach ($theme in 'light', 'dark') {
+  # The quick panel, and one no monitor has is not.
 foreach ($case in @(@{ name = 'window-place-restored'; place = '24 16 940 620'; restored = $true }, @{ name = 'window-place-off-screen'; place = '-30000 -30000 940 620'; restored = $false })) {
   $state = Join-Path $Output "$($case.name).txt"
   Set-Content -NoNewline -Path $state -Value $case.place

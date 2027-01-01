@@ -27,7 +27,7 @@ internal static class PageScaffold
     }
 
     /// <summary>A page whose feature port is still to come: it keeps its place and says so.</summary>
-    public static UIElement Placeholder(AppDestination page)
+    public static UIElement Placeholder(AppDestination page, UIElement? action = null)
     {
         var column = Ui.Column(Ui.Space(4));
         column.Padding = new Thickness(Ui.Space(5));
@@ -35,6 +35,7 @@ internal static class PageScaffold
         column.HorizontalAlignment = HorizontalAlignment.Left;
         column.Children.Add(Header(page));
         column.Children.Add(Ui.Text("This page is not available in this build of Agent Queue for Windows yet.", "BodyTextBlockStyle"));
+        if (action is not null) column.Children.Add(action);
         return new ScrollViewer { Content = column };
     }
 }

@@ -415,10 +415,10 @@ public class PanelTests
     public void TheIconsMenuIsTheItemsWordsOrderAndEnabledStatesItHasToday()
     {
         var items = TrayMenuItems.For(new PanelStartup("", CanRetry: false));
-        Assert.Equal(["Open Agent Queue", "Settings…\tCtrl+,", "", "Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.", "Quit Agent Queue"], items.Select(i => i.Kind == TrayMenuKind.Separator ? "" : i.Label));
-        Assert.Equal([TrayMenuKind.OpenWindow, TrayMenuKind.Settings, TrayMenuKind.Separator, TrayMenuKind.QuitNote, TrayMenuKind.Quit], items.Select(i => i.Kind));
+        Assert.Equal(["Open Agent Queue", "Settings…\tCtrl+,", "Report a Problem…", "", "Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.", "Quit Agent Queue"], items.Select(i => i.Kind == TrayMenuKind.Separator ? "" : i.Label));
+        Assert.Equal([TrayMenuKind.OpenWindow, TrayMenuKind.Settings, TrayMenuKind.Report, TrayMenuKind.Separator, TrayMenuKind.QuitNote, TrayMenuKind.Quit], items.Select(i => i.Kind));
         // The quit explanation is a disabled note, as on the Mac; everything else can be chosen.
-        Assert.Equal([true, true, true, false, true], items.Select(i => i.Enabled));
+        Assert.Equal([true, true, true, true, false, true], items.Select(i => i.Enabled));
         Assert.Equal("Ctrl+,", items[1].Shortcut);
     }
 

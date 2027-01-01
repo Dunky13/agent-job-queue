@@ -268,6 +268,13 @@ public sealed partial class MainWindow : Window
         AutomationProperties.SetName(item, QueueBadge.Name(AppDestination.All[0].Title, monitor.Latest));
     }
 
+    private Button ReportButton()
+    {
+        var report = Ui.Named(new Button { Content = ProblemReport.MenuTitle }, ProblemReport.MenuTitle);
+        report.Click += (_, _) => ReportProblem();
+        return report;
+    }
+
     private static NavigationViewItem Item(AppDestination page)
     {
         var item = new NavigationViewItem { Content = page.Title, Tag = page.Id, Icon = new FontIcon { Glyph = page.Glyph } };
@@ -296,6 +303,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Show();
         Activate();
         _ = Tray.NativeMethods.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        LookForCrash();
         // A sign-in start shows the window later than the page arrived, when its first try at the keyboard had nothing to land on: try again, if it is not on the page already.
         TrySetupFocusLater();
     }
@@ -589,6 +597,7 @@ public sealed partial class MainWindow : Window
             "agents" => agentsPage ??= new AgentsPage(monitor.Backend),
             "phoneAccess" => phonePage ??= new PhonePage(monitor, on => HelpersPhoneAccess(on)),
             "permissions" => permissionsPage ??= new PermissionsPage(monitor.Backend),
+            "updates" => PageScaffold.Placeholder(page, ReportButton()),
             _ => PageScaffold.Placeholder(page),
         };
         sender.Content = view;

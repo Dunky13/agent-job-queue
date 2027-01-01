@@ -14,7 +14,7 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
     string? PhoneFixture, string? NotificationsFixture, bool ProvePhone, bool ProvePermissions,
     string? AssistFixture, string? AssistAnswer, bool AssistOpen, bool AssistSend, bool ProveAssist,
     string? LearningCatalog, string? LearningDetail, string? SelectGroup, bool ProveLearning,
-    string? SetupFixture, bool ProveSetup, bool SkipSetupCheck, bool OpenPanel, bool ProvePanel, bool PickWaiting, bool Journal, string? WindowState)
+    string? SetupFixture, bool ProveSetup, bool SkipSetupCheck, bool OpenPanel, bool ProvePanel, bool PickWaiting, bool Journal, string? WindowState, string? CrashLog, bool PressReport)
 {
     /// <summary>What this launch asks of the app, which a second launch would send to a running one.</summary>
     public AgentQueue.Core.Shell.LaunchRequest Request => new(Page, Setup, OpenWindow, Background);
@@ -33,7 +33,8 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
         string? setupFixture = null, assistFixture = null, assistAnswer = null, phoneFixture = null, notificationsFixture = null, commandLog = null, fixture = null, agentsFixture = null, agentsUnavailable = null, agentsRefuse = null, settingsFixture = null, loginFixture = null, adviceFixture = null, startupFixture = null, page = null, theme = null, confirm = null, report = null, culture = null;
         string? learningCatalog = null, learningDetail = null, selectGroup = null;
         var proveLearning = false;
-        string? windowState = null;
+        string? windowState = null, crashLog = null;
+        var pressReport = false;
         for (var i = 0; i < args.Count; i++)
         {
             string Value() => i + 1 < args.Count ? args[++i] : throw new ArgumentException($"{args[i]} needs a value.");
@@ -89,6 +90,8 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
                 case "--prove-panel": provePanel = true; break;
                 case "--culture": culture = Value(); break;
                 case "--window-state": windowState = Value(); break;
+                case "--crash-log": crashLog = Value(); break;
+                case "--press-report": pressReport = true; break;
                 case "--window-width": windowWidth = int.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--open-job": openJob = int.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--fixed-now": fixedNow = DateTimeOffset.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
@@ -136,7 +139,9 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
         if (theme is not (null or "light" or "dark")) throw new ArgumentException("--theme is light or dark.");
         if (confirm is not (null or "next" or "last" or "start" or "cancel")) throw new ArgumentException("--confirm is next, last, start or cancel.");
         if (windowState is not null && fixture is null) throw new ArgumentException("--window-state needs --status-fixture.");
+        if (crashLog is not null && fixture is null) throw new ArgumentException("--crash-log needs --status-fixture.");
+        if (pressReport && crashLog is null) throw new ArgumentException("--press-report needs --crash-log.");
         return new StartupOptions(fixture, page, theme, confirm, report, revisit, fixedNow, awaitStartup, startupFixture, quitWhenJobRuns, quitGrace, openTrayMenu, openJob, culture is null ? null : System.Globalization.CultureInfo.GetCultureInfo(culture).Name, windowWidth, adviceFixture, proveSystem, background, settingsFixture, loginFixture, proveScheduling, proveGeneral, setup, openWindow, commandLog, agentsFixture, proveAgents, agentsUnavailable, agentsJournal, agentsHold, agentsRefuse, debugPlaceholder, phoneFixture, notificationsFixture, provePhone, provePermissions, assistFixture, assistAnswer, assistOpen, assistSend, proveAssist,
-            learningCatalog, learningDetail, selectGroup, proveLearning, setupFixture, proveSetup, skipSetupCheck, openPanel, provePanel, pickWaiting, journal, windowState);
+            learningCatalog, learningDetail, selectGroup, proveLearning, setupFixture, proveSetup, skipSetupCheck, openPanel, provePanel, pickWaiting, journal, windowState, crashLog, pressReport);
     }
 }

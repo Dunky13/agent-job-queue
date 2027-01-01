@@ -27,6 +27,7 @@ internal sealed partial class TrayFlyouts
             TrayMenuKind.StopWaiting => TrayCommand.StopWaiting,
             TrayMenuKind.OpenWindow => TrayCommand.OpenWindow,
             TrayMenuKind.Settings => TrayCommand.Settings,
+            TrayMenuKind.Report => TrayCommand.Report,
             TrayMenuKind.Quit => TrayCommand.Quit,
             _ => throw new InvalidOperationException($"The menu offered {kind} as a command, which it is not."),
         }));

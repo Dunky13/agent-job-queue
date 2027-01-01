@@ -114,7 +114,8 @@ public partial class App
             if (options.ProvePanel && !RunPageProof(ProvePanelAsync, ref panelStarted, panelProof, proof => panelProof = proof)) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
-            var waiting = bounds is null || (options.Confirm is not null && popups == 0) || (options.AssistOpen && popups == 0) || !window.DetailReady || window.SetupFocusPending;
+            var waiting = bounds is null || (options.Confirm is not null && popups == 0) || (options.AssistOpen && popups == 0) || !window.DetailReady || window.SetupFocusPending
+                || (options.CrashLog is not null && !window.CrashSettled);
             if (waiting && DateTime.UtcNow - started < TimeSpan.FromSeconds(20)) return;
             reported = true;
             if (!options.QuitWhenJobRuns) smokeTimer.Stop();
@@ -123,6 +124,9 @@ public partial class App
                 ["window"] = window.Title,
                 ["queueBadge"] = window.QueueBadgeShown(),
                 ["frame"] = window.Frame,
+                ["crashSummary"] = window.CrashSummary,
+                ["crashReported"] = window.CrashReported,
+                ["desktopRequests"] = (monitor.Backend.Desktop as RecordingDesktop)?.Requests.Select(r => new { r.Kind, r.Value }),
                 ["pages"] = AppDestination.All.Count,
                 ["navigationItems"] = window.NavigationItemCount(),
                 ["page"] = options.Page ?? "queue",

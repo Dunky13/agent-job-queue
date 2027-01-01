@@ -13,11 +13,11 @@ body:
     id: app_version
     attributes:
       label: App version and build
-      description: Filled in by Help, Report a Problem.
+      description: Filled in by Report a Problem.
   - type: input
     id: macos
     attributes:
-      label: macOS version
+      label: Operating system version
   - type: input
     id: hardware
     attributes:
