@@ -1591,7 +1591,21 @@ impl Shell {
     }
 
     /// Brings the Finished list into view, its first row with the keyboard (the Mac's `showFinished`).
-    pub fn reveal_finished(&self) {
+    pub fn reveal_finished(self: &Rc<Self>) {
+        // A dialog that is still closing gives the keyboard back to where it was: the list is shown once it has gone.
+        if self.window.visible_dialog().is_some() {
+            let shell = Rc::downgrade(self);
+            self.window.add_tick_callback(move |window, _| {
+                if window.visible_dialog().is_some() {
+                    return glib::ControlFlow::Continue;
+                }
+                if let Some(shell) = shell.upgrade() {
+                    shell.reveal_finished();
+                }
+                glib::ControlFlow::Break
+            });
+            return;
+        }
         let Some(group) = self.groups.get(2) else {
             return;
         };
