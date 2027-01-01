@@ -100,6 +100,11 @@ func learningController(g *Gate) (string, any, string) {
 		applied = revision
 	}
 	machine := text(obj(state["host"])["machine"])
+	if machine == "" {
+		// Every correction rotates the scheduling generation, so until the controller's next pass the view above is "unavailable" and has no host. What a group has
+		// learned on this machine does not depend on that pass: its machine is the one the controller last measured.
+		machine = lastControllerMachine(g)
+	}
 	reason := text(state["reason"])
 	if boolean(state["available"]) {
 		reason = "Current controller predictions include these corrections"
@@ -107,6 +112,15 @@ func learningController(g *Gate) (string, any, string) {
 		reason = "Waiting for fresh controller predictions"
 	}
 	return machine, applied, reason
+}
+
+// lastControllerMachine is the machine the controller's last heartbeat measured, fresh or not, or "" when there was none.
+func lastControllerMachine(g *Gate) string {
+	status, e := ReadPrivate(filepath.Join(g.State, "resource-status.json"))
+	if e != nil {
+		return ""
+	}
+	return text(obj(status["host"])["machine"])
 }
 
 // ProfileCatalogOptions selects a catalog page.

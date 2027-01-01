@@ -108,6 +108,15 @@ internal sealed partial class TrayMenuHost
         if (flyout?.IsOpen == true) flyout.Hide();
     }
 
+    /// <summary>The host window is closed for good (the app is quitting); no menu opens after it.</summary>
+    public void CloseWindow()
+    {
+        Hide();
+        var closing = window;
+        window = null;
+        closing?.Close();
+    }
+
     private void EnsureWindow()
     {
         if (window is not null) return;

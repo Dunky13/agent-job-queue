@@ -23,6 +23,20 @@ public sealed record SetupState(SetupKind Kind, string Message, IReadOnlyList<Se
     /// <summary>The question under way while Go asks for time: the page, if it is up, says why (a wait shows nowhere else).</summary>
     public static SetupState Asking(string reason) => new(SetupKind.Checking, reason, []);
 
+    /// <summary>
+    /// A program of the installation that is not there, said as Go says it (a requirement with the two recoveries Windows has) for the one case Go cannot be asked: <c>agent-heavy.exe</c>
+    /// itself is gone, so <c>setup next</c> cannot run.
+    /// </summary>
+    public static SetupState MissingFile(string name, string path) => new(SetupKind.Attention, SetupWords.MissingFileTitle,
+        [new SetupIssue
+        {
+            Id = "app-file",
+            Title = SetupWords.MissingFileTitle,
+            Detail = SetupWords.MissingFileDetail(name),
+            Path = path,
+            Actions = [new SetupRecovery { Id = "download-release", Title = SetupWords.DownloadRelease, Destructive = false }, new SetupRecovery { Id = "reveal", Title = SetupWords.ShowFile, Destructive = false }],
+        }], Blocking: true);
+
     /// <summary>Whether <c>supervise</c> may start: only after Go said there is nothing to do.</summary>
     public bool AllowsStart => Kind == SetupKind.Ready;
 
