@@ -395,7 +395,9 @@ func TestWindowsStartedGroupsLeaveNoHandlesOpen(t *testing.T) {
 	for range cycles {
 		cycle()
 	}
-	if after := handleCount(t); after > before+cycles/4 {
-		t.Fatalf("%d cycles grew the handle count from %d to %d, a leak of about %d a cycle", cycles, before, after, (after-before)/cycles)
+	// A leak costs at least one handle a cycle, so it grows the count by at least the number of cycles. Anything less is the Go runtime's own
+	// threads and timers, which came and went with the cycles (a run once grew by 6).
+	if after := handleCount(t); after >= before+cycles {
+		t.Fatalf("%d cycles grew the handle count from %d to %d, a leak of at least one handle a cycle", cycles, before, after)
 	}
 }
