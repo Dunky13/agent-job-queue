@@ -284,6 +284,13 @@ fn main() -> ExitCode {
                 hook_ctx.publish();
                 background.reading(next);
             }));
+            let hook_ctx = ctx.clone();
+            *window.on_update_line.borrow_mut() = Some(Box::new(move |line| {
+                if hook_ctx.summary.borrow().update != line {
+                    hook_ctx.summary.borrow_mut().update = line;
+                    hook_ctx.publish();
+                }
+            }));
             if let Source::Live(client) = &source {
                 // The helpers start on the supervisor's thread; nothing here waits for them.
                 let (supervisor, _manager) = supervisor::start(
@@ -473,7 +480,7 @@ fn main() -> ExitCode {
         });
     }
     {
-        let (ctx, app_handle) = (ctx.clone(), app.clone());
+        let (ctx, app_handle, log) = (ctx.clone(), app.clone(), options.log_requests);
         glib::spawn_future_local(async move {
             while let Ok(event) = inbox.recv().await {
                 match event {
@@ -483,7 +490,7 @@ fn main() -> ExitCode {
                                 Event::Settings => Request::Settings,
                                 _ => Request::Present,
                             };
-                            instance::serve(&shell, request, true, None);
+                            told(log, &instance::serve(&shell, request, true, None));
                         }
                     }
                     Event::Retry => {

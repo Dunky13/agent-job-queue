@@ -33,6 +33,8 @@ pub struct Summary {
     pub active_text: String,
     /// Running jobs first, then waiting ones: "<title> · <status word>".
     pub jobs: Vec<String>,
+    /// "Agent Queue 0.1.0 · build 7 is available", once a check says so. A line only: the package manager installs.
+    pub update: Option<String>,
     /// The helper supervisor's startup line ("Starting…" or the failure), from its status channel.
     pub startup: Option<String>,
     /// A failed start offers **Retry**; a helper that is finishing offers **Stop waiting**.
@@ -187,6 +189,7 @@ impl Tray for AgentTray {
         items.extend(self.summary.jobs.iter().map(|job| label(job)));
         items.push(MenuItem::Separator);
         items.push(action("Open window", Event::OpenWindow));
+        items.extend(self.summary.update.as_deref().map(label));
         items.push(action("Settings…", Event::Settings));
         items.push(MenuItem::Separator);
         items.push(label(crate::QUIT_EXPLANATION));

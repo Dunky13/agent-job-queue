@@ -234,6 +234,9 @@ const SNIPPET: &str = "agent-heavy run -- <command>";
 /// What the Copy button next to it says it did (Linux-only words: the Mac's component copies without a word).
 pub const COMMAND_COPIED: &str = "Command copied";
 
+/// Told the tray's update line.
+pub type LineHook = Box<dyn Fn(Option<String>)>;
+
 pub struct Shell {
     pub window: adw::ApplicationWindow,
     pub sidebar: gtk::ListBox,
@@ -414,6 +417,8 @@ pub struct Shell {
     offline: Cell<bool>,
     /// Told of each reading with the one before it: the tray and the notifications follow it.
     pub on_reading: RefCell<Option<ReadingHook>>,
+    /// Told the tray's update line each time the updates state changes.
+    pub on_update_line: RefCell<Option<LineHook>>,
 }
 
 impl Shell {
@@ -1141,6 +1146,7 @@ impl Shell {
             busy: Cell::new(false),
             offline: Cell::new(false),
             on_reading: RefCell::new(None),
+            on_update_line: RefCell::new(None),
         });
         *me.borrow_mut() = Rc::downgrade(&shell);
         let weak = Rc::downgrade(&shell);
@@ -3348,7 +3354,12 @@ impl Shell {
     }
 
     fn update_updates(&self) {
-        self.updates.update(&self.updates_state.borrow().view());
+        let state = self.updates_state.borrow();
+        let view = state.view();
+        self.updates.update(&view);
+        if let Some(hook) = self.on_update_line.borrow().as_ref() {
+            hook(updates::available_title(view.checked));
+        }
     }
 
     /// Shows a recorded answer of `update-check` instead of asking Go (a capture, a test).

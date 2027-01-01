@@ -26,7 +26,7 @@ case "$1" in
     echo '{"type":"startup","state":"starting"}'
     if [ "$count" -ge 1 ]; then
       echo '{"type":"startup","state":"ready"}'
-      cat > /dev/null
+      while read -r command; do case "$command" in *'"stop"'*) break ;; esac; done
     fi
     ;;
 esac
@@ -45,7 +45,7 @@ case "$1" in
     echo '{"type":"startup","state":"starting"}'
     if [ "$count" -ge 1 ]; then
       echo '{"type":"startup","state":"ready"}'
-      cat > /dev/null
+      while read -r command; do case "$command" in *'"stop"'*) break ;; esac; done
     else
       echo 8 > "$dir/build"
     fi
@@ -92,7 +92,7 @@ case "$1" in
     echo launched >> "$dir/launches"
     echo '{"type":"startup","state":"starting"}'
     echo '{"type":"startup","state":"ready"}'
-    cat > /dev/null
+    while read -r command; do case "$command" in *'"stop"'*) break ;; esac; done
     ;;
 esac
 "#;
@@ -136,7 +136,7 @@ case "$1" in
     echo launched >> "$dir/launches"
     echo '{"type":"startup","state":"starting"}'
     echo '{"type":"startup","state":"ready"}'
-    cat > /dev/null
+    while read -r command; do case "$command" in *'"stop"'*) break ;; esac; done
     ;;
 esac
 "#;
@@ -154,7 +154,7 @@ case "$1" in
     echo launched >> "$dir/launches"
     echo '{"type":"startup","state":"starting"}'
     echo '{"type":"startup","state":"ready"}'
-    cat > /dev/null
+    while read -r command; do case "$command" in *'"stop"'*) break ;; esac; done
     ;;
 esac
 "#;
@@ -267,7 +267,7 @@ case "$1" in
     echo launched >> "$dir/launches"
     echo '{"type":"startup","state":"starting"}'
     echo '{"type":"startup","state":"ready"}'
-    cat > /dev/null
+    while read -r command; do case "$command" in *'"stop"'*) break ;; esac; done
     ;;
 esac
 "#;
