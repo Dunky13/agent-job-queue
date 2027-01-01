@@ -77,6 +77,9 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     capture queue-narrow 500x700 "$appearance"
     capture job-detail-wide 1400x800 "$appearance" --select 101
     capture job-detail-narrow 700x500 "$appearance" --select 101
+    # Several waiting jobs picked: the bar below the lists, wide and at the least width.
+    capture queue-picked-wide 1400x800 "$appearance" --pick 102,103
+    capture queue-picked-narrow 360x700 "$appearance" --pick 102,103
     # The crash prompt, from a recorded entry (the window takes it as it offers it).
     mkdir -p "$AGENT_QUEUE_TEST_BIN/crash"
     printf '{"at":%s,"version":"0.1.0","build":7,"location":"src/ui.rs:100:5","functions":["agent_queue::ui::Shell::render_at","<agent_queue::ui::Shell>::refresh::{{closure}}"]}' \

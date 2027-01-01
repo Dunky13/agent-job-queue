@@ -492,7 +492,7 @@ case "$1" in
   supervise)
     echo launched >> "$dir/launches"
     echo '{"type":"startup","state":"ready"}'
-    cat > /dev/null ;;
+    while read -r command; do case "$command" in *'"stop"'*) break ;; esac; done ;;
 esac
 "#,
     )

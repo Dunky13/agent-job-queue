@@ -151,7 +151,7 @@ impl State {
         matches!(self.startup, Some((StartupState::Failed, _)))
     }
 
-    /// **Stop waiting** applies only while a helper is finishing before it is forced.
+    /// A helper is finishing before it is forced.
     pub fn stopping(&self) -> bool {
         self.helpers.values().any(|phase| *phase == Phase::Stopping)
     }
@@ -331,9 +331,14 @@ impl Supervise {
     /// Queue jobs are not helpers and keep running.
     pub fn stop(mut self) {
         let _ = self.send(Control::Stop);
+        self.end(STOP_GRACE);
+    }
+
+    /// Closes the command channel and gives the child `limit` to exit before it is ended.
+    fn end(mut self, limit: Duration) {
         self.commands = None;
         if let Some(mut child) = self.child.take()
-            && !matches!(child.wait_timeout(STOP_GRACE), Ok(Some(_)))
+            && !matches!(child.wait_timeout(limit), Ok(Some(_)))
         {
             let _ = child.kill();
             let _ = child.wait();
@@ -529,6 +534,8 @@ struct Manager {
     /// While helpers run, a refusal is asked again at the throttle until it clears: when.
     recheck: Option<Instant>,
     check_queued: Arc<AtomicBool>,
+    /// Quit was asked for and `supervise` is stopping: when the app stops waiting for it.
+    closing: Option<Instant>,
 }
 
 /// Starts the manager on its own thread. Every blocking step (the build check, reading the status
@@ -546,6 +553,7 @@ pub fn start(
         check_queued: check_queued.clone(),
     };
     let mut manager = Manager {
+        closing: None,
         settings,
         updates,
         inbox,
@@ -628,7 +636,9 @@ impl Manager {
         loop {
             // The manager holds a sender itself (`outbox`), so its inbox never disconnects. It wakes for the next launch while no
             // `supervise` runs, and for the next question about a refusal while one does.
-            let wake = if self.running.is_none() {
+            let wake = if self.closing.is_some() {
+                self.closing
+            } else if self.running.is_none() {
                 self.due.filter(|_| self.wanted)
             } else {
                 self.recheck
@@ -645,29 +655,55 @@ impl Manager {
                 ),
             };
             match message {
+                None if self.closing.is_some() => return self.closed(),
                 None if self.running.is_none() => self.attempt(),
                 None => self.recheck_setup(),
                 Some(Msg::Quit) => {
                     self.wanted = false;
                     self.due = None;
-                    if let Some(running) = self.running.take() {
-                        running.stop();
+                    // The status is read until `supervise` is gone: only now does it accept **Stop waiting**.
+                    let asked = self
+                        .running
+                        .as_mut()
+                        .is_some_and(|running| running.send(Control::Stop).is_ok());
+                    if !asked {
+                        return self.closed();
                     }
-                    let _ = self.updates.send_blocking(Update::Stopped);
-                    return;
+                    self.closing = Some(Instant::now() + STOP_GRACE);
                 }
                 Some(Msg::Control(control)) => self.control(control),
+                // Nothing is asked or launched once Quit is under way.
+                Some(Msg::CheckSetup | Msg::Answered(..)) if self.closing.is_some() => {}
                 Some(Msg::CheckSetup) => self.check_setup(),
                 Some(Msg::Answered(generation, outcome, again)) => {
                     self.answered(generation, outcome, again)
                 }
                 Some(Msg::Line(generation, line)) if generation == self.generation => {
-                    self.line(line)
+                    self.line(line);
+                    if self.closing.is_some() && self.state.stopped {
+                        return self.closed();
+                    }
                 }
-                Some(Msg::Exited(generation)) if generation == self.generation => self.exited(),
+                Some(Msg::Exited(generation)) if generation == self.generation => {
+                    if self.closing.is_some() {
+                        return self.closed();
+                    }
+                    self.exited()
+                }
                 Some(_) => {}
             }
         }
+    }
+
+    /// Ends what is left of `supervise` within the stop's grace and says the manager is done.
+    fn closed(&mut self) {
+        if let Some(running) = self.running.take() {
+            let left = self.closing.map_or(Duration::ZERO, |at| {
+                at.saturating_duration_since(Instant::now())
+            });
+            running.end(left);
+        }
+        let _ = self.updates.send_blocking(Update::Stopped);
     }
 
     fn control(&mut self, control: Control) {
@@ -915,7 +951,9 @@ impl Manager {
             // Retry asks a running `supervise` only when it reported the failure; the app's own failure has
             // nothing to ask while a new `supervise` is starting.
             can_retry: (self.failure.is_some() && self.running.is_none()) || self.state.failed(),
-            can_stop_waiting: self.failure.is_none() && self.state.stopping(),
+            // Go refuses `stop-waiting` unless everything is stopping, which is Quit: a helper that finishes because
+            // phone access was turned off is not waited for by anyone.
+            can_stop_waiting: self.closing.is_some() && self.state.stopping(),
         };
         if self.last_view.as_ref() != Some(&view) {
             self.last_view = Some(view.clone());

@@ -65,6 +65,8 @@ pub struct Options {
     pub appearance: Option<String>,
     pub screenshot: Option<String>,
     pub select: Option<i64>,
+    /// Waiting jobs picked to move together (a capture).
+    pub pick: Vec<i64>,
     pub size: Option<(i32, i32)>,
     pub icon_theme: Option<String>,
     pub hide_page: bool,
@@ -86,7 +88,7 @@ pub struct Options {
     pub crash: Option<String>,
 }
 
-pub const USAGE: &str = "Options: --background (no window at start), --setup (the setup window, with a fresh answer), --open-window (show the window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --agents FILE (the recorded answer of `agents status` the Agents page shows), --updates FILE (the recorded answer of `update-check`), --phone FILE (the recorded answer of `agent-remote status` the Phone access page shows), --setup-answer FILE (the recorded answer of `setup next` the setup window shows), --assist-prepared FILE and --assist-answer FILE (the recorded answers of `assist prepare` and `assist parse` Ask agent shows over the System page), --permissions NAME (the recorded session the Permissions page shows: gnome-no-tray, gnome-tray, gnome-no-notifications, kde or other-no-tray), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --crash FOLDER (a recorded crash the window offers), --icon-theme NAME (a theme without the icons shows the bundled ones)";
+pub const USAGE: &str = "Options: --background (no window at start), --setup (the setup window, with a fresh answer), --open-window (show the window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --agents FILE (the recorded answer of `agents status` the Agents page shows), --updates FILE (the recorded answer of `update-check`), --phone FILE (the recorded answer of `agent-remote status` the Phone access page shows), --setup-answer FILE (the recorded answer of `setup next` the setup window shows), --assist-prepared FILE and --assist-answer FILE (the recorded answers of `assist prepare` and `assist parse` Ask agent shows over the System page), --permissions NAME (the recorded session the Permissions page shows: gnome-no-tray, gnome-tray, gnome-no-notifications, kde or other-no-tray), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --pick JOB_ID,JOB_ID, --size WIDTHxHEIGHT, --crash FOLDER (a recorded crash the window offers), --icon-theme NAME (a theme without the icons shows the bundled ones)";
 
 impl Options {
     /// Reads a launch's arguments (without the program name). An option this app does not know, or one with no value, is an
@@ -155,6 +157,9 @@ impl Options {
                 ("--debug-panic", Some(value)) => options.panic = Some(value),
                 ("--crash", Some(value)) => options.crash = Some(value),
                 ("--select", Some(value)) => options.select = value.parse::<i64>().ok(),
+                ("--pick", Some(value)) => {
+                    options.pick = value.split(',').filter_map(|id| id.parse().ok()).collect();
+                }
                 ("--size", Some(value)) => {
                     options.size = value
                         .split_once('x')
@@ -209,6 +214,7 @@ impl Options {
             || self.appearance.is_some()
             || self.screenshot.is_some()
             || self.select.is_some()
+            || !self.pick.is_empty()
             || self.size.is_some()
             || self.icon_theme.is_some()
             || self.hide_page
@@ -384,6 +390,7 @@ mod tests {
             &["--typed-headroom", "memory=5"],
             &["--appearance", "dark"],
             &["--select", "1"],
+            &["--pick", "1,2"],
             &["--size", "1x1"],
             &["--icon-theme", "x"],
             &["--debug-hide-page", "y"],
