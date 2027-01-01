@@ -29,14 +29,15 @@ notices() { shell "Main.messageTray.getSources().map(s=>s.title+': '+s.notificat
 # The output is read into a string first: a grep that stops at its first match makes the writer's exit status a race under pipefail.
 notified() { [[ $(notices) == *'nightly build | Failed (exit 7)'* ]]; }
 until_true "the notification" 60 notified
-notices
-$session shot /shots/background-notification.png
 echo "== clicking it opens the app on that job, and the window has focus"
-# The banner is at the top, in the middle; a click needs a nudge first (mutter-input.py).
+# The banner stays a few seconds: click it first and photograph after. The pointer goes to the top middle, where banners are; a click
+# needs a nudge first (mutter-input.py).
 $session as python3 /opt/aq/mutter-input.py moveto 640 100
 $session as python3 /opt/aq/mutter-input.py click left
-until_true "the window" 30 bash -c "[[ \$($session as gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.gnome.Shell.Eval \"global.get_window_actors().map(a=>a.meta_window.has_focus())\") == *true* ]]"
+focused() { [[ $(windows) == *'[["Agent Queue",true]]'* ]]; }
+until_true "the window, focused" 30 focused
 windows
 until_true "the job's detail" 30 $session as python3 -W ignore /opt/aq/atspi.py find "push button" Done
 $session shot /shots/background-click.png
+$session keys Escape
 echo ok

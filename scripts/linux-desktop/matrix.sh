@@ -15,6 +15,8 @@ reset() {
 run() { echo "== $1"; /opt/aq/pages.sh "$tag-$1" 1100; }
 trap reset EXIT
 reset
+# Nothing of an earlier check is left open over the windows (a notification list, the overview).
+$session keys Escape Escape
 run light
 gs org.gnome.desktop.interface color-scheme prefer-dark; run dark; reset
 gs org.gnome.desktop.a11y.interface high-contrast true; run contrast; reset

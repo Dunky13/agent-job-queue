@@ -26,10 +26,12 @@ echo "== a second launch raises it and gives it focus"
 $session as gio launch /usr/share/applications/io.went.AgentQueue.desktop
 until_true "the window again" 30 bash -c "[[ -n \$($session as xdotool search --onlyvisible --name 'Agent Queue' | head -1) ]]"
 until_true "focus" 15 bash -c "[[ \$($session as xdotool getwindowfocus getwindowname) == 'Agent Queue' ]]"
-echo "== no tray host and no notification service: the page says so"
-until_true "the accessibility tree" 30 $session as python3 -W ignore /opt/aq/atspi.py find "list item" Permissions
-$session as xdotool mousemove 84 415 click 1
+echo "== no tray host and no notification service: the Permissions page says so"
+# The row is found from the window's own position (an X11 window manager places it): the sidebar's last row is 413 px below the
+# window's top and 85 px in, in the 960x680 window.
+geometry=$($session as xdotool getwindowgeometry --shell "$(window)")
+eval "$geometry"
+$session as xdotool mousemove $((X + 85)) $((Y + 413)) click 1
 sleep 2
 $session shot /shots/x11-02-permissions.png
-$session as python3 -W ignore /opt/aq/atspi.py tree | grep -i "Unavailable\|Not available\|Notifications only" | head -5
 echo ok

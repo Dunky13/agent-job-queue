@@ -23,5 +23,7 @@ esac
 status=0
 timeout "$bound" docker exec "$name" bash -c "$script" || status=$?
 docker exec "$name" /opt/aq/session.sh shot "/shots/$tag-end.png" >/dev/null 2>&1 || true
+# The compositor's and the shell's own words, next to the pictures.
+docker exec "$name" bash -c 'for log in gnome-shell kwin plasmashell kded xvfb openbox app; do [[ -s /tmp/$log.log ]] && cp "/tmp/$log.log" "/shots/$0-$log.log"; done; true' "$tag"
 echo "session $session on $distro ended with status $status; evidence in $CACHE/shots"
 exit "$status"
